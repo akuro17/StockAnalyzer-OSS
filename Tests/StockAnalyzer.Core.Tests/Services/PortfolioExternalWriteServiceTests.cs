@@ -61,6 +61,35 @@ public sealed class PortfolioExternalWriteServiceTests : IDisposable
             LockTimeout = TimeSpan.FromMilliseconds(200),
         };
 
+    [Fact]
+    public async Task MalformedMarkerIsUnavailableButUnsupportedMarkerIsNotReady_AndNeitherIsRewritten()
+    {
+        using var writer = CreateWriter();
+        foreach (var (raw, expected) in new[] { ("{", PortfolioWriteStatus.Unavailable), ("{\"protocol\":99}", PortfolioWriteStatus.NotReady) })
+        {
+            await File.WriteAllTextAsync(MarkerPath, raw);
+            var get = await writer.GetAsync(Guid.NewGuid());
+            Assert.Equal(expected, get.Status);
+            var deposit = new PortfolioAddRequest(Guid.NewGuid(), TransactionType.Deposit, FixedNowUtc.AddDays(-1),
+                null, CurrencyCode.USD, null, null, null, 25m, null, null, null, null);
+            await AssertNothingWrittenAsync(() => writer.AddAsync(deposit, "pe02"), expected);
+            Assert.Equal(raw, await File.ReadAllTextAsync(MarkerPath));
+        }
+    }
+
+    [Fact]
+    public async Task AddAgainstInconsistentHistory_ReturnsLedgerInvalidBeforeAnyMutation()
+    {
+        await InitializeProtocolMarkerAsync();
+        using var repo = new UserPortfolioRepository(CustomPath);
+        var row = new Transaction(FixedNowUtc.AddDays(-2), TransactionType.ExitLong, "AAPL", 1m, 55m, 0m);
+        await repo.SavePortfolioAsync(new Portfolio(0m, history: new[] { row }));
+        using var writer = CreateWriter();
+        var add = new PortfolioAddRequest(Guid.NewGuid(), TransactionType.Long, FixedNowUtc.AddDays(-1),
+            "AAPL", CurrencyCode.USD, 1m, 55m, null, null, null, null, null, null);
+        await AssertNothingWrittenAsync(() => writer.AddAsync(add, "pe02"), PortfolioWriteStatus.LedgerInvalid);
+    }
+
     private async Task InitializeProtocolMarkerAsync()
     {
         using var repo = new UserPortfolioRepository(CustomPath);

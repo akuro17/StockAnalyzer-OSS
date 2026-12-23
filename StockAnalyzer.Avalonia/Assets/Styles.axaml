@@ -197,6 +197,25 @@
     </ControlTheme>
 
     <!-- Auto Fit bottom-right overlay ToggleButton (swaps ON=AspectRatio / OFF=FitScreen with constant chart bg & icon fg) -->
+    <!-- Canvas contributes zero desired size; the hint never participates in chart sizing, input, or Skia export. -->
+    <ControlTheme x:Key="ChartAxisHoldHintStyle" TargetType="ContentControl">
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsVisible" Value="{Binding Content, RelativeSource={RelativeSource Self}, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Canvas Name="HintSurface" ClipToBounds="True" IsHitTestVisible="False">
+                    <Border Canvas.Right="0" Canvas.Top="0" MaxWidth="{Binding #HintSurface.Bounds.Width}"
+                            Background="{DynamicResource Brush.Background.Secondary}" Padding="4,2">
+                        <TextBlock Name="AxisHoldHintText" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                   TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Foreground.Secondary}"/>
+                    </Border>
+                </Canvas>
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+
     <ControlTheme x:Key="ChartAutoFitToggleButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource ChartGhostToggleButtonStyle}">
         <Setter Property="Template">
             <ControlTemplate>

@@ -20,6 +20,7 @@ With `includeAnnotationStatus: true`, an `annotationStatus` object follows `tran
 |---|---|---|---|---|
 | `transactionId` | `string` | Yes | UUID, not all zeros | Id of the transaction, for example from `sa_get_portfolio_summary` (`includeTransactions: true`). |
 | `includeAnnotationStatus` | `boolean` | No | Default `false` | Include annotation eligibility and policy reason, without revealing withheld values or presence. |
+| `includeFailureDetails` | `boolean` | No | Default `false` | Request the typed diagnostics for a classified failure. See [Common Errors](#common-errors). |
 
 An omitted argument or JSON null means "not set"; an empty string is `INVALID_ARGUMENT`.
 
@@ -33,7 +34,9 @@ An omitted argument or JSON null means "not set"; an empty string is `INVALID_AR
 
 ## Common Errors
 
+With `includeFailureDetails: true`, a classified failure adds both `reason` and `retryPolicy` beside the error code, or returns `LIMIT_EXCEEDED` if the diagnostic response cannot fit. See the [Core contract](../../API_SPECIFICATION.md#42-portfolio-external-write-path) for the mapping. This option does not retry, and a timeout remains an unknown outcome.
+
 - `INVALID_ARGUMENT`: `transactionId` is missing, empty, or not a non-zero UUID.
 - `TRANSACTION_NOT_FOUND`: no transaction in the ledger has this id.
-- `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or the portfolio ledger cannot be read.
+- `DATA_UNAVAILABLE`: missing or unsupported protocol marker, malformed marker, or failed ledger access. Check the reason before acting; never initialize on malformed or unreadable data.
 - `SERVER_BUSY`: another writer holds `portfolio.lock`.

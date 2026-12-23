@@ -26,6 +26,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 {
     public const string ToolName = "sa_query_knowledge";
     private const string ResolveUnregisteredSymbolsArgument = "resolveUnregisteredSymbols";
+    private const string DetailsArgument = "includeReachedEntityDetails";
     private const int DefaultLimit = 20;
     private const int MaxLimit = 100;
     private const int McpMaxHops = 3;
@@ -84,6 +85,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         .Integer(McpResultHandleStore.ResultOffsetArgument, "Handle offset.", defaultValue: 0, minimum: 0)
         .Integer(McpResultHandleStore.ResultLimitArgument, "Handle limit.", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
         .Boolean(ResolveUnregisteredSymbolsArgument, string.Empty)
+        .Boolean(DetailsArgument, string.Empty)
         .String("symbol", "Symbol.")
         .String("entityId", "Entity ID.")
         .StringArray("relationTypes", "Rel types.", minItems: 1)
@@ -108,6 +110,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         // redundant description, or shorten legacy discovery text (which is used for keyword matching).
         JsonNode schema = JsonNode.Parse(inputSchema)!;
         schema["properties"]![ResolveUnregisteredSymbolsArgument]!.AsObject().Remove("description");
+        schema["properties"]![DetailsArgument]!.AsObject().Remove("description");
         return schema.ToJsonString();
     }
 
@@ -135,6 +138,15 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unsupported mode '{mode}'.", "mode");
         }
 
+        bool showDetails = false;
+        if (ToolArgs.HasNonNullProperty(arguments, DetailsArgument, out var opt))
+        {
+            if (opt.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a boolean.", DetailsArgument);
+            showDetails = opt.GetBoolean();
+            if (showDetails && mode != "relations")
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Reached entity details require relations mode.", DetailsArgument);
+        }
         bool resolveUnregisteredSymbols = ToolArgs.Boolean(arguments, ResolveUnregisteredSymbolsArgument) ?? false;
         if (resolveUnregisteredSymbols && (mode != "relations"
             || ToolArgs.String(arguments, "symbol") is null
@@ -191,7 +203,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         }
 
         return await HandleRelationsAsync(arguments, offset, limit, asOf, layerScope, storeResult, inputHandle,
-            seedOffset, seedLimit, resolveUnregisteredSymbols, cancellationToken).ConfigureAwait(false);
+            seedOffset, seedLimit, resolveUnregisteredSymbols, showDetails, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> HandleSavedQueriesAsync(JsonElement arguments, int offset, int limit, CancellationToken cancellationToken)
@@ -400,6 +412,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         int seedOffset,
         int? seedLimit,
         bool resolveUnregisteredSymbols,
+        bool showDetails,
         CancellationToken cancellationToken)
     {
         string? symbol = ToolArgs.String(arguments, "symbol");
@@ -475,7 +488,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
                 : _resultHandles.ResolveSymbolsSlice(inputHandle, 0, _limits.MaxFilterEvaluationSymbols, seedOffset, seedLimit);
             if (slice.Count == 0)
             {
-                return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, null);
+                return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, null, showDetails);
             }
 
             registered = await ReadRegisteredSymbolsAsync(cancellationToken).ConfigureAwait(false);
@@ -491,11 +504,11 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
             if (seedSymbols.Count == 0)
             {
-                return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, null);
+                return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, null, showDetails);
             }
         }
 
-        if (storeResult && registered is null)
+        if ((storeResult || showDetails) && registered is null)
         {
             registered = await ReadRegisteredSymbolsAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -519,6 +532,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
                 StartIsCanonicalSymbol = symbol is not null,
                 ResolveUnregisteredSymbols = resolveUnregisteredSymbols,
                 RegisteredSymbols = storeResult ? registered : null,
+                DetailRegistration = showDetails ? registered : null,
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -529,10 +543,10 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         if (res.Error == RelationGraphQueryError.DataUnavailable)
             throw new ToolException(ToolErrorCodes.DataUnavailable, res.ErrorMessage ?? "Relation store unavailable.");
 
-        return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, res);
+        return WriteRelations(offset, limit, layerScope, storeResult, inputHandle, res, showDetails);
     }
 
-    private PreparedResultHandleOutput WriteRelations(int offset, int limit, KnowledgeQueryLayerScope layerScope, bool storeResult, string? inputHandle, RelationGraphQueryResult? res)
+    private PreparedResultHandleOutput WriteRelations(int offset, int limit, KnowledgeQueryLayerScope layerScope, bool storeResult, string? inputHandle, RelationGraphQueryResult? res, bool showDetails)
     {
         McpResultHandleStore.PreparedPublication? pending = storeResult
             ? _resultHandles.Prepare(ToolName, res?.ReachedCanonicalSymbols ?? Array.Empty<string>(),
@@ -555,6 +569,34 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             writer.WriteBoolean("hasMore", (long)offset + page.Count < items.Count);
             if (resultId is not null) writer.WriteString(McpResultHandleStore.ResultIdKey, resultId);
 
+            if (showDetails)
+            {
+                var details = res?.ReachedEntities;
+                writer.WriteNumber("reachedEntityCount", details?.Count ?? 0);
+                writer.WriteNumber("unregisteredEntityCount", details?.Values.Count(row => row.IsLiveRegistered == false) ?? 0);
+                writer.WriteNumber("unresolvedEntityCount", details?.Values.Count(row => row.ResolvedSymbol is null) ?? 0);
+                var ids = new SortedSet<string>(StringComparer.Ordinal);
+                foreach (var hit in page)
+                {
+                    if (hit.ReachedFrom) ids.Add(hit.Edge.FromEntityId);
+                    if (hit.ReachedTo) ids.Add(hit.Edge.ToEntityId);
+                }
+                writer.WriteStartArray("reachedEntities");
+                foreach (string id in ids)
+                {
+                    var row = details![id];
+                    writer.WriteStartObject();
+                    writer.WriteString("entityId", id);
+                    writer.WriteString("resolvedSymbol", row.ResolvedSymbol);
+                    if (row.DictionaryIsRegistered is bool bit) writer.WriteBoolean("dictionaryIsRegistered", bit);
+                    else writer.WriteNull("dictionaryIsRegistered");
+                    if (row.IsLiveRegistered is bool live) writer.WriteBoolean("isLiveRegistered", live);
+                    else writer.WriteNull("isLiveRegistered");
+                    writer.WriteString("unresolvedReason", row.UnresolvedReason);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
             writer.WriteStartObject("traversalStats");
             writer.WriteNumber("visitedNodeCount", res?.Stats.VisitedNodeCount ?? 0);
             writer.WriteNumber("traversedEdgeCount", res?.Stats.TraversedEdgeCount ?? 0);

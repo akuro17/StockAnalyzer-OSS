@@ -91,7 +91,7 @@ internal static class McpServerHost
         await Task.WhenAll(running.Keys).ConfigureAwait(false);
         if (isDegradedDraining?.Invoke() == true && !cancellationToken.IsCancellationRequested)
         {
-            log.Error("Degraded draining active; exiting for restart.");
+            log.Error("Degraded draining active; exiting for restart. " + Execution.ToolExecutor.DegradedRestartHint);
             return CommandLine.McpCommandLine.ExitDegradedRestart;
         }
 

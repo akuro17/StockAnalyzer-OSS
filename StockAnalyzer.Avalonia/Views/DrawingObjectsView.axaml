@@ -131,7 +131,7 @@
         </Style>
     </UserControl.Styles>
 
-    <Grid RowDefinitions="Auto,*">
+    <Grid RowDefinitions="Auto,*,Auto">
         <!-- TOP TOOLBAR: Panel Title & Global Batch Operations Only -->
         <Border Grid.Row="0" Background="{DynamicResource Brush.Background.Tertiary}"
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
@@ -448,6 +448,19 @@
             </ItemsControl>
         </ScrollViewer>
 
+        <Expander Grid.Row="2" Name="AiCandidateSection" Header="{l:Localize Objects_AI_Title}" IsExpanded="False" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="4" Margin="4">
+                <Button Name="ReadAiCandidates" Content="{l:Localize Objects_AI_Read}" Command="{Binding ReadCandidatesCommand}"/>
+                <ComboBox Name="AiCandidatePicker" ItemsSource="{Binding AiCandidates}" SelectedItem="{Binding SelectedAiCandidate, Mode=TwoWay}">
+                    <ComboBox.ItemTemplate><DataTemplate x:DataType="coreDrawing:AiDrawingRecord">
+                        <StackPanel><TextBlock Text="{Binding TypeName}"/><TextBlock Text="{Binding ObjectId}"/></StackPanel>
+                    </DataTemplate></ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Name="RecoverAiGroup" Content="{l:Localize Objects_AI_RecoverGroup}" Command="{Binding RecoverGroupCommand}"/>
+        <Button Name="AdoptAiCandidate" Content="{l:Localize Objects_AI_Adopt}" Command="{Binding AdoptCandidateCommand}"/>
+                <TextBlock Text="{Binding AiCandidateStatus}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Expander>
         <!-- ZERO-STATE PLACEHOLDER -->
         <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" IsVisible="{Binding !HasLayers}" Opacity="0.6">
             <PathIcon Data="{x:Static c:SharedIconGeometries.Layer}" Width="36" Height="36" Foreground="{DynamicResource Brush.Text.Tertiary}"/>

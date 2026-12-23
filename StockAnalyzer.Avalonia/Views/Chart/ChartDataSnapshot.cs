@@ -46,6 +46,7 @@ public sealed class ChartDataSnapshot
 
     /// <summary>Opt-in normalized multi-symbol same-axis comparison payload, or null when inactive.</summary>
     internal StockAnalyzer.Core.Rendering.PreparedNormalizedComparison? SameAxisComparison { get; init; }
+    internal IReadOnlyList<StockAnalyzer.Core.Rendering.ComparisonDrawingAxis.Placed> ComparisonSavedDrawings { get; init; } = Array.Empty<StockAnalyzer.Core.Rendering.ComparisonDrawingAxis.Placed>();
 
     /// <summary>The attention of the newest prediction (T24), or null; immutable, never computed while rendering.</summary>
     public StockAnalyzer.Core.Models.Training.AttentionSnapshot? Attention { get; }
@@ -176,6 +177,9 @@ public sealed class ChartDataSnapshot
     /// </summary>
     public ChartType ChartType { get; }
 
+    // Only converted export scenes have a column-based viewport independent of the source.
+    internal bool UseExportColumnBounds { get; init; }
+
 
     /// <summary>
     /// Additional metadata for rendering (e.g., pre-formatted labels for ZeroAllocation).
@@ -208,6 +212,45 @@ public sealed class ChartDataSnapshot
     /// When present for an indicator/group <see cref="PanelKey"/>, overrides auto-range scaling.
     /// </summary>
     public ImmutableDictionary<PanelKey, (decimal Min, decimal Max)>? ManualPanelRanges { get; }
+
+    // Raw price styles share the same viewport, range, overlays and candle ownership.
+    internal ChartDataSnapshot(ChartDataSnapshot source, ChartType target)
+    {
+        ModelAnalysis = source.ModelAnalysis;
+        SameAxisComparison = source.SameAxisComparison;
+        ComparisonSavedDrawings = source.ComparisonSavedDrawings;
+        Attention = source.Attention;
+        Candles = source.Candles;
+        AllCandles = source.AllCandles;
+        KagiColumnMap = source.KagiColumnMap;
+        ElementDates = source.ElementDates;
+        MaxPrice = source.MaxPrice;
+        PriceScale = source.PriceScale;
+        MinPrice = source.MinPrice;
+        PriceRange = source.PriceRange;
+        MaxVolume = source.MaxVolume;
+        StartIndex = source.StartIndex;
+        EndIndex = source.EndIndex;
+        Symbol = source.Symbol;
+        MinBrickSize = source.MinBrickSize;
+        MaxBrickSize = source.MaxBrickSize;
+        Timeframe = source.Timeframe;
+        VisibleCandleCount = source.VisibleCandleCount;
+        IndicatorResults = source.IndicatorResults;
+        IndicatorValues = source.IndicatorValues;
+        IndicatorSettings = source.IndicatorSettings;
+        PnfAnalysis = source.PnfAnalysis;
+        MultiWaveSignals = source.MultiWaveSignals;
+        ThreeLineBreakCount = source.ThreeLineBreakCount;
+        TypedExportGeneration = source.TypedExportGeneration;
+        ChartType = target;
+        RenderingMetadata = source.RenderingMetadata;
+        PaddingTopPx = source.PaddingTopPx;
+        PaddingBottomPx = source.PaddingBottomPx;
+        ChartHeightPx = source.ChartHeightPx;
+        ComparisonSeries = source.ComparisonSeries;
+        ManualPanelRanges = source.ManualPanelRanges;
+    }
 
 
     /// <summary>

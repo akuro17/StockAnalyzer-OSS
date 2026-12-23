@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Search;
+using StockAnalyzer.Core.Services.UserSeries;
 
 namespace StockAnalyzer.Core.Services.Search.Knowledge;
 
@@ -95,6 +96,9 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
         }
 
         KnowledgeSnapshot snapshot = await _snapshotProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (request.DetailRegistration is not null && snapshot.EntitiesStatus != KnowledgeStoreStatus.Ok)
+            return EntityEvidenceUnavailable(snapshot.EntitiesStatus, emptyStats);
+
         IReadOnlyCollection<string>? resolvedStarts = null;
         if (request.ResolveUnregisteredSymbols)
         {
@@ -215,8 +219,14 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
         var hits = new List<RelationGraphHit>();
         var reachedSymbols = request.RegisteredSymbols is null ? null : new SortedSet<string>(StringComparer.Ordinal);
 
-        void RecordReached(string entityId)
+        // Allocate diagnostic state only on opt-in. One accepted edge may reach both endpoints
+        // from distinct seeds; a branch pruned before RecordReached is not evidence.
+        var endpoints = request.DetailRegistration is null ? null : new HashSet<(string From, string To, string Type, string Id)>();
+        var reachedIds = endpoints is null ? null : new HashSet<string>(StringComparer.Ordinal);
+        void RecordReached(RelationEdge edge, string entityId)
         {
+            endpoints?.Add((edge.FromEntityId, edge.ToEntityId, edge.RelationType, entityId));
+            reachedIds?.Add(entityId);
             if (reachedSymbols is not null && canonicalByEntity is not null
                 && canonicalByEntity.TryGetValue(entityId, out string? symbol) && symbol is not null
                 && request.RegisteredSymbols!.Contains(symbol))
@@ -281,7 +291,7 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
                 if (alreadyDiscovered)
                 {
                     cyclePruned++;
-                    RecordReached(nextEntity);
+                    RecordReached(edge, nextEntity);
                     if (seenEdges.Add((edge.FromEntityId, edge.ToEntityId, edge.RelationType)))
                     {
                         hits.Add(new RelationGraphHit(edge, nextHop));
@@ -300,7 +310,7 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
                 }
 
                 discoveredHop[nextEntity] = nextHop;
-                RecordReached(nextEntity);
+                RecordReached(edge, nextEntity);
                 if (seenEdges.Add((edge.FromEntityId, edge.ToEntityId, edge.RelationType)))
                 {
                     hits.Add(new RelationGraphHit(edge, nextHop));
@@ -341,10 +351,39 @@ public sealed class RelationGraphQueryService : IRelationGraphQueryService
             return EntityEvidenceUnavailable(snapshot.EntitiesStatus, stats);
         }
 
+        Dictionary<string, RelationReachedEntity>? details = null;
+        if (endpoints is not null)
+        {
+            details = new(StringComparer.Ordinal);
+            foreach (EntityDictionaryEntry row in snapshot.Entities)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!reachedIds!.Contains(row.EntityId)) continue;
+                string? canonical = TickerSymbol.TryCanonicalizeNonSynthetic(row.CanonicalSymbol, out string key)
+                    && !UserSeriesSymbolPolicy.IsReserved(key) ? key : null;
+                var info = new RelationReachedEntity(row.EntityId, canonical, row.IsRegistered,
+                    canonical is null ? null : request.DetailRegistration!.Contains(canonical),
+                    canonical is null ? "no_valid_canonical_symbol" : null);
+                if (!details.TryAdd(row.EntityId, info) && details[row.EntityId] != info)
+                    return new(RelationGraphQueryError.DataUnavailable, "Reached entity dictionary rows disagree.",
+                        KnowledgeStoreStatus.Corrupt, Array.Empty<RelationGraphHit>(), stats);
+            }
+            foreach (string id in reachedIds!)
+                if (!details.ContainsKey(id)) details.Add(id, new(id, null, null, null, "dictionary_entry_missing"));
+            for (int i = 0; i < hits.Count; i++)
+            {
+                var e = hits[i].Edge;
+                hits[i] = hits[i] with {
+                    ReachedFrom = endpoints.Contains((e.FromEntityId, e.ToEntityId, e.RelationType, e.FromEntityId)),
+                    ReachedTo = endpoints.Contains((e.FromEntityId, e.ToEntityId, e.RelationType, e.ToEntityId)),
+                };
+            }
+        }
         var symbols = reachedSymbols is { Count: > 0 } ? new List<string>(reachedSymbols).ToArray() : Array.Empty<string>();
         return new RelationGraphQueryResult(RelationGraphQueryError.None, null, KnowledgeStoreStatus.Ok, hits, stats)
         {
             ReachedCanonicalSymbols = symbols,
+            ReachedEntities = details,
         };
     }
 

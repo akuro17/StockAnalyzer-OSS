@@ -10,6 +10,13 @@ namespace StockAnalyzer.McpServer.Tools;
 /// <summary>What the portfolio write tools offered with <c>--enable-portfolio-write</c> share: parsing arguments, answering writes, and mapping statuses.</summary>
 internal static class PortfolioWriteToolSupport
 {
+    private const string FailureDetailsArgument = "includeFailureDetails";
+
+    public static ToolSchema WithFailureDetails(this ToolSchema schema)
+        => schema.Boolean(FailureDetailsArgument, "Include typed ledger failure details.");
+
+    public static bool WantsFailureDetails(JsonElement arguments) => ToolArgs.Boolean(arguments, FailureDetailsArgument) ?? false;
+
     public const string TransactionIdArgument = "transactionId";
     public const string ExpectedRevisionArgument = "expectedRevision";
     public const string TypeArgument = "type";
@@ -199,7 +206,7 @@ internal static class PortfolioWriteToolSupport
         writer.WriteEndObject();
     }
 
-    public static string Answer(PortfolioWriteResult result)
+    public static string Answer(PortfolioWriteResult result, bool details = false)
     {
         string status = result.Status switch
         {
@@ -209,7 +216,7 @@ internal static class PortfolioWriteToolSupport
             PortfolioWriteStatus.Unchanged => "unchanged",
             PortfolioWriteStatus.Deleted => "deleted",
             PortfolioWriteStatus.AlreadyDeleted => "alreadyDeleted",
-            _ => throw Failure(result),
+            _ => throw Failure(result, details),
         };
 
         return ToolJson.Build(writer =>
@@ -230,17 +237,17 @@ internal static class PortfolioWriteToolSupport
         });
     }
 
-    public static ToolException GetFailure(PortfolioWriteStatus status) => status switch
+    public static ToolException GetFailure(PortfolioWriteStatus status, bool details = false) => status switch
     {
         PortfolioWriteStatus.NotFound => TransactionNotFound(),
         PortfolioWriteStatus.InvalidArgument => new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{TransactionIdArgument}' must be a non-empty UUID.", TransactionIdArgument),
-        PortfolioWriteStatus.NotReady => NotReady(),
-        PortfolioWriteStatus.Busy => Busy(),
-        PortfolioWriteStatus.Unavailable => Unavailable(),
+        PortfolioWriteStatus.NotReady => NotReady(details),
+        PortfolioWriteStatus.Busy => Busy(details),
+        PortfolioWriteStatus.Unavailable => Unavailable(details),
         _ => new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage),
     };
 
-    private static ToolException Failure(PortfolioWriteResult result) => result.Status switch
+    private static ToolException Failure(PortfolioWriteResult result, bool details) => result.Status switch
     {
         PortfolioWriteStatus.NotFound => TransactionNotFound(),
         PortfolioWriteStatus.Conflict => new ToolException(
@@ -253,7 +260,7 @@ internal static class PortfolioWriteToolSupport
             "This transaction was not created through MCP.",
             TransactionIdArgument,
             $"Only transactions created through MCP can be changed. The owner can set {PortfolioWriteSettings.SectionName}:{nameof(PortfolioWriteSettings.AllowModifyAppTransactions)}."),
-        PortfolioWriteStatus.LedgerInvalid => new ToolException(ToolErrorCodes.InvalidArgument, LedgerInvalidFixedMessage),
+        PortfolioWriteStatus.LedgerInvalid => new ToolException(ToolErrorCodes.InvalidArgument, LedgerInvalidFixedMessage, portfolioFailure: details ? PortfolioFailureDetail.LedgerInvalid : null),
         PortfolioWriteStatus.InvalidArgument => new ToolException(
             ToolErrorCodes.InvalidArgument,
             result.ErrorMessage ?? "Invalid portfolio transaction argument.",
@@ -262,9 +269,9 @@ internal static class PortfolioWriteToolSupport
             ToolErrorCodes.SymbolNotFound,
             result.ErrorMessage ?? "The ticker is not in the registered ticker list (and is not an open position being exited).",
             result.ErrorField ?? TickerArgument),
-        PortfolioWriteStatus.NotReady => NotReady(),
-        PortfolioWriteStatus.Busy => Busy(),
-        PortfolioWriteStatus.Unavailable => Unavailable(),
+        PortfolioWriteStatus.NotReady => NotReady(details),
+        PortfolioWriteStatus.Busy => Busy(details),
+        PortfolioWriteStatus.Unavailable => Unavailable(details),
         _ => new ToolException(ToolErrorCodes.InternalError, ToolErrorCodes.UnexpectedErrorMessage),
     };
 
@@ -272,15 +279,15 @@ internal static class PortfolioWriteToolSupport
         => new(ToolErrorCodes.TransactionNotFound, "No portfolio transaction has this id.", TransactionIdArgument,
             "Call sa_get_portfolio_summary with includeTransactions: true to inspect saved transaction ids.");
 
-    private static ToolException NotReady()
+    private static ToolException NotReady(bool details)
         => new(ToolErrorCodes.DataUnavailable, "The portfolio ledger is not ready for external writes.", null,
-            "Start the current StockAnalyzer application once, or run 'StockAnalyzer.McpServer --init-portfolio' on a data folder with no saved portfolio, so it initializes the portfolio protocol marker, then retry.");
+            "Start the current StockAnalyzer application once, or run 'StockAnalyzer.McpServer --init-portfolio' on a data folder with no saved portfolio, so it initializes the portfolio protocol marker, then retry.", portfolioFailure: details ? PortfolioFailureDetail.NotReady : null);
 
-    private static ToolException Busy()
-        => new(ToolErrorCodes.ServerBusy, "The portfolio ledger is locked by another process.", null, "Retry in a moment.");
+    private static ToolException Busy(bool details)
+        => new(ToolErrorCodes.ServerBusy, "The portfolio ledger is locked by another process.", null, "Retry in a moment.", portfolioFailure: details ? PortfolioFailureDetail.Busy : null);
 
-    private static ToolException Unavailable()
-        => new(ToolErrorCodes.DataUnavailable, "The portfolio ledger cannot be read or written now.");
+    private static ToolException Unavailable(bool details)
+        => new(ToolErrorCodes.DataUnavailable, "The portfolio ledger cannot be read or written now.", portfolioFailure: details ? PortfolioFailureDetail.Unavailable : null);
 
     /// <summary>Adds required <c>transactionId</c> and <c>expectedRevision</c> fields for optimistic-concurrency ledger mutations.</summary>
     public static ToolSchema AddTransactionRevisionIdentity(ToolSchema schema)

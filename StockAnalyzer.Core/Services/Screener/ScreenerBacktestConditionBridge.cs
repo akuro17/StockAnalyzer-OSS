@@ -29,6 +29,12 @@ public enum ConditionConversionIssueCode
     ParameterBindingFailed,
     TreeLimitExceeded,
     EmptyResultingTree,
+    ParityPreconditionNotMet,
+    TwoTickerOffDaily,
+    ComparisonSymbolRequired,
+    ComparisonWithOtherFrames,
+    TooManyComparisonSymbols,
+    SideNotEvaluableInScreener,
 }
 
 /// <summary>A single strict conversion failure located at <see cref="Path"/>.</summary>
@@ -61,6 +67,18 @@ public static class ScreenerBacktestConditionBridge
         BacktestConditionSection section,
         TradeSide side,
         BacktestSettings limits)
+        => ConvertCore(root, primaryFrame, section, side, limits, null);
+
+    /// <summary>Convert only when complete daily-base Screener and Backtest evaluation can use the same conditions.
+    /// A successful conversion does not promise that data or indicator warm-up bars are available.</summary>
+    public static ScreenerToBacktestConversionResult ConvertForParity(
+        IScreenerConditionNode? root, TimeFrame primaryFrame, BacktestConditionSection section,
+        TradeSide side, BacktestSettings limits, bool completeBarsOnly)
+        => ConvertCore(root, primaryFrame, section, side, limits, completeBarsOnly);
+
+    private static ScreenerToBacktestConversionResult ConvertCore(
+        IScreenerConditionNode? root, TimeFrame primaryFrame, BacktestConditionSection section,
+        TradeSide side, BacktestSettings limits, bool? completeBarsOnly)
     {
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
@@ -93,6 +111,12 @@ public static class ScreenerBacktestConditionBridge
                 $"{rootPath}: Screener condition node must not be null."));
         }
 
+        if (completeBarsOnly.HasValue && (primaryFrame != TimeFrame.D1 || !completeBarsOnly.Value))
+        {
+            return Fail(new(rootPath, ConditionConversionIssueCode.ParityPreconditionNotMet,
+                $"{rootPath}: complete Screener parity requires a D1 primary frame and completeBarsOnly=true."));
+        }
+
         ScreenerConditionGroup sourceRoot = root switch
         {
             ScreenerConditionGroup group => group,
@@ -102,11 +126,14 @@ public static class ScreenerBacktestConditionBridge
             _ => throw new ArgumentException($"Unsupported Screener condition node type '{root.GetType().Name}'.", nameof(root)),
         };
 
+        // The structural converter needs no scan or source-side index.
+        var paritySidePaths = completeBarsOnly.HasValue
+            ? new Dictionary<ScreenerIndicatorSideConfig, string>(ReferenceEqualityComparer.Instance) : null;
         var issues = new List<ConditionConversionIssue>();
         BacktestConditionGroup? mappedRoot;
         try
         {
-            mappedRoot = MapGroup(sourceRoot, rootPath, isRoot: true, primaryFrame, limits, issues);
+            mappedRoot = MapGroup(sourceRoot, rootPath, isRoot: true, primaryFrame, limits, issues, paritySidePaths);
         }
         catch (InsufficientExecutionStackException)
         {
@@ -114,6 +141,26 @@ public static class ScreenerBacktestConditionBridge
                 rootPath,
                 ConditionConversionIssueCode.TreeLimitExceeded,
                 BacktestConditionTreeRule.NestingTooDeepMessage));
+        }
+
+        if (paritySidePaths is not null)
+        {
+            // Inspect the original tree, not the mapped subset: mixed frames / the symbol cap span branches.
+            var condition = new ScreenerConditionTreeCondition(sourceRoot);
+            var requirement = ScreenerComparisonSymbols.Inspect(condition);
+            if (ScreenerScanRules.FirstViolation(condition, requirement) is { } violation)
+            {
+                var (code, offendingSide) = violation.Reason switch
+                {
+                    ScreenerUnavailableReason.TwoTickerOffDaily => (ConditionConversionIssueCode.TwoTickerOffDaily, requirement.OffDailySide),
+                    ScreenerUnavailableReason.ComparisonSymbolRequired => (ConditionConversionIssueCode.ComparisonSymbolRequired, requirement.SymbolRequiredSide),
+                    ScreenerUnavailableReason.ComparisonWithOtherFrames => (ConditionConversionIssueCode.ComparisonWithOtherFrames, null),
+                    ScreenerUnavailableReason.TooManyComparisonSymbols => (ConditionConversionIssueCode.TooManyComparisonSymbols, null),
+                    _ => throw new InvalidOperationException($"Unhandled scan rule: {violation.Reason}."),
+                };
+                string path = offendingSide is not null && paritySidePaths.TryGetValue(offendingSide, out var sidePath) ? sidePath : rootPath;
+                return Fail(new(path, code, $"{path}: {violation.Reason}{(violation.Argument is null ? "." : $": {violation.Argument}.")}"));
+            }
         }
 
         if (issues.Count > 0)
@@ -160,7 +207,8 @@ public static class ScreenerBacktestConditionBridge
         bool isRoot,
         TimeFrame primaryFrame,
         BacktestSettings limits,
-        List<ConditionConversionIssue> issues)
+        List<ConditionConversionIssue> issues,
+        Dictionary<ScreenerIndicatorSideConfig, string>? paritySidePaths)
     {
         RuntimeHelpers.EnsureSufficientExecutionStack();
 
@@ -177,7 +225,7 @@ public static class ScreenerBacktestConditionBridge
                         isRoot: false,
                         primaryFrame,
                         limits,
-                        issues);
+                        issues, paritySidePaths);
                     if (mappedGroup is not null)
                     {
                         children.Add(mappedGroup);
@@ -185,7 +233,7 @@ public static class ScreenerBacktestConditionBridge
                     break;
 
                 case ScreenerConditionLeaf childLeaf:
-                    BacktestConditionLeaf? mappedLeaf = MapLeaf(childLeaf, childPath, primaryFrame, limits, issues);
+                    BacktestConditionLeaf? mappedLeaf = MapLeaf(childLeaf, childPath, primaryFrame, limits, issues, paritySidePaths);
                     if (mappedLeaf is not null)
                     {
                         children.Add(mappedLeaf);
@@ -210,7 +258,8 @@ public static class ScreenerBacktestConditionBridge
         string path,
         TimeFrame primaryFrame,
         BacktestSettings limits,
-        List<ConditionConversionIssue> issues)
+        List<ConditionConversionIssue> issues,
+        Dictionary<ScreenerIndicatorSideConfig, string>? paritySidePaths)
     {
         RuntimeHelpers.EnsureSufficientExecutionStack();
 
@@ -243,7 +292,7 @@ public static class ScreenerBacktestConditionBridge
             throw new ArgumentException($"{path}.left: Condition leaf LeftHand must not be null.", nameof(leaf));
         }
 
-        BacktestConditionSide? left = ConvertSide(entry.LeftHand, $"{path}.left", primaryFrame, limits, issues);
+        BacktestConditionSide? left = ConvertSide(entry.LeftHand, $"{path}.left", primaryFrame, limits, issues, paritySidePaths);
         BacktestConditionSide? right = null;
         if (entry.TargetMode == RightHandTargetMode.Indicator)
         {
@@ -252,7 +301,7 @@ public static class ScreenerBacktestConditionBridge
                 throw new ArgumentException($"{path}.right: Condition leaf RightHand is required when TargetMode is Indicator.", nameof(leaf));
             }
 
-            right = ConvertSide(entry.RightHand, $"{path}.right", primaryFrame, limits, issues);
+            right = ConvertSide(entry.RightHand, $"{path}.right", primaryFrame, limits, issues, paritySidePaths);
         }
 
         if (left is null || (entry.TargetMode == RightHandTargetMode.Indicator && right is null))
@@ -275,7 +324,8 @@ public static class ScreenerBacktestConditionBridge
         string sidePath,
         TimeFrame primaryFrame,
         BacktestSettings limits,
-        List<ConditionConversionIssue> issues)
+        List<ConditionConversionIssue> issues,
+        Dictionary<ScreenerIndicatorSideConfig, string>? paritySidePaths)
     {
         if (side.CategoryType != ScreenerItemCategoryType.Indicator)
         {
@@ -313,6 +363,16 @@ public static class ScreenerBacktestConditionBridge
         }
 
         bool comparesTwoSymbols = ScreenerIndicatorEligibility.IsTwoTickerType(side.IndicatorType);
+        if (paritySidePaths is not null)
+        {
+            if (comparesTwoSymbols) paritySidePaths.TryAdd(side, sidePath);
+            if (ScreenerValueExtractor.HasUndefinedSideFrameAnchor(side)
+                || !ScreenerIndicatorEligibility.IsAllowed(side.IndicatorType, side.OutputName))
+            {
+                issues.Add(new(sidePath, ConditionConversionIssueCode.SideNotEvaluableInScreener,
+                    $"{sidePath}: the Screener cannot evaluate '{side.IndicatorType}' / '{side.OutputName}' on '{frame}'."));
+            }
+        }
         if (comparesTwoSymbols && primaryFrame != TimeFrame.D1)
         {
             issues.Add(new ConditionConversionIssue(

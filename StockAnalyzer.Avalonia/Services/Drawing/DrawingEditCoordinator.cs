@@ -90,6 +90,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
         _historyService = historyService ?? throw new ArgumentNullException(nameof(historyService));
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _layerService = layerService;
+        if(layerService is DrawingLayerService activeLayers) activeLayers.GroupOwner=manager;
         _candlesProvider = candlesProvider;
         _coordinateMetadata = coordinateMetadata;
         _sessionStore = sessionStore;
@@ -101,6 +102,15 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
     /// Begins a mutation transaction by capturing the current immutable Before state.
     /// Returns Busy if an edit transaction is already active.
     /// </summary>
+    internal Action? TryReserveAdoption()
+    {
+        lock (_lock)
+        {
+            if (_isDisposed || _activeEditToken.HasValue || !_session.TryAcquireEdit(out var owner)) return null;
+            return ()=>_session.ReleaseEdit(owner);
+        }
+    }
+
     public DrawingBeginResult BeginEdit(DrawingOperationKind kind)
     {
         lock (_lock)
@@ -270,6 +280,19 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
     public DrawingCommandResult ExecuteEdit(DrawingOperationKind kind, Action mutateAction)
     {
         if (mutateAction == null) throw new ArgumentNullException(nameof(mutateAction));
+        if (kind==DrawingOperationKind.Delete && _manager.Adoption is { } pending)
+        {
+            var scene=_manager.Objects.ToArray();
+            var selection=_manager.SelectedIds.ToArray();
+            var edit=mutateAction;
+            pending.Defer(null,()=>{
+                if (!_isDisposed && scene.Length==_manager.Objects.Count &&
+                    scene.All(obj=>ReferenceEquals(_manager.GetObject(obj.Id),obj)) &&
+                    selection.Length==_manager.SelectedIds.Count && selection.All(id=>_manager.SelectedIds.Contains(id)))
+                    ExecuteEdit(DrawingOperationKind.Delete,edit);
+            });
+            return DrawingCommandResult.Fail(DrawingCommandStatus.Busy,"Delete is deferred until adoption completes.");
+        }
 
         DrawingBeginResult begin;
         lock (_lock)
@@ -300,6 +323,11 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
     /// </summary>
     public DrawingCommandResult Undo()
     {
+        if(_manager.Adoption is { } pending)
+        {
+            pending.Defer(null,()=>{if(!_isDisposed) Undo();});
+            return DrawingCommandResult.Fail(DrawingCommandStatus.Busy,"History operation is deferred until adoption completes.");
+        }
         lock (_lock)
         {
             ThrowIfDisposed();
@@ -316,7 +344,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
             try
             {
                 RunBeforeMutation();
-                var result = _historyService.Undo();
+                var result = _historyService.Undo(_manager.CanRestoreGroup);
                 if (result.IsSuccess && result.RestoredState.HasValue)
                 {
                     try
@@ -346,6 +374,11 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
     /// </summary>
     public DrawingCommandResult Redo()
     {
+        if(_manager.Adoption is { } pending)
+        {
+            pending.Defer(null,()=>{if(!_isDisposed) Redo();});
+            return DrawingCommandResult.Fail(DrawingCommandStatus.Busy,"History operation is deferred until adoption completes.");
+        }
         lock (_lock)
         {
             ThrowIfDisposed();
@@ -362,7 +395,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
             try
             {
                 RunBeforeMutation();
-                var result = _historyService.Redo();
+                var result = _historyService.Redo(_manager.CanRestoreGroup);
                 if (result.IsSuccess && result.RestoredState.HasValue)
                 {
                     try

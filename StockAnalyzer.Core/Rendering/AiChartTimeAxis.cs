@@ -13,6 +13,32 @@ public static class AiChartTimeAxis
     /// <summary>The average bar interval used outside the time map when the map spans no time (a single bar, or equal times).</summary>
     private static readonly double FallbackIntervalMilliseconds = TimeSpan.FromDays(1).TotalMilliseconds;
 
+    /// <summary>Inverse on the same full, chronological map. Never wrap, clamp or fabricate a time.</summary>
+    public static bool TryTimeAt(IReadOnlyList<DateTime> map, double x, out DateTime time)
+    {
+        time=default;
+        if(map.Count==0 || !double.IsFinite(x)) return false;
+        int last=map.Count-1;
+        if(x>=0 && x<=last && x==Math.Truncate(x)) {time=map[(int)x];return true;}
+        DateTime origin;
+        double delta;
+        if(x<0 || x>last)
+        {
+            double step=(double)(map[last].Ticks-map[0].Ticks)/map.Count;
+            if(step<=0) step=TimeSpan.TicksPerDay;
+            origin=x<0?map[0]:map[last];
+            delta=(x<0?x:x-last)*step;
+        }
+        else
+        {
+            int i=(int)Math.Floor(x);origin=map[i];
+            delta=(x-i)*(map[i+1].Ticks-origin.Ticks);
+        }
+        if(!double.IsFinite(delta) || Math.Abs(delta)>DateTime.MaxValue.Ticks) return false;
+        try {time=origin.AddTicks(checked((long)Math.Round(delta)));return true;}
+        catch(ArgumentOutOfRangeException){return false;}
+    }
+
     /// <summary>The position of <paramref name="time"/> in bar units of <paramref name="barTimes"/>, which must hold at least one time in chronological order.</summary>
     public static double BarPosition(IReadOnlyList<DateTime> barTimes, DateTime time)
     {

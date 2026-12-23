@@ -7,11 +7,14 @@ using StockAnalyzer.Core.Models.Rendering;
 
 namespace StockAnalyzer.Avalonia.Views.Chart
 {
+    // A viewport and a block-axis projection retain their calculation's identity, including across nested slices.
+    internal interface IChartResultProjection { IIndicatorResult ProjectionSource { get; } }
+
     /// <summary>
     /// Wraps an IIndicatorResult and provides sliced access to its data series.
     /// Used by ChartDataSnapshot to provided view-specific data subsets.
     /// </summary>
-    public class SlicedIndicatorResult : IIndicatorResult, IPrimitiveAwareIndicatorResult
+    public class SlicedIndicatorResult : IIndicatorResult, IPrimitiveAwareIndicatorResult, IExtremeDisplayEvidence, IChartResultProjection
     {
         private readonly IIndicatorResult _original;
         private readonly int _startIndex;
@@ -25,6 +28,21 @@ namespace StockAnalyzer.Avalonia.Views.Chart
             _count = count;
         }
 
+        ExtremeObservation? IExtremeDisplayEvidence.ReadExtreme(int index, bool upper)
+            => (uint)index < (uint)_count && _original is IExtremeDisplayEvidence evidence
+                ? evidence.ReadExtreme(_startIndex + index, upper) : null;
+
+        internal IIndicatorResult Unsliced => _original;
+        IIndicatorResult IChartResultProjection.ProjectionSource => _original;
+        internal static bool Projects(IIndicatorResult projected, IIndicatorResult current)
+        {
+            while (!ReferenceEquals(projected, current))
+            {
+                if (projected is not IChartResultProjection p) return false;
+                projected = p.ProjectionSource;
+            }
+            return true;
+        }
         public bool IsSuccessful => _original.IsSuccessful;
         public string? ErrorMessage => _original.ErrorMessage;
         public object? CustomData => _original.CustomData;

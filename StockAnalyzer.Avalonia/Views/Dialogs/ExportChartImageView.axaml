@@ -19,8 +19,27 @@
         ExtendClientAreaToDecorationsHint="True">
 
     <Window.Resources>
+        <Thickness x:Key="ExportScrollContentGap">0,0,8,0</Thickness>
         <conv:EnumToLocalizedDisplayNameConverter x:Key="EnumToLocalizedDisplayNameConverter"/>
     </Window.Resources>
+
+    <Window.Styles>
+        <Style Selector="ComboBox">
+            <Setter Property="ScrollViewer.AllowAutoHide" Value="False"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+        </Style>
+        <Style Selector="ComboBox /template/ ScrollViewer">
+            <Setter Property="Theme" Value="{StaticResource SidebarScrollViewerTheme}"/>
+            <Setter Property="AllowAutoHide" Value="False"/>
+        </Style>
+        <Style Selector="ScrollViewer.exportOptions CheckBox /template/ ContentPresenter">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style Selector="ScrollViewer.exportOptions StackPanel > TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </Window.Styles>
 
     <Grid RowDefinitions="56, *, 64">
         <!-- Header (56px Sub-Window Standard) -->
@@ -49,8 +68,11 @@
                 <!-- Single Export 2 Columns (Options & Live Preview) -->
                 <Grid ColumnDefinitions="410, *" Margin="4,12,4,8">
             <!-- Left Column: Settings Panel -->
-            <ScrollViewer Grid.Column="0" Margin="0,0,16,0">
-                <StackPanel Spacing="14">
+            <ScrollViewer Grid.Column="0" Margin="0,0,16,0" Classes="exportOptions"
+                          Theme="{StaticResource SidebarScrollViewerTheme}"
+                          AllowAutoHide="False" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="14" Margin="{StaticResource ExportScrollContentGap}">
                     <!-- Read-Only Storage Notice -->
                     <Border IsVisible="{Binding IsReadOnlyPreferencesNoticeVisible}"
                             Background="{DynamicResource Brush.Background.Secondary}"
@@ -118,6 +140,18 @@
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
+                        <StackPanel IsVisible="{Binding IsChartTypeVisible}" Spacing="6">
+                            <TextBlock Text="{l:Localize Menu_ChartType}" FontSize="{DynamicResource BaseFontSize}" FontWeight="Medium"/>
+                            <ComboBox ItemsSource="{Binding AvailableChartTypes}"
+                                      SelectedItem="{Binding SelectedChartTypeOption, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanSelectChartType}"
+                                      HorizontalAlignment="Stretch" Height="32" FontSize="{DynamicResource BaseFontSize}"/>
+                            <TextBlock Text="{Binding ConversionNotice}" TextWrapping="Wrap"
+                                       IsVisible="{Binding ConversionNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                       FontSize="{DynamicResource DetailFontSize}"/>
+                            <TextBlock Text="{l:Localize Dialog_ExportChartImage_CurrentOnly}"
+                                       IsVisible="{Binding IsCurrentOnly}" FontSize="{DynamicResource DetailFontSize}"/>
+                        </StackPanel>
                         <CheckBox IsChecked="{Binding ExportUsingCurrentChartType, Mode=TwoWay}"
                                   Content="{l:Localize Dialog_ExportChartImage_UseCurrentChartType}"
                                   ToolTip.Tip="{l:Localize Dialog_ExportChartImage_TypedHelp}"/>
@@ -433,8 +467,11 @@
             <TabItem Header="{l:Localize Dialog_ExportChartImage_Tab_Batch}">
                 <ScrollViewer DataContext="{Binding BatchExport}"
                               x:DataType="vm:ChartBatchExportViewModel"
+                              Classes="exportOptions" Theme="{StaticResource SidebarScrollViewerTheme}"
+                              AllowAutoHide="False" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
                               Margin="4,12,4,8">
-                    <Grid ColumnDefinitions="*, *" ColumnSpacing="20">
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="20" Margin="{StaticResource ExportScrollContentGap}">
                         <!-- Left Column: Destination, Targets, TimeFrames -->
                         <StackPanel Grid.Column="0" Spacing="12">
                             <!-- Explicit Save Directory (Zero Fallback) -->
@@ -523,7 +560,7 @@
                                 <TextBlock Text="{l:Localize Dialog_ExportChartImage_Batch_TimeFrames}"
                                            FontSize="{DynamicResource BaseFontSize}"
                                            FontWeight="Medium"/>
-                                <StackPanel Orientation="Horizontal" Spacing="16">
+                                <WrapPanel ItemSpacing="16">
                                     <CheckBox IsChecked="{Binding IncludeD1, Mode=TwoWay}"
                                               IsEnabled="{Binding !IsRunning}"
                                               Content="D1"/>
@@ -533,7 +570,7 @@
                                     <CheckBox IsChecked="{Binding IncludeMN1, Mode=TwoWay}"
                                               IsEnabled="{Binding !IsRunning}"
                                               Content="MN1"/>
-                                </StackPanel>
+                                </WrapPanel>
                             </StackPanel>
                         </StackPanel>
 
@@ -542,6 +579,21 @@
                             <TextBlock Text="{l:Localize Dialog_ExportChartImage_Batch_FormatNote}"
                                        FontSize="{DynamicResource DetailFontSize}"
                                        Foreground="{DynamicResource Brush.Text.Secondary}"/>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="{l:Localize Menu_ChartType}" IsVisible="{Binding !UseComparisonMode}"
+                                           FontSize="{DynamicResource BaseFontSize}" FontWeight="Medium"/>
+                                <TextBlock Text="{l:Localize Dialog_ExportChartImage_Batch_PrimaryType}" IsVisible="{Binding UseComparisonMode}"
+                                           FontSize="{DynamicResource BaseFontSize}" FontWeight="Medium"/>
+                                <ComboBox ItemsSource="{Binding BatchChartTypes}" IsVisible="{Binding !UseComparisonMode}"
+                                          SelectedItem="{Binding BatchChartType, Mode=TwoWay}"
+                                          IsEnabled="{Binding !IsRunning}"
+                                          HorizontalAlignment="Stretch" Height="32" FontSize="{DynamicResource BaseFontSize}"/>
+                                <ComboBox ItemsSource="{Binding PrimaryChartTypes}" IsVisible="{Binding UseComparisonMode}"
+                                          SelectedItem="{Binding PrimaryChartType, Mode=TwoWay}"
+                                          IsEnabled="{Binding !IsRunning}"
+                                          HorizontalAlignment="Stretch" Height="32" FontSize="{DynamicResource BaseFontSize}"/>
+                            </StackPanel>
 
                             <!-- Size Preset (PNG max 1920x1200) -->
                             <StackPanel Spacing="6">
@@ -614,14 +666,16 @@
                                           HorizontalAlignment="Stretch"/>
                             </StackPanel>
 
-                            <StackPanel Orientation="Horizontal" Spacing="16">
+                            <WrapPanel ItemSpacing="16">
                                 <CheckBox IsChecked="{Binding IncludeHeader, Mode=TwoWay}"
                                           IsEnabled="{Binding !IsRunning}"
                                           Content="{l:Localize Dialog_ExportChartImage_Batch_IncludeHeader}"/>
                                 <CheckBox IsChecked="{Binding IncludeVolume, Mode=TwoWay}"
-                                          IsEnabled="{Binding !IsRunning}"
+                                          IsEnabled="{Binding CanSelectVolume}"
                                           Content="{l:Localize Dialog_ExportChartImage_Batch_IncludeVolume}"/>
-                            </StackPanel>
+                            </WrapPanel>
+                            <TextBlock Text="{l:Localize Dialog_ExportChartImage_Batch_NoVolume}"
+                                       IsVisible="{Binding IsVolumeUnavailable}" FontSize="{DynamicResource DetailFontSize}"/>
 
                             <!-- Batch Progress & Accounting Summary -->
                             <Border Background="{DynamicResource Brush.Background.Secondary}"
@@ -637,28 +691,28 @@
                                                  Minimum="0"
                                                  Maximum="100"
                                                  Height="8"/>
-                                    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="14">
-                                        <TextBlock Grid.Column="0" FontSize="{DynamicResource DetailFontSize}">
+                                    <WrapPanel ItemSpacing="14" LineSpacing="4">
+                                        <TextBlock FontSize="{DynamicResource DetailFontSize}">
                                             <Run Text="{l:Localize Dialog_ExportChartImage_Batch_CountRequested}"/>
                                             <Run Text="{Binding RequestedCount}"/>
                                         </TextBlock>
-                                        <TextBlock Grid.Column="1" FontSize="{DynamicResource DetailFontSize}">
+                                        <TextBlock FontSize="{DynamicResource DetailFontSize}">
                                             <Run Text="{l:Localize Dialog_ExportChartImage_Batch_CountSucceeded}"/>
                                             <Run Text="{Binding SucceededCount}"/>
                                         </TextBlock>
-                                        <TextBlock Grid.Column="2" FontSize="{DynamicResource DetailFontSize}">
+                                        <TextBlock FontSize="{DynamicResource DetailFontSize}">
                                             <Run Text="{l:Localize Dialog_ExportChartImage_Batch_CountSkipped}"/>
                                             <Run Text="{Binding SkippedCount}"/>
                                         </TextBlock>
-                                        <TextBlock Grid.Column="3" FontSize="{DynamicResource DetailFontSize}">
+                                        <TextBlock FontSize="{DynamicResource DetailFontSize}">
                                             <Run Text="{l:Localize Dialog_ExportChartImage_Batch_CountFailed}"/>
                                             <Run Text="{Binding FailedCount}"/>
                                         </TextBlock>
-                                        <TextBlock Grid.Column="4" FontSize="{DynamicResource DetailFontSize}">
+                                        <TextBlock FontSize="{DynamicResource DetailFontSize}">
                                             <Run Text="{l:Localize Dialog_ExportChartImage_Batch_CountCancelled}"/>
                                             <Run Text="{Binding CancelledCount}"/>
                                         </TextBlock>
-                                    </Grid>
+                                    </WrapPanel>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

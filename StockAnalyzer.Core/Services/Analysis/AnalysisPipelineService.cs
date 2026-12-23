@@ -244,7 +244,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
     /// / static Period when a referenced indicator cannot be resolved or produced no data. Any fallback
     /// is surfaced via the returned ChainWarnings so the caller can populate setting.ErrorMessage.
     /// </summary>
-    private (IReadOnlyList<decimal?> InputSeries, IReadOnlyList<decimal?>? DynamicPeriods, List<string>? ChainWarnings) ResolveChainedInputs(
+    private (IReadOnlyList<decimal?> InputSeries, IReadOnlyList<decimal?>? DynamicPeriods, List<string>? ChainWarnings, string? SourceSeries) ResolveChainedInputs(
         CoreIndicatorSettings setting,
         Dictionary<string, IIndicatorResult> result,
         Dictionary<string, CoreIndicatorSettings> settingsById,
@@ -252,6 +252,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
     {
         List<string>? chainWarnings = null;
 
+        string? actualSeries = null;
         IReadOnlyList<decimal?> inputSeries;
         if (!string.IsNullOrEmpty(setting.SourceIndicatorId))
         {
@@ -270,11 +271,13 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                 if (series.Count == 0 && !string.IsNullOrEmpty(targetSeriesName) && targetSeriesName != IndicatorResult.MainSeriesName)
                 {
                     series = sourceResult.MainValues;
+                    targetSeriesName = IndicatorResult.MainSeriesName;
                 }
 
                 if (series.Count > 0)
                 {
                     inputSeries = series;
+                    actualSeries = string.IsNullOrEmpty(targetSeriesName) ? IndicatorResult.MainSeriesName : targetSeriesName;
                 }
                 else
                 {
@@ -363,7 +366,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             }
         }
 
-        return (inputSeries, dynamicPeriods, chainWarnings);
+        return (inputSeries, dynamicPeriods, chainWarnings, actualSeries);
     }
 
     public Dictionary<string, IIndicatorResult> CalculateIndicators(
@@ -603,6 +606,15 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             endDate,
             cancellationToken);
 
+    // The desktop's display projection is opt-in; analytical and published tool callers keep their old path.
+    internal Task<IndicatorPipelineRunResult> CalculateChartIndicatorsWithDiagnosticsAsync(
+        IReadOnlyList<CoreCandleData> candles, IEnumerable<CoreIndicatorSettings> settings,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
+        IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
+        TimeFrame? timeFrame, DateOnly? endDate, CancellationToken cancellationToken)
+        => CalculateIndicatorsWithDiagnosticsCoreAsync(candles, settings, secondaryCandlesBySymbol,
+            rawSecondaryCandlesBySymbol, timeFrame, endDate, cancellationToken, captureExtremes: true);
+
     private async Task<IndicatorPipelineRunResult> CalculateIndicatorsWithDiagnosticsCoreAsync(
         IReadOnlyList<CoreCandleData> candles,
         IEnumerable<CoreIndicatorSettings> settings,
@@ -610,7 +622,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol,
         TimeFrame? timeFrame,
         DateOnly? endDate,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool captureExtremes = false)
     {
         TimeFrame effectiveFrame = timeFrame
             ?? (candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1);
@@ -628,7 +640,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             effectiveFrame,
             endDate,
             collectedWarnings,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, captureExtremes).ConfigureAwait(false);
 
         long totalElapsedMs = (long)Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
         var uniqueWarnings = collectedWarnings.Distinct(StringComparer.Ordinal).ToList();
@@ -645,7 +657,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         TimeFrame timeFrame,
         DateOnly? endDate,
         List<string>? collectedWarnings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool captureExtremes = false)
     {
         // A cancelled call throws also when there is nothing to calculate; the same check guards every indicator below.
         cancellationToken.ThrowIfCancellationRequested();
@@ -665,6 +677,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         // Per call, created only when an indicator actually needs a plan / higher-frame bars (an all-Same call allocates neither).
         HashSet<string>? chainParticipants = null;
         IndicatorTimeframeFrameCache? frameCache = null;
+        Dictionary<string, string?>? sourceSelections = captureExtremes ? new(StringComparer.Ordinal) : null;
 
         foreach (var setting in orderedSettings)
         {
@@ -714,6 +727,9 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
 
                     bool hasChaining = IndicatorTimeframePolicy.HasOwnChainInput(setting);
                     List<string>? chainWarnings = null;
+                    ExtremeWinnerCapture? capture = null;
+                    if (captureExtremes && indicator is ICaptureExtremeWinners collector)
+                        collector.Capture = capture = new ExtremeWinnerCapture();
                     List<string>? indicatorWarnings = collectedWarnings is not null ? new List<string>() : null;
                     long indicatorStartTs = Stopwatch.GetTimestamp();
 
@@ -727,6 +743,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                             candles,
                             cancellationToken,
                             indicatorWarnings).ConfigureAwait(false);
+                        if (sourceSelections != null) sourceSelections[setting.Id] = chainedOutcome.SourceSeries;
                         indicatorResult = chainedOutcome.Result;
                         chainWarnings = chainedOutcome.ChainWarnings;
                     }
@@ -774,6 +791,10 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                             }
                         }
                     }
+
+                    // Aligned results are attached on their own frame, before daily alignment.
+                    if (capture != null && indicatorResult is IndicatorResult)
+                        capture.Bind(indicatorResult, candles, ExtremeSourceIsPriceLevel(setting, settingsById, sourceSelections!));
 
                     if (collectedWarnings is not null)
                     {
@@ -1036,7 +1057,37 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         }
     }
 
-    private readonly record struct ChainedIndicatorOutcome(IIndicatorResult Result, List<string>? ChainWarnings);
+    // Only intrinsic registered settings, never the panel chosen in a workspace.
+    private static readonly Lazy<Dictionary<IndicatorType, bool>> IntrinsicOverlay = new(() =>
+        DefaultCoreIndicatorSettings.GetDefault().Where(s => s.TypeEnum.HasValue)
+            .GroupBy(s => s.TypeEnum!.Value).Where(g => g.All(s => s.IsOverlay == g.First().IsOverlay))
+            .ToDictionary(g => g.Key, g => g.First().IsOverlay));
+
+    private bool ExtremeSourceIsPriceLevel(CoreIndicatorSettings setting, Dictionary<string, CoreIndicatorSettings> settings,
+        Dictionary<string, string?> selections)
+    {
+        if (string.IsNullOrEmpty(setting.SourceIndicatorId)) return true;
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var path = new Stack<(IndicatorType Type, string Series, bool Overlay)>();
+        // Follow the actual (including Main fallback) series selected in this calculation.
+        while (!string.IsNullOrEmpty(setting.SourceIndicatorId))
+        {
+            if (!visited.Add(setting.Id) || !selections.TryGetValue(setting.Id, out var series) || series == null
+                || !settings.TryGetValue(setting.SourceIndicatorId, out var source) || source.TypeEnum is not { } type
+                || !IntrinsicOverlay.Value.TryGetValue(type, out bool overlay)) return false;
+            path.Push((type, series, overlay));
+            setting = source;
+        }
+        var kind = ComparisonIndicatorTransformKind.PriceLevel;
+        while (path.TryPop(out var s))
+        {
+            kind = IndicatorOutputUnitCatalog.ClassifyForComparison(s.Type, s.Series, s.Overlay, kind, _indicatorFactory);
+            if (kind == ComparisonIndicatorTransformKind.Unknown) return false;
+        }
+        return kind == ComparisonIndicatorTransformKind.PriceLevel;
+    }
+
+    private readonly record struct ChainedIndicatorOutcome(IIndicatorResult Result, List<string>? ChainWarnings, string? SourceSeries);
 
     private IIndicatorResult CalculateChainedIndicator(
         ICoreIndicator indicator,
@@ -1089,7 +1140,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             indicatorResult = indicator.CalculateSeries(chained.InputSeries, chained.DynamicPeriods);
         }
 
-        return new ChainedIndicatorOutcome(ApplyChainedDynamicPeriods(chained.DynamicPeriods, indicatorResult), chained.ChainWarnings);
+        return new ChainedIndicatorOutcome(ApplyChainedDynamicPeriods(chained.DynamicPeriods, indicatorResult), chained.ChainWarnings, chained.SourceSeries);
     }
 
     private IIndicatorResult ExecuteChainedProfileAware(

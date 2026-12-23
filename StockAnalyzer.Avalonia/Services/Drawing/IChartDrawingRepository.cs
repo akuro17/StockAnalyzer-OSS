@@ -11,6 +11,14 @@ namespace StockAnalyzer.Avalonia.Services.Drawing;
 /// </summary>
 public class ChartDrawingPayload
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal DrawingDocumentState? AdoptedDocument { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal StockAnalyzer.Core.Drawing.GroupAdoptionFileTransaction.Image SourceImage {get;set;}=StockAnalyzer.Core.Drawing.GroupAdoptionFileTransaction.Image.Missing;
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Task<StockAnalyzer.Core.Drawing.GroupAdoptionFileTransaction.Image>? ExpectedImage {get;set;}
+
     public int SchemaVersion { get; set; } = 1;
     public Dictionary<ChartDrawingContextType, List<IChartObject>> Objects { get; set; } = new();
     public Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>> Layers { get; set; } = new();
@@ -76,5 +84,8 @@ public interface IChartDrawingRepository
 /// <param name="IsAccepted">True when the payload was queued for writing.</param>
 /// <param name="Revision">The new revision when accepted; the current (newer) revision when rejected.</param>
 /// <param name="Completion">Completes when the write (or the conflict backup) has finished.</param>
-public readonly record struct DrawingSaveOutcome(bool IsAccepted, long Revision, Task Completion);
+public readonly record struct DrawingSaveOutcome(bool IsAccepted, long Revision, Task Completion)
+{
+    internal Task<StockAnalyzer.Core.Drawing.GroupAdoptionFileTransaction.Image>? WrittenImage {get;init;}
+}
 

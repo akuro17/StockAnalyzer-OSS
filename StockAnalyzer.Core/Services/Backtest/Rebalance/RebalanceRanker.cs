@@ -1,111 +1,143 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using StockAnalyzer.Core.Models;
-using StockAnalyzer.Core.Models.Portfolio;
+using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Models.Screener;
 
 namespace StockAnalyzer.Core.Services.Backtest.Rebalance;
 
-internal readonly record struct RebalanceRankSelection(
-    IReadOnlyList<RebalanceSelectedEntry> Selected,
-    int MissingRankValueCount);
+internal readonly record struct RebalanceRankSelection(IReadOnlyList<RebalanceSelectedEntry> Selected, int MissingRankValueCount)
+{
+    public RebalanceRankDetails? Details { get; init; }
+}
 
-/// <summary>
-/// Pure multi-key competition ranker (<c>1, 2, 2, 4</c>) across filtered candidates on a single evaluation date.
-/// Candidates missing any rank-key value are dropped and counted; ties break by symbol ordinal ascending.
-/// </summary>
 internal static class RebalanceRanker
 {
-    public static RebalanceRankSelection RankAndSelect(
-        IReadOnlyList<string> candidates,
-        IReadOnlyList<RebalanceRankKey> rankKeys,
-        int holdings,
-        Func<string, ScreenerIndicatorSideConfig, decimal?> evaluateSide,
-        CancellationToken cancellationToken)
+    internal readonly record struct Ranked(string Symbol, int CandidateIndex, decimal CompetitionSum, decimal SelectionScore);
+
+    // Valid for one evaluation only. Membership decides which rows to disclose, not the denominator of any key.
+    internal sealed class Ranking(List<Ranked> eligible, int count, RebalanceRankMode mode,
+        RebalanceRankPopulation[]? populations, RebalanceRankContribution[,]? contributions)
     {
-        if (candidates.Count == 0)
+        internal IReadOnlyList<Ranked> Eligible => eligible;
+
+        internal RebalanceRankSelection SelectTop(int holdings)
+            => Select(holdings, 0, null);
+
+        internal RebalanceRankSelection Select(int holdings, int buffer, IReadOnlyDictionary<string, decimal>? actual)
         {
-            return new RebalanceRankSelection(Array.Empty<RebalanceSelectedEntry>(), MissingRankValueCount: 0);
+            int take = Math.Min(holdings, eligible.Count);
+            int[]? indexes = null;
+            if (buffer > 0 && actual is { Count: > 0 } && take > 0)
+            {
+                int end = (int)Math.Min(eligible.Count, (long)holdings + buffer);
+                indexes = new int[take];
+                var kept = new HashSet<int>();
+                int n = 0;
+                for (int i = 0; i < end && n < take; i++)
+                    if (actual.TryGetValue(eligible[i].Symbol, out decimal qty) && qty > 0m)
+                    {
+                        indexes[n++] = i;
+                        kept.Add(i);
+                    }
+                for (int i = 0; n < take; i++)
+                    if (!kept.Contains(i)) indexes[n++] = i;
+                Array.Sort(indexes);
+            }
+            var entries = new RebalanceSelectedEntry[take];
+            var explanations = populations is not null ? new RebalanceRankExplanation[take] : null;
+            for (int i = 0; i < take; i++)
+            {
+                int ordinalIndex = indexes?[i] ?? i;
+                Ranked row = eligible[ordinalIndex];
+                entries[i] = new RebalanceSelectedEntry(row.Symbol, row.CompetitionSum, 0m)
+                {
+                    SelectionScore = mode == RebalanceRankMode.MidrankPercentile ? row.SelectionScore : null
+                };
+                if (explanations is not null) explanations[i] = Explain(ordinalIndex);
+            }
+            return new RebalanceRankSelection(entries, count - eligible.Count)
+            {
+                Details = explanations is null ? null : new(mode, count, eligible.Count, populations!, explanations)
+            };
         }
 
-        int candidateCount = candidates.Count;
-        int keyCount = rankKeys.Count;
-        var hasAnyNull = new bool[candidateCount];
-        var scoreSums = new decimal[candidateCount];
+        // Index into the same sorted eligible collection; no new market read or re-ranking.
+        internal RebalanceRankExplanation Explain(int ordinalIndex)
+        {
+            if (contributions is null || populations is null) throw new InvalidOperationException("Details were not requested.");
+            Ranked row = eligible[ordinalIndex];
+            var keys = new RebalanceRankContribution[populations.Length];
+            for (int k = 0; k < keys.Length; k++) keys[k] = contributions[k, row.CandidateIndex];
+            return new(row.Symbol, ordinalIndex + 1, row.SelectionScore, keys);
+        }
+    }
 
-        var keyValues = new List<(int CandidateIndex, decimal Value)>(candidateCount);
-        for (int k = 0; k < keyCount; k++)
+    public static RebalanceRankSelection RankAndSelect(
+        IReadOnlyList<string> candidates, IReadOnlyList<RebalanceRankKey> rankKeys, int holdings,
+        Func<string, ScreenerIndicatorSideConfig, decimal?> evaluateSide, CancellationToken cancellationToken)
+        => Rank(candidates, rankKeys, RebalanceRankMode.CompetitionRank, false, evaluateSide, cancellationToken).SelectTop(holdings);
+
+    internal static Ranking Rank(IReadOnlyList<string> candidates, IReadOnlyList<RebalanceRankKey> rankKeys,
+        RebalanceRankMode mode, bool details, Func<string, ScreenerIndicatorSideConfig, decimal?> evaluateSide,
+        CancellationToken cancellationToken)
+    {
+        int count = candidates.Count;
+        var missing = new bool[count];
+        var ranks = new decimal[count];
+        var points = mode == RebalanceRankMode.MidrankPercentile ? new decimal[count] : null;
+        var observations = points is not null ? new List<CrossSectionalObservation>(count) : null;
+        var populations = details ? new RebalanceRankPopulation[rankKeys.Count] : null;
+        var contributions = details ? new RebalanceRankContribution[rankKeys.Count, count] : null;
+        var values = new List<(int Index, decimal Value)>(count);
+        for (int k = 0; k < rankKeys.Count; k++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             RebalanceRankKey key = rankKeys[k];
-            keyValues.Clear();
-
-            for (int c = 0; c < candidateCount; c++)
+            values.Clear();
+            observations?.Clear();
+            for (int i = 0; i < count; i++)
             {
-                decimal? val = evaluateSide(candidates[c], key.Side);
-                if (val is { } present)
+                if (evaluateSide(candidates[i], key.Side) is { } value)
                 {
-                    keyValues.Add((c, present));
+                    values.Add((i, value));
+                    observations?.Add(new(candidates[i], null, value));
                 }
-                else
-                {
-                    hasAnyNull[c] = true;
-                }
+                else missing[i] = true;
             }
-
-            if (keyValues.Count == 0)
-            {
-                continue;
-            }
-
+            if (populations is not null) populations[k] = new(k, key.Direction, values.Count);
+            var percentiles = observations is null ? null : CrossSectionalMetricCalculator.Calculate(observations);
             bool descending = key.Direction == RebalanceSortDirection.Descending;
-            keyValues.Sort((a, b) => descending ? b.Value.CompareTo(a.Value) : a.Value.CompareTo(b.Value));
-
-            int currentRank = 1;
-            scoreSums[keyValues[0].CandidateIndex] += currentRank;
-            for (int i = 1; i < keyValues.Count; i++)
+            values.Sort((a,b) => descending ? b.Value.CompareTo(a.Value) : a.Value.CompareTo(b.Value));
+            int rank = 1;
+            for (int n = 0; n < values.Count; n++)
             {
-                if (keyValues[i].Value != keyValues[i - 1].Value)
+                var (index, value) = values[n];
+                if (n != 0 && value != values[n - 1].Value) rank = n + 1;
+                ranks[index] = checked(ranks[index] + rank);
+                decimal q = rank;
+                decimal? raw = null;
+                if (points is not null)
                 {
-                    currentRank = i + 1;
+                    decimal percentile = percentiles![candidates[index]].Percentile;
+                    raw = percentile;
+                    q = descending ? 100m - percentile : percentile;
+                    // The order and intermediate decimal rounding are part of the selection contract.
+                    points[index] = checked(points[index] + q);
                 }
-
-                scoreSums[keyValues[i].CandidateIndex] += currentRank;
+                if (contributions is not null) contributions[k,index] = new(k, value, q, rank, raw);
             }
         }
-
-        int missingCount = 0;
-        var eligible = new List<(string Symbol, decimal Score)>(candidateCount);
-        for (int c = 0; c < candidateCount; c++)
+        var eligible = new List<Ranked>(count);
+        for (int i = 0; i < count; i++)
         {
-            if (hasAnyNull[c])
-            {
-                missingCount++;
-                continue;
-            }
-
-            eligible.Add((candidates[c], scoreSums[c]));
+            if (!missing[i]) eligible.Add(new(candidates[i], i, ranks[i], points?[i] ?? ranks[i]));
         }
-
-        if (eligible.Count == 0)
+        eligible.Sort(static (a,b) =>
         {
-            return new RebalanceRankSelection(Array.Empty<RebalanceSelectedEntry>(), missingCount);
-        }
-
-        eligible.Sort(static (a, b) =>
-        {
-            int scoreCmp = a.Score.CompareTo(b.Score);
-            return scoreCmp != 0 ? scoreCmp : StringComparer.Ordinal.Compare(a.Symbol, b.Symbol);
+            int cmp = a.SelectionScore.CompareTo(b.SelectionScore);
+            return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Symbol,b.Symbol);
         });
-
-        int take = Math.Min(holdings, eligible.Count);
-        var selected = new List<RebalanceSelectedEntry>(take);
-        for (int i = 0; i < take; i++)
-        {
-            selected.Add(new RebalanceSelectedEntry(eligible[i].Symbol, eligible[i].Score, TargetQuantity: 0m));
-        }
-
-        return new RebalanceRankSelection(selected, missingCount);
+        return new Ranking(eligible, count, mode, populations, contributions);
     }
 }

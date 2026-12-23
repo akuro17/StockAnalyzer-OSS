@@ -439,3 +439,93 @@ public sealed class DslExecutionServiceTests
         }
     }
 }
+
+[Collection(nameof(StockAnalyzer.Core.Tests.Calculator.DslMatrixCancellationCollection))]
+public sealed class DslProfileMatrixLeaseTests(Xunit.Abstractions.ITestOutputHelper output)
+{
+    [Fact]
+    public async Task MatMul_ExpandedServiceCancelsAfterKernelRentAndPublishesNoBatch()
+    {
+        using var fixture = StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+        var profile = PerformanceProfileService.CreateFromConfigPath(Path.Combine(fixture.Root, PerformanceProfile.ConfigFileName));
+        await profile.SelectProfileAsync(PerformanceProfile.BuiltInHighPerformanceId);
+        using var coordinator = new ResourceBudgetCoordinator(profile);
+        var service = new DslExecutionService(profile, resourceBudgetCoordinator: coordinator);
+        var limits = service.GetActiveLimits();
+        Assert.Equal(DslExpansionMode.ProfileExpanded, limits.ExpansionMode);
+
+        const int n = 256;
+        int Entry(int i, int j) => (i + 2 * j) % 5 - 2;
+        decimal[] input = Enumerable.Range(0, n * n).Select(k => (decimal)Entry(k / n, k % n)).ToArray();
+        var request = new DslExecutionRequest(new Dictionary<string, decimal>(),
+            new Dictionary<string, IReadOnlyList<decimal>> { ["a"] = input },
+            new[] { new ExpressionCalculator.CalculatorBatchItem("first", "1"),
+                    new ExpressionCalculator.CalculatorBatchItem("product", $"mat_mul(a,{n},{n},a,{n},{n})") });
+
+        string CheckProduct()
+        {
+            var batch = service.EvaluateBatch(request);
+            Assert.Equal(limits, batch.EffectiveLimits);
+            Assert.Equal(2, batch.Results.Count);
+            Assert.Equal(1m, batch.Results[0].ScalarValue);
+            Assert.True(batch.Results[1].IsOk, batch.Results[1].Error?.Message);
+            var actual = batch.Results[1].ArrayValues!;
+            Assert.Equal(input.Length, actual.Count);
+            int[,] expected = new int[5, 5];
+            for (int i = 0; i < 5; ++i)
+                for (int j = 0; j < 5; ++j)
+                    for (int k = 0; k < n; ++k) expected[i, j] += Entry(i, k) * Entry(k, j);
+            var bytes = new byte[sizeof(int) * actual.Count];
+            for (int k = 0; k < actual.Count; ++k)
+            {
+                Assert.Equal((decimal)expected[k / n % 5, k % n % 5], actual[k]);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(k * sizeof(int)), (int)actual[k]);
+            }
+            Assert.Equal(0L, coordinator.CurrentReservedBytes);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        }
+
+        string normalHash = CheckProduct();
+        // The expanded guard is not the standard guard, even when the caller exceeds it.
+        var rejected = service.EvaluateBatch(request with { Expressions = new[] {
+            new ExpressionCalculator.CalculatorBatchItem("x", $"mat_mul(a,{limits.MaxArrayLength + 1L},1,a,1,1)") } });
+        Assert.Equal(CalculatorErrorCode.DomainError, rejected.Results[0].Error!.Code);
+        Assert.Equal("Domain error in 'mat_mul' at position 0.", rejected.Results[0].Error!.Message);
+        var doubleBefore = LargeBufferPool<double>.GetSnapshot();
+        var decimalBefore = LargeBufferPool<decimal>.GetSnapshot();
+        using var cancel = new CancellationTokenSource();
+        DslExecutionResult? published = null;
+        Task task = Task.Factory.StartNew(() => { published = service.EvaluateBatch(request, cancel.Token); },
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // Snapshot from this non-parallel collection: one outer conversion buffer plus one kernel buffer.
+        LargeBufferPoolSnapshot observed = default;
+        bool reached;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            reached = SpinWait.SpinUntil(() =>
+                (observed = LargeBufferPool<double>.GetSnapshot()).ActiveLargeLeases >= doubleBefore.ActiveLargeLeases + 2
+                || task.IsCompleted, TimeSpan.FromSeconds(10));
+        }
+        finally { cancel.Cancel(); }
+        var cancelAt = clock.Elapsed;
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(20)));
+        clock.Stop();
+        Assert.True(reached);
+        Assert.True(observed.ActiveLargeLeases >= doubleBefore.ActiveLargeLeases + 2);
+        Assert.Equal(cancel.Token, exception.CancellationToken);
+        Assert.Null(published); // Even "first", which ran before mat_mul, must not be published.
+        Assert.Equal(0L, coordinator.CurrentReservedBytes);
+        void CheckPool(string type, LargeBufferPoolSnapshot before, LargeBufferPoolSnapshot after)
+        {
+            Assert.Equal(before.ActiveLargeLeases, after.ActiveLargeLeases);
+            Assert.Equal(after.SharedRents - before.SharedRents, after.SharedReturns - before.SharedReturns);
+            Assert.Equal(after.LargeRents - before.LargeRents, after.LargeReturns - before.LargeReturns);
+            output.WriteLine($"{type}|shared={after.SharedRents-before.SharedRents}/{after.SharedReturns-before.SharedReturns}|large={after.LargeRents-before.LargeRents}/{after.LargeReturns-before.LargeReturns}|active={before.ActiveLargeLeases}/{after.ActiveLargeLeases}");
+        }
+        CheckPool("double", doubleBefore, LargeBufferPool<double>.GetSnapshot());
+        CheckPool("decimal", decimalBefore, LargeBufferPool<decimal>.GetSnapshot());
+        Assert.Equal(normalHash, CheckProduct());
+        output.WriteLine($"LC03|profile={limits.ExpansionMode}|maxArray={limits.MaxArrayLength}|maxArena={limits.MaxArenaElements}|maxOps={limits.MaxExecutionOps}|n={n}|i32le={normalHash}|sameToken=true|published=0|observedLeases={observed.ActiveLargeLeases-doubleBefore.ActiveLargeLeases}|cancelReturnedMs={cancelAt.TotalMilliseconds:F3}|afterCancelMs={(clock.Elapsed-cancelAt).TotalMilliseconds:F3}|recovered=true");
+    }
+}

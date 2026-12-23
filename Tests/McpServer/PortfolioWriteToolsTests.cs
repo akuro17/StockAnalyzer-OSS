@@ -14,6 +14,9 @@ using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.CommandLine;
+using StockAnalyzer.McpServer.Execution;
+using StockAnalyzer.McpServer.Limits;
+using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.McpServer;
@@ -670,9 +673,11 @@ public sealed class PortfolioWriteToolsTests : IDisposable
         JsonObject projected = JsonNode.Parse(tool.InputSchemaJson)!.AsObject();
         JsonObject properties = projected["properties"]!.AsObject();
         Assert.Equal("boolean", properties["includeAnnotationStatus"]!["type"]!.GetValue<string>());
+        Assert.Equal("boolean", properties["includeFailureDetails"]!["type"]!.GetValue<string>());
         Assert.True(properties.Remove("includeAnnotationStatus"));
+        Assert.True(properties.Remove("includeFailureDetails"));
         Assert.Equal(oldSchema, projected.ToJsonString());
-        Assert.Equal(114, Encoding.UTF8.GetByteCount(tool.InputSchemaJson) - Encoding.UTF8.GetByteCount(oldSchema));
+        Assert.Equal(114 + 97, Encoding.UTF8.GetByteCount(tool.InputSchemaJson) - Encoding.UTF8.GetByteCount(oldSchema));
         foreach (string word in new[] { "manually", "notes", "midnight", "local", "revision", "calendar", "stop" })
         {
             JsonElement result = await SucceedAsync(runtime, "sa_search_tools", new
@@ -681,6 +686,48 @@ public sealed class PortfolioWriteToolsTests : IDisposable
             });
             Assert.Equal(tool.Name, Text(Assert.Single(result.GetProperty("tools").EnumerateArray()), "name"));
         }
+    }
+
+    [Theory]
+    [InlineData(McpResponseFormat.Dual)]
+    [InlineData(McpResponseFormat.TextOnly)]
+    public async Task FailureDetailsAreAtomicAtTheExactEnvelopeBound(McpResponseFormat format)
+    {
+        var reader = new CountingPortfolioReader((_, _) => Task.FromResult(new PortfolioGetResult(PortfolioWriteStatus.NotReady, null)));
+        var tool = new GetPortfolioTransactionTool(reader, new PortfolioWriteSettings(true));
+        async Task<JsonElement> Call(bool? details, int budget)
+        {
+            var sink = new LogSink(TextWriter.Null);
+            var limits = new McpLimits { MaxResponseBytes = budget };
+            var executor = new ToolExecutor(limits, new ErrorMessageSanitizer(Array.Empty<string?>()), sink, responseFormat: format);
+            var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new IMcpTool[] { tool }), executor);
+            await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+            var args = new Dictionary<string, object?> { ["transactionId"] = "3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b" };
+            if (details is bool d) args["includeFailureDetails"] = d;
+            using var doc = (await McpTestSupport.CallAsync(dispatcher, tool.Name, JsonSerializer.Serialize(args)))!;
+            return doc.RootElement.GetProperty("result").Clone();
+        }
+        static JsonElement Error(JsonElement env) => JsonDocument.Parse(env.GetProperty("content")[0].GetProperty("text").GetString()!).RootElement.Clone();
+        var full = await Call(true, 65536);
+        int bytes = Encoding.UTF8.GetByteCount(full.GetRawText());
+        var exact = await Call(true, bytes);
+        Assert.Equal(full.GetRawText(), exact.GetRawText());
+        var payload = Error(exact);
+        Assert.Equal("notReady", payload.GetProperty("reason").GetString());
+        Assert.Equal("initializeOrRepair", payload.GetProperty("retryPolicy").GetString());
+        if (format == McpResponseFormat.Dual) Assert.Equal(payload.GetRawText(), exact.GetProperty("structuredContent").GetRawText());
+        else Assert.False(exact.TryGetProperty("structuredContent", out _));
+        var shortResult = await Call(true, bytes - 1);
+        Assert.True(Encoding.UTF8.GetByteCount(shortResult.GetRawText()) <= bytes - 1);
+        var shortError = Error(shortResult);
+        Assert.Equal("LIMIT_EXCEEDED", shortError.GetProperty("code").GetString());
+        Assert.False(shortError.TryGetProperty("retryPolicy", out _));
+        Assert.False(shortError.TryGetProperty("reason", out _));
+        var legacy = await Call(null, bytes - 1);
+        Assert.Equal(legacy.GetRawText(), (await Call(false, bytes - 1)).GetRawText());
+        Assert.Equal("DATA_UNAVAILABLE", Error(legacy).GetProperty("code").GetString());
+        Assert.Equal(5, reader.Reads);
+        _output.WriteLine($"{format}: exact={bytes} OK; one-byte-short={bytes-1} returns LIMIT_EXCEEDED. " + shortResult.GetRawText());
     }
 
     [Fact]

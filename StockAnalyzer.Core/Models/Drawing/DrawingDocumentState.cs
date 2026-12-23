@@ -282,6 +282,14 @@ public readonly record struct DrawingObjectRecord
     [JsonPropertyName("styleAndParameters")]
     public IReadOnlyDictionary<string, object?> StyleAndParameters { get; }
 
+    [JsonPropertyName("declaration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DrawingDeclaration? Declaration { get; }
+
+    // Optional storage-only provenance. Old V2 and all V1 documents omit it; not a style or public tool input.
+    [JsonInclude, JsonPropertyName("adoptionLineage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal AdoptionLineage? StoredLineage { get; init; }
+
     [JsonConstructor]
     public DrawingObjectRecord(
         Guid objectId,
@@ -289,8 +297,10 @@ public readonly record struct DrawingObjectRecord
         PanelKey panel,
         DrawingCoordinateKind coordinateKind,
         IReadOnlyList<DrawingStoredPoint>? points,
-        IReadOnlyDictionary<string, object?>? styleAndParameters)
+        IReadOnlyDictionary<string, object?>? styleAndParameters,
+        DrawingDeclaration? declaration = null)
     {
+        Declaration = declaration;
         ObjectId = objectId;
         TypeName = typeName ?? throw new ArgumentNullException(nameof(typeName));
         Panel = panel;
@@ -350,6 +360,10 @@ public readonly record struct DrawingObjectRecord
 /// <summary>
 /// State of a single chart drawing context (e.g. Standard, Renko, ReverseWatch) within a document.
 /// </summary>
+public sealed record AdoptedTransformedGroup(
+    [property:JsonPropertyName("group")] TransformedGroupRecord Group,
+    [property:JsonPropertyName("adoptionLineage")] AdoptionLineage AdoptionLineage);
+
 public readonly record struct DrawingContextState
 {
     [JsonPropertyName("contextName")]
@@ -364,17 +378,54 @@ public readonly record struct DrawingContextState
     [JsonPropertyName("linkGroups")]
     public IReadOnlyList<DrawingLinkGroupRecord> LinkGroups { get; }
 
+    [JsonPropertyName("transformedGroups"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AdoptedTransformedGroup>? TransformedGroups { get; }
+
     [JsonConstructor]
     public DrawingContextState(
         string contextName,
         IReadOnlyList<DrawingLayerRecord>? layers,
         IReadOnlyList<DrawingObjectRecord>? objects,
-        IReadOnlyList<DrawingLinkGroupRecord>? linkGroups = null)
+        IReadOnlyList<DrawingLinkGroupRecord>? linkGroups = null, IReadOnlyList<AdoptedTransformedGroup>? transformedGroups = null)
     {
+        TransformedGroups = transformedGroups is { Count: > 0 } ? Array.AsReadOnly(transformedGroups.Select(g=>g with {
+            Group=g.Group with {Children=Array.AsReadOnly(g.Group.Children.ToArray())}}).ToArray()) : null;
         ContextName = contextName ?? throw new ArgumentNullException(nameof(contextName));
         Layers = layers != null ? Array.AsReadOnly(layers.ToArray()) : Array.Empty<DrawingLayerRecord>();
         Objects = objects != null ? Array.AsReadOnly(objects.ToArray()) : Array.Empty<DrawingObjectRecord>();
+        if (TransformedGroups is not null) ValidateGroups(TransformedGroups, Objects);
         LinkGroups = linkGroups != null ? Array.AsReadOnly(linkGroups.ToArray()) : Array.Empty<DrawingLinkGroupRecord>();
+    }
+    private static void ValidateGroups(IReadOnlyList<AdoptedTransformedGroup> groups,IReadOnlyList<DrawingObjectRecord> leaves)
+    {
+        var graph=groups.Select(g=>g.Group).ToArray();
+        var valid=StockAnalyzer.Core.Drawing.TransformedGroupValidator.ValidateGraph(graph);
+        if(!valid.IsValid) throw new System.IO.InvalidDataException(valid.Errors[0].Message);
+        var byLeaf=leaves.ToDictionary(o=>o.ObjectId);
+        var groupIds=graph.Select(g=>g.GroupId).ToHashSet();
+        foreach(var g in groups)
+        {
+            CheckOrigin(g.AdoptionLineage,g.Group.GroupId);
+            if(g.Group.Owner!=DrawingOwnerKind.User || byLeaf.ContainsKey(g.Group.GroupId)) throw new System.IO.InvalidDataException("Conflicting stored group ownership.");
+            foreach(var child in g.Group.Children)
+            {
+                if(child.Owner!=DrawingOwnerKind.User || (child.IsSubgroup ? !groupIds.Contains(child.ChildId) : !byLeaf.ContainsKey(child.ChildId)))
+                    throw new System.IO.InvalidDataException("A saved group has a missing or non-user child.");
+                if(!child.IsSubgroup)
+                {
+                    var leaf=byLeaf[child.ChildId];
+                    if((child.Domain==GroupCoordinateDomain.NormalizedScreenOverlay && leaf.CoordinateKind!=DrawingCoordinateKind.ViewportNormalized) ||
+                        (child.Domain==GroupCoordinateDomain.DataTimePriceLinear && leaf.CoordinateKind!=DrawingCoordinateKind.UtcTime))
+                        throw new System.IO.InvalidDataException("Group child coordinate domain differs.");
+                    CheckOrigin(leaf.StoredLineage,leaf.ObjectId);
+                }
+            }
+        }
+    }
+    private static void CheckOrigin(AdoptionLineage? l,Guid id)
+    {
+        if(l is null || l.AdoptedUserObjectId!=id || l.SourceAiObjectId==Guid.Empty || l.SourceAiObjectId==id ||
+            l.SourceAiRevision<=0 || l.AdoptedAtUtc.Kind!=DateTimeKind.Utc) throw new System.IO.InvalidDataException("Invalid saved group adoption lineage.");
     }
 }
 
@@ -429,13 +480,18 @@ public readonly record struct FrozenContextState
     [JsonPropertyName("linkGroups")]
     public IReadOnlyList<DrawingLinkGroupRecord> LinkGroups { get; }
 
+    [JsonPropertyName("transformedGroups"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AdoptedTransformedGroup>? TransformedGroups { get; }
+
     [JsonConstructor]
     public FrozenContextState(
         string contextName,
         IReadOnlyList<DrawingLayerRecord>? layers,
         IReadOnlyList<DrawingObjectRecord>? objects,
-        IReadOnlyList<DrawingLinkGroupRecord>? linkGroups = null)
+        IReadOnlyList<DrawingLinkGroupRecord>? linkGroups = null, IReadOnlyList<AdoptedTransformedGroup>? transformedGroups = null)
     {
+        TransformedGroups = transformedGroups is { Count: > 0 } ? Array.AsReadOnly(transformedGroups.Select(g=>g with {
+            Group=g.Group with {Children=Array.AsReadOnly(g.Group.Children.ToArray())}}).ToArray()) : null;
         ContextName = contextName ?? throw new ArgumentNullException(nameof(contextName));
         Layers = layers != null ? Array.AsReadOnly(layers.ToArray()) : Array.Empty<DrawingLayerRecord>();
         Objects = objects != null ? Array.AsReadOnly(objects.ToArray()) : Array.Empty<DrawingObjectRecord>();
@@ -444,11 +500,11 @@ public readonly record struct FrozenContextState
 
     public static FrozenContextState FromContextState(DrawingContextState state)
     {
-        return new FrozenContextState(state.ContextName, state.Layers, state.Objects, state.LinkGroups);
+        return new FrozenContextState(state.ContextName, state.Layers, state.Objects, state.LinkGroups,state.TransformedGroups);
     }
 
     public DrawingContextState ToContextState()
     {
-        return new DrawingContextState(ContextName, Layers, Objects, LinkGroups);
+        return new DrawingContextState(ContextName, Layers, Objects, LinkGroups,TransformedGroups);
     }
 }

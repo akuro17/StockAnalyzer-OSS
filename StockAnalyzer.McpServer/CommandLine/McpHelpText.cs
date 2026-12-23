@@ -167,7 +167,8 @@ internal static class McpHelpText
     {
         var facts = new List<string>
         {
-            property.TryGetProperty("type", out JsonElement type) ? type.GetString()! : "any",
+            property.TryGetProperty("type", out JsonElement type) ? (type.ValueKind == JsonValueKind.Array
+                ? string.Join("|", type.EnumerateArray().Select(t => t.GetString())) : type.GetString()!) : "any",
             required ? "required" : "optional",
         };
         AddRaw(facts, property, "default");

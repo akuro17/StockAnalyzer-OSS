@@ -18,7 +18,7 @@ namespace StockAnalyzer.Tests.McpServer;
 
 public sealed class MultiSymbolChartParityTests : IDisposable
 {
-    private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(180, "msft", "7203.T", "aapl");
+    private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(180, "msft", "7203.T", "aapl", "ext20a", "ext20b");
     private readonly string _exportRoot = TestDataIsolationBootstrap.NewTempDirectory("McpComparisonParity");
     private readonly List<McpServerRuntime> _runtimes = new();
 
@@ -54,6 +54,31 @@ public sealed class MultiSymbolChartParityTests : IDisposable
         _runtimes.Add(runtime);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         return runtime.Dispatcher;
+    }
+
+    [Fact]
+    public async Task ExplicitMembersRejectInvalidTypesAndCannotReuseSkippedPngForHiddenIndicator()
+    {
+        var dispatch=await StartAsync();
+        const string members="[{\"symbol\":\"EXT20A\",\"chartType\":\"Line\"},{\"symbol\":\"EXT20B\",\"chartType\":\"Line\",\"color\":\"#E2345A\",\"visible\":false}]";
+        string prefix="{\"style\":\"UserSettings\",\"barCount\":30,\"comparisonSeries\":"+members;
+        using var first=(await McpTestSupport.CallAsync(dispatch,"sa_export_chart_images",prefix+",\"timeFrames\":[\"D1\"]}"))!;
+        Assert.Equal(1,McpTestSupport.Structured(first).GetProperty("succeeded").GetInt32());
+        string png=Assert.Single(Directory.GetFiles(_exportRoot,"*.png"));byte[] original=File.ReadAllBytes(png);
+        using var bad=(await McpTestSupport.CallAsync(dispatch,"sa_export_chart_images",prefix
+            +",\"timeFrames\":[\"D1\"],\"overlays\":[{\"id\":\"ma\",\"type\":\"SMA\",\"targetSymbol\":\"EXT20B\"}]}"))!;
+        var failed=McpTestSupport.Structured(bad);
+        Assert.Equal(0,failed.GetProperty("skipped").GetInt32()); Assert.Equal(1,failed.GetProperty("failed").GetInt32());
+        Assert.Equal("InvalidArgument",failed.GetProperty("failures")[0].GetProperty("code").GetString());
+        Assert.Contains("hidden",failed.GetProperty("failures")[0].GetProperty("message").GetString());
+        Assert.Equal(original, File.ReadAllBytes(png));
+        foreach(string wrong in new[]{members.Replace("#E2345A","#f00"),members.Replace("#E2345A","#FFE2345A"),members.Replace("false","\"false\"")})
+        {
+            using var invalid=(await McpTestSupport.CallAsync(dispatch,"sa_render_chart_image",
+                "{\"symbol\":\"EXT20A\",\"timeFrame\":\"D1\",\"style\":\"UserSettings\",\"comparisonSeries\":"+wrong+"}"))!;
+            Assert.True(McpTestSupport.IsError(invalid));
+            Assert.Equal("INVALID_ARGUMENT",McpTestSupport.Structured(invalid).GetProperty("code").GetString());
+        }
     }
 
     [Fact]

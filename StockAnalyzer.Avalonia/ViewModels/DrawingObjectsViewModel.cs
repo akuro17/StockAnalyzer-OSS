@@ -28,6 +28,117 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
     private static Geometry? _pinOffGeometry;
     private static readonly Dictionary<DrawingTool, (string Icon, string NameKey)> ToolMetaMap = InitializeToolMetaMap();
 
+    private readonly Core.Interfaces.IAiDrawingWriteService? _aiSource;
+    private readonly AiDrawingAdoptionService? _aiAdoption;
+    private readonly Core.Common.IDataStorageState? _storage;
+    private (ChartViewModel Tab, DrawingDocumentKey Key, ChartDrawingContextType Context)? _candidateScope;
+    private System.Threading.CancellationTokenSource? _candidateLifetime;
+    private long _candidateRevision;
+    private bool _aiBusy;
+    private bool _pendingGroup;
+    private bool CanRecoverGroup => !_aiBusy && _pendingGroup && SameScope() && _candidateScope!.Value.Tab.IsRecoveryTab(_candidateScope.Value.Key) &&
+        Core.Common.DataStorageGuard.IsWritable(_storage);
+    [RelayCommand(CanExecute=nameof(CanRecoverGroup))]
+    private async Task RecoverGroupAsync()
+    {
+        if(!CanRecoverGroup || _aiSource is not Core.Services.Drawing.AiDrawingWriteService ai) return;
+        var scope=_candidateScope!.Value;var lifetime=_candidateLifetime!;var token=lifetime.Token;
+        _aiBusy=true;CandidateCommandsChanged();
+        bool reread=false;
+        try
+        {
+            await scope.Tab.RecoverGroupAsync(scope.Key,ai,()=>Core.Common.DataStorageGuard.IsWritable(_storage),token);
+            reread=ReferenceEquals(lifetime,_candidateLifetime) && SameScope();
+        }
+        catch(Exception) when(!token.IsCancellationRequested) {AiCandidateStatus=LocalizationManager.Instance["Objects_AI_RecoveryFailed"];}
+        catch(OperationCanceledException) when(token.IsCancellationRequested) {}
+        finally {_aiBusy=false;InvalidateCandidateScope();}
+        if(reread) await ReadCandidatesAsync();
+    }
+    public ObservableCollection<AiDrawingRecord> AiCandidates { get; } = new();
+    [ObservableProperty] private AiDrawingRecord? _selectedAiCandidate;
+    [ObservableProperty] private string _aiCandidateStatus=string.Empty;
+
+    private bool CanReadCandidates => !_aiBusy && _aiSource is not null && _chartViewModel is {Symbol.Length:>0} tab &&
+        ReferenceEquals(ObjectManager,tab.ObjectManager);
+    private bool SameScope() => _candidateScope is {} s && ReferenceEquals(s.Tab,_chartViewModel) &&
+        ReferenceEquals(ObjectManager,s.Tab.ObjectManager) && new DrawingDocumentKey(s.Tab.Symbol,s.Tab.SelectedTimeFrame)==s.Key &&
+        s.Tab.ObjectManager.CurrentContext==s.Context;
+    private bool CanAdoptCandidate => !_aiBusy && _aiAdoption is not null && SameScope() &&
+        Core.Common.DataStorageGuard.IsWritable(_storage) && SelectedAiCandidate is {Owner:DrawingOwnerKind.Ai,AdoptionStatus:AiDrawingAdoptionStatus.Pending} selected &&
+        AiCandidates.Any(item=>ReferenceEquals(item,selected));
+    partial void OnSelectedAiCandidateChanged(AiDrawingRecord? value) => AdoptCandidateCommand.NotifyCanExecuteChanged();
+    private void CandidateCommandsChanged()
+    { ReadCandidatesCommand.NotifyCanExecuteChanged(); AdoptCandidateCommand.NotifyCanExecuteChanged(); RecoverGroupCommand.NotifyCanExecuteChanged(); }
+    private void ResetCandidates(string? status)
+    {
+        _candidateScope=null;_pendingGroup=false;
+        _candidateLifetime?.Cancel();_candidateLifetime?.Dispose();_candidateLifetime=null;
+        AiCandidates.Clear();SelectedAiCandidate=null;
+        if(status is not null) AiCandidateStatus=LocalizationManager.Instance[status];
+        CandidateCommandsChanged();
+    }
+    private void InvalidateCandidateScope()
+    {
+        if (_candidateScope is not null && !SameScope()) ResetCandidates("Objects_AI_Stale");
+        else CandidateCommandsChanged();
+    }
+
+    [RelayCommand(CanExecute=nameof(CanReadCandidates))]
+    private async Task ReadCandidatesAsync()
+    {
+        if (!CanReadCandidates) return;
+        ResetCandidates(null);_aiBusy=true;CandidateCommandsChanged();
+        var tab=_chartViewModel!; var key=new DrawingDocumentKey(tab.Symbol,tab.SelectedTimeFrame);
+        var context=tab.ObjectManager.CurrentContext;
+        _candidateScope=(tab,key,context);
+        var lifetime=_candidateLifetime=new();var token=lifetime.Token;
+        try
+        {
+            var doc=await _aiSource!.ReadDocumentAsync(key.Ticker,key.Timeframe.ToCoreTimeFrame(),cancellationToken:token);
+            if (!ReferenceEquals(lifetime,_candidateLifetime) || !SameScope()) return;
+            if (doc is not null && doc.Key!=key) { ResetCandidates("Objects_AI_Stale");return; }
+            _candidateRevision=doc?.Revision??0;
+            if(doc is not null)
+                foreach(var ctx in doc.Contexts.Where(c=>c.ContextName==context.ToString()))
+                    foreach(var record in ctx.Objects)
+                        if(record.Owner==DrawingOwnerKind.Ai && record.AdoptionStatus==AiDrawingAdoptionStatus.Pending)
+                            AiCandidates.Add(record);
+            AiCandidateStatus=LocalizationManager.Instance[!Core.Common.DataStorageGuard.IsWritable(_storage)?"Objects_AI_ReadOnly":
+                AiCandidates.Count==0?"Objects_AI_Empty":"Objects_AI_Choose"];
+        }
+        catch(Exception) when(!token.IsCancellationRequested)
+        {
+            if(ReferenceEquals(lifetime,_candidateLifetime) && SameScope() && _aiSource is Core.Services.Drawing.AiDrawingWriteService ai &&
+                tab.HasPendingGroup(key,ai)) {_pendingGroup=true;AiCandidateStatus=LocalizationManager.Instance["Objects_AI_PendingGroup"];}
+            else ResetCandidates("Objects_AI_ReadFailure");
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested) { }
+        finally {_aiBusy=false;InvalidateCandidateScope();}
+    }
+
+    [RelayCommand(CanExecute=nameof(CanAdoptCandidate))]
+    private async Task AdoptCandidateAsync()
+    {
+        if(!CanAdoptCandidate)
+        {
+            if(!_aiBusy && SelectedAiCandidate is not null) ResetCandidates("Objects_AI_Stale");
+            return;
+        }
+        var scope=_candidateScope!.Value;var selected=SelectedAiCandidate!;var lifetime=_candidateLifetime!;var token=lifetime.Token;
+        _aiBusy=true;CandidateCommandsChanged();
+        try
+        {
+            var outcome=await _aiAdoption!.AdoptToUserLayerAsync(scope.Key.Ticker,scope.Key.Timeframe.ToCoreTimeFrame(),
+                scope.Context.ToString(),selected.ObjectId,scope.Tab.ObjectManager,cancellationToken:token,expectedSourceRevision:_candidateRevision);
+            if(ReferenceEquals(lifetime,_candidateLifetime) && SameScope())
+                ResetCandidates(outcome.IsSuccess?"Objects_AI_Adopted":"Objects_AI_Stale");
+        }
+        catch(Exception) when(!token.IsCancellationRequested) {ResetCandidates("Objects_AI_Stale");}
+        catch(OperationCanceledException) when(token.IsCancellationRequested) { }
+        finally {_aiBusy=false;InvalidateCandidateScope();}
+    }
+
     private ChartViewModel? _chartViewModel;
     private ChartObjectManager? _directObjectManager;
     private IDrawingLayerService? _directLayerService;
@@ -259,8 +370,11 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         StockAnalyzer.Avalonia.Services.Drawing.IIconDrawingService? iconDrawingService = null,
         IDrawingLayerService? layerService = null,
         IDrawingToolPresetService? presetService = null,
-        IDrawingSettingsPanelRegistry? panelRegistry = null)
+        IDrawingSettingsPanelRegistry? panelRegistry = null,
+        Core.Interfaces.IAiDrawingWriteService? aiSource=null, AiDrawingAdoptionService? aiAdoption=null,
+        Core.Common.IDataStorageState? storage=null)
     {
+        _aiSource=aiSource;_aiAdoption=aiAdoption;_storage=storage;
         _dispatcherService = dispatcherService ?? throw new ArgumentNullException(nameof(dispatcherService));
         _injectedPanelRegistry = panelRegistry;
         _dialogService = dialogService;
@@ -309,6 +423,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         }
 
         _directObjectManager = objectManager;
+        InvalidateCandidateScope();
 
         if (_directObjectManager != null)
         {
@@ -343,6 +458,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         }
 
         _chartViewModel = chartViewModel;
+        InvalidateCandidateScope();
 
         if (_chartViewModel != null)
         {
@@ -430,6 +546,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
 
     private void OnChartViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if(e.PropertyName is nameof(ChartViewModel.Symbol) or nameof(ChartViewModel.SelectedTimeFrame) or nameof(ChartViewModel.ChartType)) InvalidateCandidateScope();
         if (e.PropertyName == nameof(ChartViewModel.MoveAxisMode))
         {
             NotifyMoveModeProperties();
@@ -567,8 +684,10 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
 
     private void OnManagerChanged()
     {
+        if(_dispatcherService.CheckAccess()) InvalidateCandidateScope();
         _dispatcherService.Post(static vm =>
         {
+            vm.InvalidateCandidateScope();
             vm.SyncFromManager();
             vm.UndoCommand.NotifyCanExecuteChanged();
             vm.RedoCommand.NotifyCanExecuteChanged();
@@ -835,6 +954,8 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         var layer = LayerService.GetLayer(layerItem.LayerId);
         if (!layer.HasValue) return;
         var record = layer.Value;
+        var groupOwner=ObjectManager;var priorRevision=groupOwner?.Revision;var priorLayer=LayerService.Revision;
+        if(groupOwner?.RefuseGroupRemoval(record.ObjectIds)==true) return;
 
         bool confirmed = false;
         if (record.ObjectIds.Count > 0)
@@ -855,10 +976,12 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
 
         var manager = ObjectManager;
         var coord = _chartViewModel?.DrawingEditCoordinator;
+        if(!ReferenceEquals(groupOwner,manager) || manager?.Revision!=priorRevision || priorLayer!=LayerService.Revision) return;
         bool deleteSuccess = false;
 
         Action performDelete = () =>
         {
+            if(!ReferenceEquals(groupOwner,ObjectManager) || manager?.Revision!=priorRevision || priorLayer!=LayerService.Revision) return;
             var result = LayerService.DeleteLayer(layerItem.LayerId, confirmed: confirmed, id => manager?.GetObject(id)?.IsLocked == true);
             if (result.IsSuccess)
             {
@@ -1166,6 +1289,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         {
             var coord = _chartViewModel?.DrawingEditCoordinator;
             var targetId = editTarget.Id;
+            if(ObjectManager?.RefuseGroupRemoval(targetId)==true) return;
             if (coord != null)
             {
                 if (coord.TryResolveCurrentRuntimeId(editTarget.Id, out var resolvedId))
@@ -1174,14 +1298,12 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                 }
                 coord.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.Delete, () =>
                 {
-                    ObjectManager?.RemoveObject(targetId);
-                    LayerService?.RemoveObjectFromLayer(targetId);
+                    if(ObjectManager?.RemoveObject(targetId)==true) LayerService?.RemoveObjectFromLayer(targetId);
                 });
             }
             else
             {
-                ObjectManager?.RemoveObject(targetId);
-                LayerService?.RemoveObjectFromLayer(targetId);
+                if(ObjectManager?.RemoveObject(targetId)==true) LayerService?.RemoveObjectFromLayer(targetId);
                 _chartViewModel?.PersistCurrentDrawings();
             }
             SyncFromManager();
@@ -1438,7 +1560,8 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         if (ObjectManager == null) return;
 
         var targets = TargetedItems.Where(i => i.CanDelete).ToList();
-        if (targets.Count == 0) return;
+        var owner=ObjectManager;var revision=owner.Revision;
+        if (targets.Count == 0 || owner.RefuseGroupRemoval(targets.Select(i=>i.Id))) return;
 
         var dialogService = _dialogService ?? _chartViewModel?.DialogService;
         if (dialogService != null)
@@ -1449,14 +1572,15 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         }
 
         var coord = _chartViewModel?.DrawingEditCoordinator;
+        if(!ReferenceEquals(owner,ObjectManager) || owner.Revision!=revision) return;
         Action act = () =>
         {
+            if(owner.Revision!=revision || owner.RefuseGroupRemoval(targets.Select(i=>i.Id))) return;
             using (ObjectManager.BeginBatch())
             {
                 foreach (var item in targets)
                 {
-                    ObjectManager.RemoveObject(item.Id);
-                    LayerService?.RemoveObjectFromLayer(item.Id);
+                    if(ObjectManager.RemoveObject(item.Id)) LayerService?.RemoveObjectFromLayer(item.Id);
                 }
             }
         };
@@ -1476,6 +1600,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
+        ResetCandidates(null);
         if (_directLayerService != null)
         {
             _directLayerService.LayerStateChanged -= OnLayerStateChanged;

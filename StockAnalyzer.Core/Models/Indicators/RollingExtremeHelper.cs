@@ -18,7 +18,7 @@ public static class RollingExtremeHelper
         return CalculateRollingExtreme(series, period, isMax: false);
     }
 
-    private static List<decimal?> CalculateRollingExtreme(IReadOnlyList<decimal?> series, int period, bool isMax)
+    internal static List<decimal?> CalculateRollingExtreme(IReadOnlyList<decimal?> series, int period, bool isMax, int[]? winners = null)
     {
         var results = new List<decimal?>(series.Count);
 
@@ -44,6 +44,12 @@ public static class RollingExtremeHelper
                     (!isMax && series[j]!.Value < extreme.Value))
                 {
                     extreme = series[j];
+                    if (winners != null) winners[i] = j;
+                }
+                else if (winners != null && series[j] == extreme)
+                {
+                    // The numeric result retains its original decimal representation on ties.
+                    winners[i] = j;
                 }
             }
 

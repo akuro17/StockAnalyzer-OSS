@@ -570,6 +570,139 @@ public sealed class RebalanceBacktestTests
         Assert.All(augPoints, p => Assert.Equal(11_800m, p.Equity));
     }
 
+    private static async Task<RebalanceBacktestResult> PolicyScenario(
+        Dictionary<string,(int Date,decimal Open,decimal Close)[]> series, int slots, decimal capital = 100m,
+        RebalancePolicy policy = default, decimal flat = 0m, decimal unit = 0m, decimal slip = 0m,
+        RebalanceRankMode mode = default, bool rankDetails = false, bool policyDetails = true, int maxRows = int.MaxValue)
+    {
+        static DateTime D(int n) => new(n/10000,n/100%100,n%100);
+        var bars = series.ToDictionary(k=>k.Key,k=>(IReadOnlyList<CandleData>)k.Value.Select(x=>Bar(D(x.Date),x.Open,x.Close)).ToArray());
+        var request = new RebalanceBacktestRequest(bars.Keys.ToArray(),null,
+            new[] {new RebalanceRankKey(ColumnSide("Close"),RebalanceSortDirection.Descending)},slots,
+            RebalanceFrequency.Monthly,7,new DateOnly(2024,1,1),DateOnly.FromDateTime(D(series.Values.SelectMany(s=>s).Max(s=>s.Date))),
+            new(capital,flat,unit,slip),RebalanceEquityCurveGranularity.Weekly,maxRows)
+            {Policy=policy, RankMode=mode, IncludeRankDetails=rankDetails, IncludePolicyDetails=policyDetails};
+        return await CreateService(new StubDataService(bars)).RunAsync(request);
+    }
+
+    [Theory]
+    [InlineData(RebalanceShortfallMode.KeepCash,1,70,30)]
+    [InlineData(RebalanceShortfallMode.RedistributeSelected,3,10,90)]
+    public async Task PolicyShortfall_TargetAndRealizedAreDistinct(RebalanceShortfallMode mode,int quantity,int cash,int value)
+    {
+        var result=await PolicyScenario(new(){ ["A"]=[(20240131,30,30),(20240201,30,30)] },2,policy:new(mode,0));
+        var d=Assert.Single(result.Rebalances).PolicyDetails!;
+        Assert.Equal(mode==RebalanceShortfallMode.KeepCash?.5m:0m,d.TargetCashWeight);
+        Assert.Equal(1m-d.TargetCashWeight,Assert.Single(d.Targets).TargetWeight);
+        Assert.Equal(quantity,d.Targets[0].TargetQuantity);Assert.Equal(quantity,Assert.Single(d.Executions).FilledQuantity);
+        Assert.Equal(cash,d.Reconciled.Cash);Assert.Equal(value/100m,Assert.Single(d.Reconciled.Positions).Weight);
+        Assert.Equal(new DateOnly(2024,2,1),d.Reconciled.Date);Assert.Equal(100m,d.Reconciled.Equity);
+    }
+
+    [Fact]
+    public async Task PolicyCosts_IncludingWholeShareFloorPartialFillAndNoDoubleSlippage()
+    {
+        Dictionary<string,(int,decimal,decimal)[]> series = new(){ ["A"]=[(20240131,10,10),(20240201,10,10)] };
+        var flat=(await PolicyScenario(series,1,flat:1)).Rebalances[0].PolicyDetails!;
+        Assert.Equal(9m,flat.Targets[0].TargetQuantity);
+        var d=(await PolicyScenario(series,1,flat:1,unit:.5m,slip:.1m)).Rebalances[0].PolicyDetails!;
+        var fill=Assert.Single(d.Executions);
+        Assert.Equal((9m,8m,11m,1m,4m,5m,8m,-93m),(fill.RequestedQuantity,fill.FilledQuantity,fill.FillPrice!.Value,
+            fill.FixedFee,fill.UnitFee,fill.Commission,fill.SlippageImpact,fill.CashDelta));
+        Assert.Equal(RebalanceExecutionStatus.PartialCash,fill.Status); Assert.Equal(7m,d.Reconciled.Cash);
+        Assert.Equal(87m,d.Reconciled.Equity);Assert.Equal(new RebalanceCosts(1m,4m,5m,8m),d.Costs);
+    }
+
+    [Theory]
+    [InlineData(0,"C","D")]
+    [InlineData(1,"C","A")]
+    public async Task BufferUsesActualHoldingsAndFinalOrdinalAcrossDisclosures(int buffer,string first,string second)
+    {
+        Dictionary<string,(int,decimal,decimal)[]> data=new(){
+            ["A"]=[(20240131,10,10),(20240201,10,10),(20240229,20,20),(20240301,20,20)],
+            ["B"]=[(20240131,9,9),(20240201,500,9),(20240229,1,1),(20240301,1,1)],
+            ["C"]=[(20240131,2,2),(20240201,2,2),(20240229,40,40),(20240301,40,40)],
+            ["D"]=[(20240131,1,1),(20240201,1,1),(20240229,30,30),(20240301,30,30)] };
+        foreach (var mode in Enum.GetValues<RebalanceRankMode>())
+        foreach (bool rd in new[]{false,true})
+        foreach (bool pd in new[]{false,true})
+        {
+            var result=await PolicyScenario(data,2,policy:new(RebalanceShortfallMode.KeepCash,buffer),mode:mode,rankDetails:rd,policyDetails:pd);
+            var e=result.Rebalances[1];
+            Assert.Equal(new[]{first,second},e.Selected.Select(s=>s.Symbol));
+            Assert.Equal(rd,e.RankDetails!=null);Assert.Equal(pd,e.PolicyDetails!=null);
+            if(rd)Assert.Equal(e.Selected.Select(s=>s.Symbol),e.RankDetails!.Selected.Select(s=>s.Symbol));
+            if(!pd)continue;
+            var p=e.PolicyDetails!;Assert.Equal("A",Assert.Single(p.Before.Positions).Symbol);
+            Assert.Equal(RebalanceExecutionStatus.SkippedCash,result.Rebalances[0].PolicyDetails!.Executions[1].Status);
+            if(buffer>0)
+            {
+                var a=p.Targets.Single(t=>t.Symbol=="A");Assert.Equal(RebalanceSelectionReason.RetainedWithinBuffer,a.SelectionReason);
+                Assert.Equal(3,a.OrdinalRank);Assert.Equal(5m,a.HeldQuantity);Assert.Equal(3m,a.TargetQuantity);
+                Assert.Equal("A",p.Executions[0].Symbol);Assert.Equal(2m,p.Executions[0].FilledQuantity);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ActualDateReplay_UsesLaterSellInDecisionButMarksBeforeSaleByMarketDate()
+    {
+        Dictionary<string,(int,decimal,decimal)[]> data=new(){
+            ["A"]=[(20240131,10,10),(20240201,10,10),(20240229,10,10),(20240303,15,15)],
+            ["B"]=[(20240131,5,5),(20240229,20,20),(20240301,20,20)] };
+        var r=await PolicyScenario(data,1);var e=r.Rebalances[1].PolicyDetails!;
+        Assert.Equal(new[]{"A","B"},e.Executions.Select(t=>t.Symbol));
+        Assert.Equal(new[]{new DateOnly(2024,3,3),new DateOnly(2024,3,1)},e.Executions.Select(t=>t.FillDate!.Value));
+        Assert.Equal(new decimal[]{150,-100},e.Executions.Select(t=>t.CashDelta));Assert.Equal(50m,e.Reconciled.Cash);
+        Assert.Equal(100m,e.Reconciled.MarketValue);Assert.Equal(150m,r.FinalEquity);
+        Assert.Equal(new DateOnly(2024,3,1),e.Reconciled.Positions[0].CloseDate);
+        var capped=await PolicyScenario(data,1,maxRows:1);Assert.True(capped.RebalanceRowsTruncated);
+        Assert.Single(capped.Rebalances);Assert.Equal(r.FinalEquity,capped.FinalEquity);
+    }
+
+    [Fact]
+    public async Task NegativeEquityAndNonPositiveFirstOpenAreNotHidden()
+    {
+        var neg=(await PolicyScenario(new(){["A"]=[(20240131,10,10),(20240201,10,-1)]},1)).Rebalances[0].PolicyDetails!;
+        Assert.Equal(-10m,neg.Reconciled.Equity);Assert.Null(neg.Reconciled.CashWeight);Assert.Null(neg.Reconciled.Positions[0].Weight);
+        Assert.Equal("NonPositiveEquity",neg.Reconciled.RatioReason);
+        var zero=(await PolicyScenario(new(){["A"]=[(20240131,10,10),(20240201,0,10),(20240202,10,10)]},1)).Rebalances[0].PolicyDetails!;
+        var x=Assert.Single(zero.Executions);Assert.Equal(RebalanceExecutionStatus.DroppedNonPositivePrice,x.Status);
+        Assert.Null(x.FillDate);Assert.Null(x.FillPrice);Assert.Equal(0m,x.ReferencePrice);
+        Assert.Equal(new DateOnly(2024,2,1),x.ReferenceDate);Assert.Equal(new DateOnly(2024,2,2),zero.Reconciled.Date);
+        Assert.Empty(zero.Reconciled.Positions);Assert.Equal(100m,zero.Reconciled.Cash);
+    }
+
+    [Fact]
+    public void BufferProtectsBestActualEligibleHoldingsOnly_EvenAtLargeIntegerBoundary()
+    {
+        var symbols = new[]{"A","B","C","D","MISS"};
+        var keys=new[]{new RebalanceRankKey(ColumnSide("Close"),RebalanceSortDirection.Descending)};
+        var ranked=RebalanceRanker.Rank(symbols,keys,default,true,(s,_)=>s=="MISS"?null:10-Array.IndexOf(symbols,s),default);
+        var actual = new Dictionary<string,decimal>{{"A",0},{"C",1},{"D",1},{"MISS",4}};
+        Assert.Equal(new[]{"A","C"},ranked.Select(2,1,actual).Selected.Select(t=>t.Symbol)); // r=4 not protected
+        actual["B"]=1; // 3 buffered actual positions compete for 2 slots
+        var result=ranked.Select(2,int.MaxValue,actual);
+        Assert.Equal(new[]{"B","C"},result.Selected.Select(t=>t.Symbol));
+        Assert.Equal(new[]{2,3},result.Details!.Selected.Select(t=>t.OrdinalRank));
+    }
+
+    [Fact]
+    public async Task PolicyBudgetRejectsCompleteEvidenceOnly_AndHonorsCancellation()
+    {
+        var service=CreateService(new StubDataService(new Dictionary<string,IReadOnlyList<CandleData>> {
+            ["A"] = new[]{Bar(new(2024,1,31),10m,10m),Bar(new(2024,2,1),10m,10m)} }));
+        var req=new RebalanceBacktestRequest(new[]{"A"},null,new[]{new RebalanceRankKey(ColumnSide("Close"),0)},1,
+            RebalanceFrequency.Monthly,1,new(2024,1,1),new(2024,2,1),new(100m))
+            {IncludePolicyDetails=true, MaxReturnedPolicyEntries=0};
+        await Assert.ThrowsAsync<RebalancePolicyEvidenceLimitException>(()=>service.RunAsync(req));
+        Assert.Null((await service.RunAsync(req with {IncludePolicyDetails=false})).Rebalances[0].PolicyDetails);
+        Assert.Empty((await service.RunAsync(req with {MaxReturnedRebalances=0})).Rebalances);
+        Assert.Single((await service.RunAsync(req with {MaxReturnedPolicyEntries=1})).Rebalances[0].PolicyDetails!.Executions);
+        using var cancel=new CancellationTokenSource(); cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>service.RunAsync(req,cancellationToken:cancel.Token));
+    }
+
     private static RebalanceBacktestService CreateService(
         IDataService data,
         IReadOnlyMarketDataSource? metadata = null,
@@ -586,6 +719,87 @@ public sealed class RebalanceBacktestTests
             fundamentalsSource: fundamentals,
             splitDividendSource: splitDividend);
         return new RebalanceBacktestService(data, screener, metadata, fundamentals, splitDividend);
+    }
+
+    [Theory]
+    [InlineData(false,"ALPHA","100","100")]
+    [InlineData(true,"ZETA","66.666666666666666666666666667","66.666666666666666666666666666")]
+    public void MidrankDecimalBoundary_IndependentScalarOracle(bool control,string winner,string alpha,string zeta)
+    {
+        string[] symbols = ["ALPHA","ZETA","X","Y"];
+        int[,] v = control ? new int[,] { {4,4,2},{3,3,4},{2,1,3},{1,2,1} } : new int[,] { {4,4,1},{3,3,3},{2,1,4},{1,2,2} };
+        var keys = Enumerable.Range(0,3).Select(k=>new RebalanceRankKey(ColumnSide(k.ToString()),RebalanceSortDirection.Descending)).ToArray();
+        var r = RebalanceRanker.Rank(symbols,keys,RebalanceRankMode.MidrankPercentile,true,
+            (s,side)=>v[Array.IndexOf(symbols,s),Array.FindIndex(keys,k=>ReferenceEquals(k.Side,side))],default).SelectTop(4);
+        var totals=new decimal[4]; var good=new decimal[4];
+        string F(decimal d) => d.ToString("G29", System.Globalization.CultureInfo.InvariantCulture)+":"+
+            string.Join("/",decimal.GetBits(d).Select(x=>x.ToString("X8")));
+        _output.WriteLine(System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription);
+        for(int i=0;i<symbols.Length;i++)
+        {
+            var item=r.Details!.Selected.Single(z=>z.Symbol==symbols[i]);
+            int legacy=0;
+            for(int k=0;k<keys.Length;k++)
+            {
+                int less=0,equal=0,greater=0;
+                for(int j=0;j<4;j++)
+                {
+                    if(v[j,k]<v[i,k]) less++;
+                    else if(v[j,k]==v[i,k]) equal++;
+                    else greater++;
+                }
+                decimal p=(less+0.5m*(equal-1))*100m/3m, q=100m-p;
+                totals[i]=checked(totals[i]+q);good[i]=checked(good[i]+p);legacy+=greater+1;
+                var key=item.Keys[k];
+                Assert.Equal(decimal.GetBits(p),decimal.GetBits(key.RawPercentile!.Value));
+                Assert.Equal(decimal.GetBits(q),decimal.GetBits(key.Points));
+                Assert.Equal(greater+1,key.CompetitionRank);
+                _output.WriteLine($"{symbols[i]} k{k} v={v[i,k]} r={greater+1} P={F(p)} q={F(q)} sum={F(totals[i])} good={F(good[i])}");
+            }
+            Assert.Equal(decimal.GetBits(totals[i]),decimal.GetBits(item.SelectionScore));
+            Assert.Equal(legacy,r.Selected.Single(s=>s.Symbol==symbols[i]).Score);
+        }
+        Assert.Equal(decimal.Parse(alpha,System.Globalization.CultureInfo.InvariantCulture),totals[0]);
+        Assert.Equal(decimal.Parse(zeta,System.Globalization.CultureInfo.InvariantCulture),totals[1]);
+        Assert.Equal(winner,r.Selected[0].Symbol);
+        if(control) Assert.Equal(good[0],good[1]);
+        Assert.Equal(symbols.OrderBy(s=>totals[Array.IndexOf(symbols,s)]).ThenBy(s=>s,StringComparer.Ordinal),r.Selected.Select(x=>x.Symbol));
+    }
+
+    [Fact]
+    public void RankDetails_DenominatorsTiesMissingZeroAndPermutation()
+    {
+        string[] symbols=["A","B","C","D"];
+        decimal?[,] values={{10,0,null,0},{20,0,0,1},{20,0,null,null},{40,0,null,null}};
+        var keys=Enumerable.Range(0,4).Select(k=>new RebalanceRankKey(ColumnSide(k.ToString()),k==3?RebalanceSortDirection.Ascending:RebalanceSortDirection.Descending)).ToArray();
+        foreach(var mode in Enum.GetValues<RebalanceRankMode>())
+        foreach(bool reverse in new[]{false,true})
+        {
+            var order=reverse?symbols.Reverse().ToArray():symbols;
+            int reads=0;
+            decimal? Read(string s,ScreenerIndicatorSideConfig side)
+            {
+                reads++;
+                return values[Array.IndexOf(symbols,s),Array.FindIndex(keys,k=>ReferenceEquals(k.Side,side))];
+            }
+            var ranking=RebalanceRanker.Rank(order,keys,mode,true,Read,default);
+            var result=ranking.SelectTop(1);var details=result.Details!;
+            Assert.Equal(16,reads);Assert.Equal(4,details.CandidateCount);Assert.Equal(1,details.AllKeysValidCount);
+            Assert.Equal(3,result.MissingRankValueCount);
+            Assert.Equal(new[]{4,4,1,2},details.Keys.Select(k=>k.ValidCount));
+            var only=Assert.Single(details.Selected);
+            Assert.Equal("B",only.Symbol);Assert.Equal(1,only.OrdinalRank);Assert.Equal(6m,result.Selected[0].Score);
+            Assert.Equal(mode==RebalanceRankMode.CompetitionRank?6m:250m,only.SelectionScore);Assert.Equal(0m,only.Keys[2].Value);
+            var single=RebalanceRanker.Rank(order,[keys[0]],mode,true,Read,default).SelectTop(2);
+            Assert.Equal(new[]{"D","B"},single.Selected.Select(s=>s.Symbol));
+            Assert.Equal(new[]{1,2},single.Details!.Selected.Select(s=>s.Keys[0].CompetitionRank));
+            var asc=RebalanceRanker.Rank(order,[keys[3]],mode,true,Read,default).SelectTop(1);
+            Assert.Equal("A",asc.Selected[0].Symbol);
+            var empty=RebalanceRanker.Rank(order,keys,mode,true,(_,_)=>null,default).SelectTop(1);
+            Assert.Empty(empty.Selected);Assert.Equal(4,empty.MissingRankValueCount);Assert.All(empty.Details!.Keys,k=>Assert.Equal(0,k.ValidCount));
+        }
+        using var cancel=new CancellationTokenSource();cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(()=>RebalanceRanker.Rank(symbols,keys,RebalanceRankMode.MidrankPercentile,true,(_,_)=>0,cancel.Token));
     }
 
     private static ScreenerIndicatorSideConfig ColumnSide(string name)

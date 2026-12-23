@@ -384,7 +384,14 @@ public sealed class ResourceTests : IDisposable
         McpMessageDispatcher full = await StartRealAsync();
         using var templates = await SendAsync(full, "resources/templates/list");
         JsonElement[] list = templates.RootElement.GetProperty("result").GetProperty("resourceTemplates").EnumerateArray().ToArray();
-        JsonElement docTemplate = Assert.Single(list);
+        Assert.Equal(2, list.Length);
+        var byUri = list.ToDictionary(t => t.GetProperty("uriTemplate").GetString()!, StringComparer.Ordinal);
+        Assert.Equal(new[] { "stockanalyzer://catalog/functions/{locale}", "stockanalyzer://docs/tools/{name}" }, byUri.Keys.Order(StringComparer.Ordinal));
+        JsonElement docTemplate = byUri["stockanalyzer://docs/tools/{name}"];
+        Assert.Equal("Tool documentation", docTemplate.GetProperty("name").GetString());
+        var localized = byUri["stockanalyzer://catalog/functions/{locale}"];
+        Assert.Equal("Localized DSL function catalog", localized.GetProperty("name").GetString());
+        Assert.Equal(McpResourceRegistry.JsonMimeType, localized.GetProperty("mimeType").GetString());
         Assert.Equal("stockanalyzer://docs/tools/{name}", docTemplate.GetProperty("uriTemplate").GetString());
         Assert.Equal(McpResourceRegistry.MarkdownMimeType, docTemplate.GetProperty("mimeType").GetString());
 
@@ -445,4 +452,58 @@ public sealed class ResourceTests : IDisposable
         Assert.Null(await pendingRead);
         Assert.True(observedCancellation);
     }
+
+    [Fact]
+    public async Task LocalizedResourceCoversAllRegisteredFunctionsAndDistinguishesBadLocale()
+    {
+        var dispatcher = await StartRealAsync();
+        using var ja = await SendAsync(dispatcher, "resources/read", """{"uri":"stockanalyzer://catalog/functions/ja"}""");
+        using var body = JsonDocument.Parse(ReadText(ja));
+        var table = body.RootElement.GetProperty("functions");
+        Assert.Equal(StockAnalyzer.Core.Calculator.ExpressionCalculator.Functions.Count, table.GetArrayLength());
+        Assert.Empty(body.RootElement.GetProperty("missingKeys").EnumerateArray());
+        Assert.Equal("ja", body.RootElement.GetProperty("locale").GetString());
+        Assert.Contains("\u7D76\u5BFE\u5024", table.EnumerateArray().Single(x => x.GetProperty("name").GetString()=="abs").GetProperty("summary").GetString());
+        using var bad = await SendAsync(dispatcher, "resources/read", """{"uri":"stockanalyzer://catalog/functions/ja/other"}""");
+        Assert.Equal(JsonRpcErrorCodes.InvalidParams, ErrorCode(bad));
+    }
+
+    [Fact]
+    public async Task ActualEscapedEnvelopeAndBodyHaveIndependentInclusiveByteLimits()
+    {
+        const string uri = "stockanalyzer://catalog/functions/ja";
+        string request = "{\"jsonrpc\":\"2.0\",\"id\":\"id-26-\u65E5\u672C\u8A9E\",\"method\":\"resources/read\",\"params\":{\"uri\":\"stockanalyzer://catalog/functions/ja\"}}";
+        async Task<string> Wire(int limit)
+        {
+            var sink = new LogSink(new StringWriter());
+            using var executor = new ToolExecutor(new StockAnalyzer.McpServer.Limits.McpLimits(), new ErrorMessageSanitizer(Array.Empty<string?>()), sink);
+            var template = LocalizedDslCatalogResource.Template(limit);
+            var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(Array.Empty<IMcpTool>()), executor,
+                new McpResourceRegistry(Array.Empty<McpResource>(), new[]{template}), catalogResponseBytes: limit);
+            await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, default);
+            return (await dispatcher.DispatchAsync(request, default))!;
+        }
+        var success = await Wire(int.MaxValue);
+        using var raw = JsonDocument.Parse(success);
+        int wire = System.Text.Encoding.UTF8.GetByteCount(success);
+        int body = System.Text.Encoding.UTF8.GetByteCount(ReadText(raw));
+        Assert.True(wire > body);
+        foreach (int delta in new[]{-1,0,1})
+        {
+            int limit = body + delta;
+            var resource = LocalizedDslCatalogResource.Template(limit).TryResolve(uri)!;
+            if (delta < 0)
+                Assert.Equal("Resource exceeds response byte limit.", (await Assert.ThrowsAsync<JsonRpcException>(() => resource.ReadAsync(default))).Message);
+            else Assert.Equal(body, System.Text.Encoding.UTF8.GetByteCount(await resource.ReadAsync(default)));
+            string actual = await Wire(wire+delta);
+            if (delta >= 0) Assert.Equal(success, actual);
+            else
+            {
+                using var failure=JsonDocument.Parse(actual);
+                Assert.Equal("id-26-\u65E5\u672C\u8A9E", failure.RootElement.GetProperty("id").GetString());
+                Assert.Equal("Resource exceeds response byte limit.",failure.RootElement.GetProperty("error").GetProperty("message").GetString());
+            }
+        }
+    }
+
 }

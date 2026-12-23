@@ -119,7 +119,14 @@ public class ChartDrawingRepository : IChartDrawingRepository
         // TaskScheduler.Default and plain synchronous actions (QueueWrite), so it captures no SynchronizationContext
         // and blocking a UI thread here cannot deadlock.
         pendingWrites.GetAwaiter().GetResult();
-        return ReadPayloadCore(ticker, timeframe);
+        var guard=GroupAdoptionFileTransaction.FromUserPath(path);
+        return guard.Guard(()=>
+        {
+            guard.EnsureOrdinary(true);
+            var payload=ReadPayloadCore(ticker,timeframe);
+            if(payload is not null) payload.SourceImage=GroupAdoptionFileTransaction.Observe(path);
+            return payload;
+        });
     }
 
     public ChartDrawingPayload? LoadPayload(string ticker, TimeframeType timeframe) =>
@@ -246,7 +253,9 @@ public class ChartDrawingRepository : IChartDrawingRepository
         lock (state.Gate)
         {
             state.Revision++;
-            return state.LastWrite = QueueWrite(state.LastWrite, () => WritePayload(path, ticker, timeframe, payload));
+            var write=QueueWrite(state.LastWrite,()=>WritePayload(path,ticker,timeframe,payload));
+            state.LastWrite=write.ContinueWith(t=>{_=t.Exception;},CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+            return write;
         }
     }
 
@@ -269,17 +278,106 @@ public class ChartDrawingRepository : IChartDrawingRepository
             }
 
             state.Revision++;
-            var write = QueueWrite(state.LastWrite, () => WritePayload(path, ticker, timeframe, payload));
-            state.LastWrite = write;
-            return new DrawingSaveOutcome(true, state.Revision, write);
+            var write=state.LastWrite.ContinueWith(_=>WritePayload(path,ticker,timeframe,payload),CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default);
+            // Callers awaiting this typed commit must see a failure. Reads and later writes wait
+            // for its completion, not its success, so the previous intact file remains readable.
+            state.LastWrite=write.ContinueWith(t=>{_=t.Exception;},CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+            return new DrawingSaveOutcome(true, state.Revision, write){WrittenImage=write};
         }
     }
 
+    internal bool HasPendingGroup(DrawingDocumentKey key, Core.Services.Drawing.AiDrawingWriteService ai)
+    {
+        if(!TryResolveDocumentPath(key.Ticker,key.Timeframe,out var path)) return false;
+        var tx=GroupAdoptionFileTransaction.FromUserPath(path);
+        return ai.MatchesGroupOwner(key,_lastSnapshot,tx) && tx.HasRecoveryMarker;
+    }
+
+    internal Task RecoverGroup(DrawingDocumentKey key,Core.Services.Drawing.AiDrawingWriteService ai,
+        Func<bool> canWrite,CancellationToken ct)
+    {
+        if(!TryResolveDocumentPath(key.Ticker,key.Timeframe,out var path)) throw new IOException("Invalid recovery key.");
+        var tx=GroupAdoptionFileTransaction.FromUserPath(path);
+        var state=GetState(path);
+        lock(state.Gate)
+        {
+            var work=state.LastWrite.ContinueWith(async _=>await tx.GuardAsync(()=>ai.WithGroupLocks(key,_lastSnapshot,tx,(_,__)=>
+            {
+                ct.ThrowIfCancellationRequested();
+                if(!canWrite() || !tx.HasRecoveryMarker) throw new IOException("Recovery is no longer available.");
+                tx.RecoverUnderGuard();
+                long persisted=0;
+                if(tx.CurrentUser!=GroupAdoptionFileTransaction.Image.Missing)
+                {
+                    using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                    using var document=JsonDocument.Parse(stream);
+                    if(document.RootElement.TryGetProperty("version",out var version) && version.GetInt32()==DrawingDocumentState.CurrentSchemaVersion &&
+                        document.RootElement.TryGetProperty("revision",out var rev)) persisted=rev.GetInt64();
+                }
+                lock(state.Gate) state.Revision=Math.Max(checked(state.Revision+1),persisted);
+                return true;
+            },ct),ct).ConfigureAwait(false),CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default).Unwrap();
+            state.LastWrite=work.ContinueWith(t=>{_=t.Exception;},CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+            return work;
+        }
+    }
+
+    internal sealed record GroupCommit(long Revision,GroupAdoptionFileTransaction.Image Image);
+    internal Task<GroupCommit> CommitGroup(DrawingDocumentKey key,long expectedRevision,Task<GroupAdoptionFileTransaction.Image> expectedBase,
+        DrawingDocumentState user,AiDrawingGroupGraph.AdoptionDraft draft,StockAnalyzer.Core.Services.Drawing.AiDrawingWriteService ai,SymbolLookupSnapshot? snapshot,CancellationToken ct)
+    {
+        if(!TryResolveDocumentPath(key.Ticker,key.Timeframe,out var path)) throw new IOException("Cannot resolve user drawing key.");
+        var tx=GroupAdoptionFileTransaction.FromUserPath(path);
+        byte[] bytes=System.Text.Encoding.UTF8.GetBytes(DrawingDocumentCodec.SerializeToJson(user));
+        var state=GetState(path);
+        lock(state.Gate)
+        {
+            if(state.Revision!=expectedRevision) throw new IOException("User drawing revision changed before adoption.");
+            var reserved=checked(expectedRevision+1);
+            state.Revision=reserved;
+            var work=state.LastWrite.ContinueWith(async _=>
+            {
+                bool committed=false;
+                try
+                {
+                    var source=await expectedBase.ConfigureAwait(false);
+                    return await tx.GuardAsync(()=>ai.WithGroupLocks(key,snapshot,tx,(recoverPair,prepare)=>
+                    {
+                        tx.RecoverUnderGuard(); recoverPair();
+                        if(tx.CurrentUser!=source) throw new IOException("User drawing bytes changed; reload before adoption.");
+                        var pair=prepare(draft);
+                        try {tx.CommitUnderGuard(new(source,bytes,pair.OldD,pair.D,pair.OldL,pair.L),ct);}
+                        catch(GroupAdoptionFileTransaction.CommittedException){throw;}
+                        catch {tx.RecoverUnderGuard();throw;}
+                        committed=true;
+                        return new GroupCommit(reserved,GroupAdoptionFileTransaction.Image.For(bytes));
+                    },ct),ct).ConfigureAwait(false);
+                }
+                catch(GroupAdoptionFileTransaction.CommittedException){committed=true;throw;}
+                finally {if(!committed) lock(state.Gate) if(state.Revision==reserved) state.Revision=expectedRevision;}
+            },CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default).Unwrap();
+            state.LastWrite=work.ContinueWith(t=>{_=t.Exception;},CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+            return work;
+        }
+    }
     private static Task QueueWrite(Task previous, Action write) =>
         previous.ContinueWith(_ => write(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
-    private void WritePayload(string path, string ticker, TimeframeType timeframe, ChartDrawingPayload payload, bool skipEmptyGuard = false)
+    private GroupAdoptionFileTransaction.Image WritePayload(string path, string ticker, TimeframeType timeframe, ChartDrawingPayload payload, bool skipEmptyGuard = false)
     {
+        var primary=skipEmptyGuard && path.EndsWith(ConflictFileSuffix,StringComparison.Ordinal)?path[..^ConflictFileSuffix.Length]:path;
+        var guard=GroupAdoptionFileTransaction.FromUserPath(primary);
+        var expected=payload.ExpectedImage?.GetAwaiter().GetResult(); // prior queued image, before G
+        bool succeeded=true;
+        return guard.Guard(()=>
+        {
+            guard.EnsureOrdinary(true);
+            if(!skipEmptyGuard) RequireCurrentGraph(path,payload.AdoptedDocument,expected);
+            WriteLocked();
+            return succeeded?GroupAdoptionFileTransaction.Observe(path):new GroupAdoptionFileTransaction.Image(-2,null);
+        });
+        void WriteLocked()
+        {
         var fileLock = GetLock(path);
         fileLock.Wait();
         try
@@ -295,7 +393,8 @@ public class ChartDrawingRepository : IChartDrawingRepository
             var dir = Path.GetDirectoryName(path)!;
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
-            var json = JsonSerializer.Serialize(payload, SerializerOptions);
+            var json = payload.AdoptedDocument is {} adopted
+                ? DrawingDocumentCodec.SerializeToJson(adopted) : JsonSerializer.Serialize(payload, SerializerOptions);
             var tempPath = path + ".tmp";
             File.WriteAllText(tempPath, json);
 
@@ -320,10 +419,39 @@ public class ChartDrawingRepository : IChartDrawingRepository
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to save chart drawings payload for {Ticker}/{Timeframe}", ticker, timeframe);
+            succeeded=false;
+            if (payload.AdoptedDocument.HasValue) throw;
         }
         finally
         {
             fileLock.Release();
+        }
+    }
+
+    }
+
+    internal static void RequireCurrentGraph(string path,DrawingDocumentState? candidate,GroupAdoptionFileTransaction.Image? expected)
+    {
+        if(!File.Exists(path)) return;
+        string old=File.ReadAllText(path);
+        // Old files without adopted groups retain their original write path, format and semantics.
+        using var header=TryHeader(old);
+        if(header is null || header.RootElement.ValueKind!=JsonValueKind.Object || !header.RootElement.TryGetProperty("contexts",out var contexts) ||
+            contexts.ValueKind!=JsonValueKind.Array || !contexts.EnumerateArray().Any(c=>c.TryGetProperty("transformedGroups",out var g) && g.ValueKind==JsonValueKind.Array && g.GetArrayLength()!=0)) return;
+        if(expected is null || GroupAdoptionFileTransaction.Observe(path)!=expected.Value || candidate is null)
+            throw new IOException("The group-aware user base is stale or absent. Reload before saving.");
+        var previous=DrawingDocumentCodec.DeserializeFromJson(old);
+        foreach(var ctx in previous.Contexts.Where(c=>c.TransformedGroups is not null))
+        {
+            var after=candidate.Value.Contexts.SingleOrDefault(c=>c.ContextName==ctx.ContextName);
+            if(after.TransformedGroups is null || after.TransformedGroups.Count!=ctx.TransformedGroups!.Count ||
+                JsonSerializer.Serialize(after.TransformedGroups)!=JsonSerializer.Serialize(ctx.TransformedGroups)) throw new IOException("Existing user group graph would be lost.");
+            foreach(var prior in ctx.Objects.Where(o=>o.StoredLineage is not null))
+                if(!after.Objects.Any(o=>o.ObjectId==prior.ObjectId && o.StoredLineage==prior.StoredLineage)) throw new IOException("Stored adoption identity would be lost.");
+        }
+        static JsonDocument? TryHeader(string text)
+        {
+            try{return JsonDocument.Parse(text);}catch(JsonException){if(text.Contains("transformedGroups",StringComparison.Ordinal)) throw;return null;}
         }
     }
 
@@ -373,7 +501,7 @@ public class ChartDrawingRepository : IChartDrawingRepository
             return false;
         }
 
-        var dir = PathDiscovery.ResolveDataPath(null, DrawingFileNames.FolderName);
+        var dir = PathDiscovery.ResolveDataPathWithoutCreating(null, DrawingFileNames.FolderName);
         path = Path.Combine(dir, fileName);
         _resolvedPaths[(normalized, timeframe)] = path;
         return true;

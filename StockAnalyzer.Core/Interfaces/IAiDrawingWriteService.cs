@@ -20,6 +20,15 @@ public interface IAiDrawingWriteService
         SymbolLookupSnapshot? snapshot = null,
         CancellationToken cancellationToken = default);
 
+    Task<(AiDrawingDocumentState? Document, IReadOnlyList<AiDrawingAuditEntry> Audit)> ReadSnapshotAsync(
+        string symbol, TimeFrame timeFrame, int auditLimit,
+        SymbolLookupSnapshot? snapshot = null, CancellationToken cancellationToken = default);
+
+    Task<AiDrawingWriteResult> RecordUserDecisionAtRevisionAsync(
+        string symbol, TimeFrame timeFrame, string contextName, Guid aiObjectId,
+        AiDrawingAdoptionStatus decision, Guid? adoptedUserObjectId, long expectedRevision,
+        SymbolLookupSnapshot? snapshot = null, CancellationToken cancellationToken = default);
+
     Task<AiDrawingWriteResult> ApplyBatchAsync(
         string symbol,
         TimeFrame timeFrame,

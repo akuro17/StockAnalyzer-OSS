@@ -554,6 +554,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Strategies.IChartStrategy, Core.Strategies.RenkoChartStrategy>();
         services.AddSingleton<Core.Strategies.IChartStrategy, Core.Strategies.PointAndFigureChartStrategy>();
         services.AddSingleton<Core.Strategies.IChartStrategyFactory, Core.Strategies.ChartStrategyFactory>();
+        services.AddTransient<Services.Export.SingleChartSceneBuilder>();
 
         services.AddTransient<Views.Chart.Renderers.IndicatorRenderer>();
 
@@ -578,7 +579,13 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ITickerStateStore>(sp => sp.GetRequiredService<IWorkspaceViewModelFacade>().TickerList);
         services.AddTransient<DataWindowViewModel>();
         services.AddTransient<DrawingToolSidebarViewModel>();
-        services.AddTransient<DrawingObjectsViewModel>();
+        services.AddSingleton<Core.Interfaces.IAiDrawingWriteService>(s=>Core.Services.Drawing.AiDrawingWriteService.ForApplicationData(
+            s.GetRequiredService<IConfiguration>().GetSection(Core.Models.Drawing.AiDrawingWriteSettings.SectionName).Get<Core.Models.Drawing.AiDrawingWriteSettings>()));
+        services.AddTransient<Services.Drawing.AiDrawingAdoptionService>();
+        services.AddTransient(s=>new DrawingObjectsViewModel(s.GetRequiredService<IDispatcherService>(),s.GetService<IDialogService>(),
+            s.GetService<Services.Drawing.IIconDrawingService>(),s.GetService<Services.Drawing.IDrawingLayerService>(),
+            s.GetService<Services.IDrawingToolPresetService>(),s.GetService<Services.IDrawingSettingsPanelRegistry>(),
+            s.GetRequiredService<Core.Interfaces.IAiDrawingWriteService>(),s.GetRequiredService<Services.Drawing.AiDrawingAdoptionService>(),s.GetService<Core.Common.IDataStorageState>()));
 
         services.AddSingleton<IWorkspaceViewModelFacade, WorkspaceViewModelFacade>();
 

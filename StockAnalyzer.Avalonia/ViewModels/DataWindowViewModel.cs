@@ -142,6 +142,8 @@ public partial class DataWindowViewModel : ViewModelBase,
     private int _lastIndicatorCount = -1;
     private bool? _lastIsDark = null;
     private object? _lastResultsRef = null;
+    private int _lastIndicatorViewStart = -1;
+    private object? _lastIndicatorSnapshot = null;
     private CrosshairPositionData? _lastCrosshairData = null;
 
 
@@ -665,6 +667,8 @@ public partial class DataWindowViewModel : ViewModelBase,
             else
             {
                 if (vm._lastChartType == vm._chartViewModel.ChartType &&
+                    vm._lastIndicatorViewStart == vm._chartViewModel.VisibleStartIndex &&
+                    ReferenceEquals(vm._lastIndicatorSnapshot, vm._chartViewModel.CurrentSnapshot) &&
                     vm._lastCrosshairCandleIndex == data.CandleIndex &&
                     Equals(vm._lastCrosshairCandle, data.HoveredCandle) &&
                     vm._lastIndicatorCount == currentIndicatorCount &&
@@ -673,6 +677,8 @@ public partial class DataWindowViewModel : ViewModelBase,
                     return; // State unchanged, skip allocations
                 }
                 vm._lastChartType = vm._chartViewModel.ChartType;
+                vm._lastIndicatorViewStart = vm._chartViewModel.VisibleStartIndex;
+                vm._lastIndicatorSnapshot = vm._chartViewModel.CurrentSnapshot;
                 vm._lastCrosshairCandleIndex = data.CandleIndex;
                 vm._lastCrosshairCandle = data.HoveredCandle;
                 vm._lastIndicatorCount = currentIndicatorCount;
@@ -935,6 +941,7 @@ public partial class DataWindowViewModel : ViewModelBase,
     {
         public CoreIndicatorSettings Settings { get; init; } = null!;
         public IIndicatorResult? Result { get; init; }
+        public int ResultIndex { get; init; }
         public List<string> ValidSeries { get; init; } = new();
         public string BaseName { get; init; } = string.Empty;
 
@@ -944,6 +951,7 @@ public partial class DataWindowViewModel : ViewModelBase,
 
         public override void Render(DataWindowViewModel vm, ref int itemIndex, int lookupIndex)
         {
+            lookupIndex = ResultIndex;
             string indicatorName = Settings.ShortDisplayName;
             if (string.IsNullOrEmpty(indicatorName)) indicatorName = Settings.DisplayName;
 
@@ -1030,6 +1038,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                     childItem.OpenSettingsCommand = vm.OpenSettingsCommand;
                 }
 
+                childIndex = vm.RenderExtremeRows(parentItem, childIndex, Settings, Result, lookupIndex, string.Empty);
                 var folderPeriods = EffectiveDynamicPeriodDisplay.Resolve(Settings.DynamicPeriodIndicatorId, Result);
                 if (folderPeriods != null)
                 {
@@ -1084,7 +1093,7 @@ public partial class DataWindowViewModel : ViewModelBase,
     private sealed class GroupedIndicatorEntry : IndicatorDisplayEntry
     {
         public string TypeName { get; init; } = string.Empty;
-        public List<(CoreIndicatorSettings Settings, IIndicatorResult Result, List<string> ValidSeries)> Items { get; init; } = new();
+        public List<(CoreIndicatorSettings Settings, IIndicatorResult Result, List<string> ValidSeries, int ResultIndex)> Items { get; init; } = new();
 
         public override string SortKey => TypeName;
 
@@ -1103,8 +1112,9 @@ public partial class DataWindowViewModel : ViewModelBase,
             parentItem.AssociateId = TypeName;
 
             int childIndex = 0;
-            foreach (var (indicator, result, validSeries) in Items)
+            foreach (var (indicator, result, validSeries, resultIndex) in Items)
             {
+                lookupIndex = resultIndex;
                 decimal? val = null;
                 if (result != null && validSeries != null && validSeries.Count > 0)
                 {
@@ -1124,6 +1134,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                 childItem.AssociateId = indicator.Id;
                 childItem.ShowCheckbox = true;
 
+                childIndex = vm.RenderExtremeRows(parentItem, childIndex, indicator, result, lookupIndex, displayLabel);
                 var groupedPeriods = EffectiveDynamicPeriodDisplay.Resolve(indicator.DynamicPeriodIndicatorId, result);
                 if (groupedPeriods != null)
                 {
@@ -1177,7 +1188,7 @@ public partial class DataWindowViewModel : ViewModelBase,
         return string.Compare(a.SortKey, b.SortKey, StringComparison.OrdinalIgnoreCase);
     };
 
-    private static readonly Comparison<(CoreIndicatorSettings Settings, IIndicatorResult Result, List<string> ValidSeries)> s_groupedItemComparison = static (x, y) =>
+    private static readonly Comparison<(CoreIndicatorSettings Settings, IIndicatorResult Result, List<string> ValidSeries, int ResultIndex)> s_groupedItemComparison = static (x, y) =>
     {
         string nameX = string.IsNullOrEmpty(x.Settings.ShortDisplayName) ? x.Settings.DisplayName : x.Settings.ShortDisplayName;
         string nameY = string.IsNullOrEmpty(y.Settings.ShortDisplayName) ? y.Settings.DisplayName : y.Settings.ShortDisplayName;
@@ -1234,6 +1245,35 @@ public partial class DataWindowViewModel : ViewModelBase,
 
                 IIndicatorResult? result = null;
                 bool hasResult = results != null && results.TryGetValue(indicator.Id, out result);
+                int resultIndex = lookupIndex;
+                if (indicator.TypeEnum is IndicatorType.Highest or IndicatorType.Lowest or IndicatorType.Donchian)
+                {
+                    bool hovering = _lastCrosshairData is { HoveredCandle: not null, CandleIndex: >= 0 };
+                    // Snapshot values on block charts may be projected onto blocks, then sliced.
+                    // Keep the number and its evidence on exactly that axis.
+                    if (_chartViewModel.ChartType.IsIndexBased() || snapshot?.ChartType.IsIndexBased() == true)
+                    {
+                        if (snapshot?.ChartType == _chartViewModel.ChartType && snapshot.StartIndex == _chartViewModel.VisibleStartIndex
+                            && string.Equals(snapshot.Symbol, _chartViewModel.Symbol, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(snapshot.Timeframe, _chartViewModel.SelectedTimeFrame.ToString(), StringComparison.Ordinal)
+                            && result != null && snapshot.IndicatorResults?.TryGetValue(indicator.Id, out var projected) == true
+                            && Views.Chart.SlicedIndicatorResult.Projects(projected, result))
+                        {
+                            result = !hovering && projected is Views.Chart.SlicedIndicatorResult slice ? slice.Unsliced : projected;
+                            resultIndex = hovering ? _lastCrosshairData!.CandleIndex : result.Count - 1;
+                            hasResult = true;
+                        }
+                        else
+                        {
+                            // A pending block snapshot does not establish a mapping into the original candle array.
+                            result = null;
+                            resultIndex = -1;
+                            hasResult = false;
+                        }
+                    }
+                    else if (result != null)
+                        resultIndex = hovering ? _chartViewModel.VisibleStartIndex + _lastCrosshairData!.CandleIndex : result.Count - 1;
+                }
                 var validSeries = new List<string>();
                 if (hasResult && result != null)
                 {
@@ -1274,6 +1314,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                         OverlayPanelId = indicator.OverlayPanelId,
                         Settings = indicator,
                         Result = result,
+                        ResultIndex = resultIndex,
                         ValidSeries = validSeries,
                         BaseName = indicatorBaseName
                     });
@@ -1292,7 +1333,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                         _groupedEntriesMapBuffer[groupKey] = groupedEntry;
                         _indicatorEntriesBuffer.Add(groupedEntry);
                     }
-                    groupedEntry.Items.Add((indicator, result!, validSeries));
+                    groupedEntry.Items.Add((indicator, result!, validSeries, resultIndex));
                 }
             }
 
@@ -1322,6 +1363,37 @@ public partial class DataWindowViewModel : ViewModelBase,
         {
             _isSyncing = false;
         }
+    }
+
+    private int RenderExtremeRows(DataWindowItemViewModel parent, int next, CoreIndicatorSettings setting,
+        IIndicatorResult? result, int index, string instance)
+    {
+        if (setting.TypeEnum is not (IndicatorType.Highest or IndicatorType.Lowest or IndicatorType.Donchian)) return next;
+        bool channel = setting.TypeEnum == IndicatorType.Donchian;
+        var evidence = result as IExtremeDisplayEvidence;
+        void Add(string key, string value)
+        {
+            string label = _localize(key);
+            if (instance.Length != 0) label = string.Concat(instance, " ", label);
+            var child = UpdateOrAddChildItem(parent, next++, label, value, setting.Color);
+            child.IsEnabled = setting.IsEnabled;
+            child.AssociateId = setting.Id;
+        }
+        void Side(bool upper, string dateKey, string elapsedKey)
+        {
+            ExtremeObservation? observation = evidence?.ReadExtreme(index, upper);
+            Add(dateKey, observation?.Timestamp is { } stamp ? DisplayFormat.Timestamp(stamp) : "N/A");
+            Add(elapsedKey, observation is { } b ? string.Concat(DisplayFormat.Count(b.ElapsedBars),
+                " ", _localize(EffectivePeriodText.BarsUnitKey)) : "N/A");
+            if (!channel) Add("DataWindow_Extreme_CloseDeviation", observation?.CloseDeviationPercent is decimal pct ? DisplayFormat.ChangeRatio(pct) : "N/A");
+        }
+        if (channel)
+        {
+            Side(true, "DataWindow_Extreme_UpperDate", "DataWindow_Extreme_UpperElapsed");
+            Side(false, "DataWindow_Extreme_LowerDate", "DataWindow_Extreme_LowerElapsed");
+        }
+        else Side(setting.TypeEnum == IndicatorType.Highest, "DataWindow_Extreme_Date", "DataWindow_Extreme_Elapsed");
+        return next;
     }
 
     private DataWindowItemViewModel UpdateOrAddChildItem(DataWindowItemViewModel parent, int index, string displayName, decimal? val, IndicatorColor color, bool useCustomColor = false)

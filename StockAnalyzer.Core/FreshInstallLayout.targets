@@ -58,8 +58,6 @@
           Retries="3"
           RetryDelayMilliseconds="100"
           Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.example.json') And !Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.json')" />
-    <MakeDir Directories="@(_StockAnalyzerDataDirectory->'$(_FreshInstallRepoRoot)/Data/%(Identity)')"
-             Condition="Exists('$(_FreshInstallRepoRoot)/StockAnalyzer.sln')" />
   </Target>
 
   <Target Name="EnsureFreshInstallBuildOutput"

@@ -33,6 +33,7 @@ public static class AiDrawingLimits
 {
     public const int CurrentSchemaVersion = 1;
     public const int MaxFileBytes = 1_048_576;
+    public const int MaxAuditFileBytes = 1_048_576; // Independent of the drawing document byte budget.
     public const int MaxOperationsPerCall = 32;
     public const int MaxObjectsPerContext = 200;
     public const int MaxControlPointsPerObject = 256;
@@ -40,6 +41,7 @@ public static class AiDrawingLimits
     public const int MaxCreatedByLength = 128;
     public const int MaxReasonLength = 1_000;
     public const int MaxReferences = 16;
+    public const int MaxChildrenPerGroup = 16;
     public const int MaxReferenceLength = 256;
     public const int DefaultMaxAuditEntriesPerDocument = 500;
     public const int DefaultMaxAuditAgeDays = 90;
@@ -116,6 +118,10 @@ public sealed record AiDrawingRecord
     [JsonPropertyName("decisionAtUtc")]
     public DateTime? DecisionAtUtc { get; }
 
+    [JsonPropertyName("declaration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DrawingDeclaration? Declaration { get; }
+
     [JsonConstructor]
     public AiDrawingRecord(
         Guid objectId,
@@ -128,7 +134,8 @@ public sealed record AiDrawingRecord
         AiEvidenceMetadata evidence,
         AiDrawingAdoptionStatus adoptionStatus = AiDrawingAdoptionStatus.Pending,
         Guid? adoptedUserObjectId = null,
-        DateTime? decisionAtUtc = null)
+        DateTime? decisionAtUtc = null,
+        DrawingDeclaration? declaration = null)
     {
         ObjectId = objectId;
         Owner = owner;
@@ -143,10 +150,85 @@ public sealed record AiDrawingRecord
         AdoptionStatus = adoptionStatus;
         AdoptedUserObjectId = adoptedUserObjectId;
         DecisionAtUtc = decisionAtUtc;
+        Declaration = declaration;
+        if (declaration is not null && (typeName != declaration.TypeName || coordinateKind != declaration.CoordinateKind || Points.Count != 0 || StyleAndParameters.Count != 0))
+            throw new System.Text.Json.JsonException("Inconsistent AI drawing declaration metadata.");
     }
 
     public DrawingObjectRecord ToDrawingObjectRecord()
-        => new(ObjectId, TypeName, Panel, CoordinateKind, Points, StyleAndParameters);
+        => new(ObjectId, TypeName, Panel, CoordinateKind, Points, StyleAndParameters, Declaration);
+}
+
+/// <summary>Resolve leaf identities against this exact context before applying the shared graph rules.</summary>
+internal static class AiDrawingGroupGraph
+{
+    internal const string TypeName="TransformedGroup";
+    internal sealed record AdoptionDraft(string Context,Guid Root,long Revision,DateTime Utc,
+        IReadOnlyList<AiDrawingRecord> Ordered,IReadOnlyDictionary<Guid,Guid> Ids)
+    {
+        internal AdoptionLineage Origin(Guid ai)=>new(ai,Revision,Utc,Ids[ai]);
+    }
+    internal static AdoptionDraft Draft(AiDrawingDocumentState document,string context,Guid root,IEnumerable<Guid> destinationIds,DateTime utc)
+    {
+        var records=document.Contexts.Single(c=>c.ContextName==context).Objects;
+        if(Validate(records) is {} invalid) throw new InvalidDataException(invalid);
+        var byId=records.ToDictionary(r=>r.ObjectId);
+        if(!byId.TryGetValue(root,out var selected) || selected.Declaration?.GroupTemplate is null)
+            throw new InvalidDataException("The chosen group does not exist in the active context.");
+        var ordered=new List<AiDrawingRecord>();
+        var visited=new HashSet<Guid>();
+        void Visit(Guid id)
+        {
+            var r=byId[id];
+            if(!visited.Add(id) || r.Owner!=DrawingOwnerKind.Ai || r.AdoptionStatus!=AiDrawingAdoptionStatus.Pending)
+                throw new InvalidDataException("Every selected node must be unique, pending and AI-owned.");
+            ordered.Add(r);
+            if(r.Declaration?.GroupTemplate is not null)
+                foreach(var child in r.Declaration.GroupRecord(id).Children) Visit(child.ChildId);
+        }
+        Visit(root);
+        var used=destinationIds.Concat(document.Contexts.SelectMany(c=>c.Objects).Select(r=>r.ObjectId)).ToHashSet();
+        var ids=new Dictionary<Guid,Guid>();
+        foreach(var r in ordered)
+        {
+            Guid id;do {id=Guid.NewGuid();}while(!used.Add(id));
+            ids.Add(r.ObjectId,id);
+        }
+        return new(context,root,document.Revision,utc,ordered.AsReadOnly(),new ReadOnlyDictionary<Guid,Guid>(ids));
+    }
+
+    internal static string? Validate(IReadOnlyList<AiDrawingRecord> records)
+    {
+        if (!records.Any(r=>r?.Declaration?.GroupTemplate is not null)) return null;
+        var byId=new Dictionary<Guid,AiDrawingRecord>(records.Count);
+        var groups=new List<TransformedGroupRecord>();
+        foreach(var item in records)
+        {
+            if(item is null) return "A group context contains a missing node.";
+            if(!byId.TryAdd(item.ObjectId,item)) return "Duplicate drawing identity in the group context.";
+            if(item.Declaration?.GroupTemplate is null) continue;
+            if(item.Owner!=DrawingOwnerKind.Ai) return "A proposal group must be AI-owned.";
+            var group=item.Declaration.GroupRecord(item.ObjectId);
+            if(group.Children.Count>AiDrawingLimits.MaxChildrenPerGroup) return "Too many AI group children.";
+            groups.Add(group);
+        }
+        foreach(var group in groups) foreach(var child in group.Children)
+        {
+            if(!byId.TryGetValue(child.ChildId,out var target) || target.Owner!=DrawingOwnerKind.Ai ||
+                (target.Declaration?.GroupTemplate is not null)!=child.IsSubgroup)
+                return "Unknown, mismatched or non-AI group child in this drawing context.";
+            var expected=target.CoordinateKind switch
+            {
+                DrawingCoordinateKind.UtcTime => GroupCoordinateDomain.DataTimePriceLinear,
+                DrawingCoordinateKind.ViewportNormalized => GroupCoordinateDomain.NormalizedScreenOverlay,
+                _ => (GroupCoordinateDomain?)null
+            };
+            if(expected!=child.Domain || target.Points.Any(point=>point.Kind!=target.CoordinateKind))
+                return "A group child and its original coordinates use different domains.";
+        }
+        var graph=StockAnalyzer.Core.Drawing.TransformedGroupValidator.ValidateGraph(groups);
+        return graph.IsValid ? null : graph.Errors[0].Code+": "+graph.Errors[0].Message;
+    }
 }
 
 /// <summary>
@@ -197,7 +279,8 @@ public sealed record AiDrawingWriteOperation(
     IReadOnlyList<DrawingStoredPoint>? Points = null,
     IReadOnlyDictionary<string, object?>? StyleAndParameters = null,
     AiEvidenceMetadata? Evidence = null,
-    DrawingOwnerKind? RequestedOwner = null);
+    DrawingOwnerKind? RequestedOwner = null,
+    DrawingDeclaration? Declaration = null);
 
 public enum AiDrawingWriteStatus
 {
@@ -219,4 +302,8 @@ public sealed record AiDrawingWriteResult(
     bool IsRetrospective,
     string? ErrorCode = null,
     string? Message = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null)
+{
+    // GUI-only receipt from the successful disk CAS; never part of the MCP write response.
+    [JsonIgnore] internal AdoptionLineage? CommittedLineage { get; init; }
+}

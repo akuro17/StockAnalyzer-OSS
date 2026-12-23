@@ -31,6 +31,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\SearchQueryPresets\*.json" />
+    <EmbeddedResource Include="Resources\DslCatalog\ja.json" LogicalName="StockAnalyzer.Core.Resources.DslCatalog.ja.json" WithCulture="false" />
   </ItemGroup>
 
   <ItemGroup>

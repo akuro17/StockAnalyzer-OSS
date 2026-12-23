@@ -58,7 +58,7 @@ public static class LayeredDrawingSceneFactory
             indicatorSettings?.Count ?? 0,
             layerService.GetAllLayers(),
             objectsById,
-            panel => DrawingPanelResolver.IsPanelPresent(panel, indicatorSettings, isSubWindowVisible));
+            panel => DrawingPanelResolver.IsPanelPresent(panel, indicatorSettings, isSubWindowVisible),includeGroups:true);
 
         scene = built;
         return true;

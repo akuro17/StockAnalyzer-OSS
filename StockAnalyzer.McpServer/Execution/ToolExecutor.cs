@@ -24,8 +24,8 @@ internal sealed class ToolExecutor : IDisposable
     private const string TruncatedSuffix = "...";
     private const int MinTruncatedFieldChars = 16;
     private const long BytesPerEstimatedToken = 4L;
-    private const string DegradedRestartMessage = "Server is draining due to uncooperative timed-out tasks.";
-    private const string DegradedRestartHint = "Server is draining due to uncooperative timed-out tasks and is exiting for restart.";
+    private const string DegradedRestartMessage = "Server is draining due to uncooperative timed-out tasks. This call was not accepted.";
+    internal const string DegradedRestartHint = "Server is draining. Reconnect after restart; reads can then be retried. Other in-flight or timed-out calls have unknown outcomes. Re-read state before deciding whether to retry a write.";
     private const string TurnStateHealthy = "healthy";
     private const string TurnStateDegradedDraining = "degraded_draining";
     private const long MinWatchdogDelayMs = 10L;
@@ -441,7 +441,7 @@ internal sealed class ToolExecutor : IDisposable
             : (fallbackToArgumentsRoot ? "arguments" : null);
         return path == error.Parameter
             ? error
-            : new ToolException(error.Code, error.Message, path, error.Hint);
+            : new ToolException(error.Code, error.Message, path, error.Hint, portfolioFailure: error.PortfolioFailure);
     }
 
     /// <summary>
@@ -788,8 +788,7 @@ internal sealed class ToolExecutor : IDisposable
     /// <summary>Records the error code as the outcome of the call and builds the error result.</summary>
     private string Fail(CallOutcome outcome, ToolException error, McpResponseFormat? responseFormatOverride = null, int? maxResponseTokensOverride = null)
     {
-        outcome.Value = error.Code;
-        return ErrorResult(error, responseFormatOverride ?? _responseFormat, maxResponseTokensOverride ?? _limits.MaxResponseTokens);
+        return ErrorResult(error, responseFormatOverride ?? _responseFormat, maxResponseTokensOverride ?? _limits.MaxResponseTokens, outcome);
     }
 
     private void ComputeAbandonedMetricsLocked(
@@ -1063,9 +1062,24 @@ internal sealed class ToolExecutor : IDisposable
     private bool FitsResponseLimits(long utf8Bytes, int maxResponseTokens)
         => utf8Bytes <= _limits.MaxResponseBytes && EstimateTokens(utf8Bytes) <= maxResponseTokens;
 
-    private string ErrorResult(ToolException error, McpResponseFormat responseFormat, int maxResponseTokens)
+    private string ErrorResult(ToolException error, McpResponseFormat responseFormat, int maxResponseTokens, CallOutcome outcome)
     {
-        string code = error.Code;
+        if (error.PortfolioFailure is { } failure)
+        {
+            string candidate = BuildErrorEnvelope(error.Code, _sanitizer.Sanitize(error.Message),
+                error.Parameter is null ? null : _sanitizer.Sanitize(error.Parameter),
+                error.Hint is null ? null : _sanitizer.Sanitize(error.Hint), responseFormat, failure);
+            if (FitsResponseLimits(Encoding.UTF8.GetByteCount(candidate), maxResponseTokens))
+            {
+                outcome.Value = error.Code;
+                return candidate;
+            }
+
+            // The opt-in envelope is atomic: use the existing bounded error path without either diagnostic.
+            error = new ToolException(ToolErrorCodes.LimitExceeded, "Portfolio failure details exceed the response budget.");
+        }
+
+        string code = outcome.Value = error.Code;
         string message = _sanitizer.Sanitize(error.Message);
         string? param = error.Parameter is null ? null : _sanitizer.Sanitize(error.Parameter);
         string? hint = error.Hint is null ? null : _sanitizer.Sanitize(error.Hint);
@@ -1203,7 +1217,7 @@ internal sealed class ToolExecutor : IDisposable
         return text[..keep] + TruncatedSuffix;
     }
 
-    private string BuildErrorEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat)
+    private string BuildErrorEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat, PortfolioFailureDetail? failure = null)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -1219,6 +1233,20 @@ internal sealed class ToolExecutor : IDisposable
             if (hint is not null)
             {
                 writer.WriteString("hint", hint);
+            }
+
+            if (failure is { } detail)
+            {
+                var (reason, policy) = detail switch
+                {
+                    PortfolioFailureDetail.LedgerInvalid => ("ledgerInvalid", "correctInput"),
+                    PortfolioFailureDetail.NotReady => ("notReady", "initializeOrRepair"),
+                    PortfolioFailureDetail.Busy => ("busy", "retryLater"),
+                    PortfolioFailureDetail.Unavailable => ("unavailable", "inspectBeforeRetry"),
+                    _ => throw new ArgumentOutOfRangeException(nameof(failure)),
+                };
+                writer.WriteString("reason", reason);
+                writer.WriteString("retryPolicy", policy);
             }
 
             writer.WriteEndObject();

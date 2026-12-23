@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Avalonia.Drawing.Serialization;
+using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Drawing;
 
@@ -25,6 +26,8 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
     private readonly ILogger<DrawingDocumentRepository> _logger;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _fileLocks = new();
     private readonly ConcurrentDictionary<DrawingDocumentKey, long> _latestCommittedRevisions = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object,GroupBase> _readBases=new();
+    private sealed record GroupBase(GroupAdoptionFileTransaction.Image Image);
 
     public DrawingDocumentRepository(
         ChartDrawingRepository? legacyRepository = null,
@@ -50,6 +53,10 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
                 return DrawingLoadResult.InvalidDataResult($"Cannot resolve storage path for ticker '{key.Ticker}' and timeframe '{key.Timeframe}'.");
             }
 
+            var guard=GroupAdoptionFileTransaction.FromUserPath(path);
+            return await guard.GuardAsync(async ()=>
+            {
+                guard.EnsureOrdinary(true);
             var fileLock = GetLock(path);
             try
             {
@@ -114,6 +121,7 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
                     }
 
                     _latestCommittedRevisions.AddOrUpdate(key, document.Revision, (_, existing) => Math.Max(existing, document.Revision));
+                    if(document.Contexts.Any(c=>c.TransformedGroups is not null)) _readBases.GetValue(document.Contexts,_=>new(GroupAdoptionFileTransaction.Observe(path)));
                     return DrawingLoadResult.Succeeded(document);
                 }
                 catch (JsonException jEx)
@@ -135,6 +143,7 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
             {
                 fileLock.Release();
             }
+            },ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -162,6 +171,10 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
                 return DrawingSaveResult.IoFailureResult($"Cannot resolve storage path for ticker '{key.Ticker}' and timeframe '{key.Timeframe}'.");
             }
 
+            var guard=GroupAdoptionFileTransaction.FromUserPath(path);
+            return await guard.GuardAsync(async ()=>
+            {
+                guard.EnsureOrdinary(true);
             var fileLock = GetLock(path);
             try
             {
@@ -190,12 +203,16 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
                     return DrawingSaveResult.Succeeded(document.Revision);
                 }
 
-                return await SaveDrawingDocumentAtomicAsync(path, document, ct).ConfigureAwait(false);
+                ChartDrawingRepository.RequireCurrentGraph(path,document,_readBases.TryGetValue(document.Contexts,out var observed)?observed.Image:null);
+                var outcome=await SaveDrawingDocumentAtomicAsync(path, document, ct).ConfigureAwait(false);
+                if(outcome.IsSuccess && document.Contexts.Any(c=>c.TransformedGroups is not null)) { _readBases.Remove(document.Contexts); _readBases.Add(document.Contexts,new(GroupAdoptionFileTransaction.Observe(path))); }
+                return outcome;
             }
             finally
             {
                 fileLock.Release();
             }
+            },ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

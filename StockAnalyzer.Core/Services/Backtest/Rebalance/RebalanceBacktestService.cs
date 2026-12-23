@@ -90,7 +90,7 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             SizingModel = PositionSizingModel.PercentOfEquity,
             SizingParameter = 1m / request.Holdings
         };
-        decimal entrySizeRatio = 1m / request.Holdings;
+        decimal defaultWeight = 1m / request.Holdings;
 
         var symbolIndexByName = new Dictionary<string, int>(universe.Count, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < universe.Count; i++)
@@ -101,8 +101,12 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         decimal cash = request.Account.InitialCapital;
         var holdings = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var ledgerDeltas = new List<LedgerDelta>();
-        var rebalanceRows = new List<RebalanceEventSummary>(evaluationDates.Count);
+        var rebalanceRows = new List<RebalanceEventSummary>(Math.Min(evaluationDates.Count, request.MaxReturnedRebalances));
+        int remainingPolicyEntries = request.MaxReturnedPolicyEntries;
         bool hasDelistedOrStale = false;
+        // Keep drafts only for returned evaluations, keyed by their actual last market date in the execution window.
+        var disclosures = request.IncludePolicyDetails && request.MaxReturnedRebalances > 0
+            ? new Dictionary<DateOnly, List<(int Row, PolicyEvidence Evidence)>>() : null;
 
         // 2. Run periodic rebalance decisions chronologically.
         for (int evalIdx = 0; evalIdx < evaluationDates.Count; evalIdx++)
@@ -115,6 +119,9 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             DateOnly executionCutoffInclusive = MinDate(evalDate.AddDays(ExecutionWindowCalendarDays), request.EndDate);
 
             // Step 5: portfolio equity as of E.
+            bool disclose = disclosures is not null && evalIdx < request.MaxReturnedRebalances;
+            var beforePositions = disclose ? new List<RebalanceHeldPosition>(holdings.Count) : null;
+            decimal beforeMarketValue = 0m;
             decimal equityAtE = cash;
             foreach ((string heldSymbol, decimal heldQty) in holdings)
             {
@@ -123,8 +130,17 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                     continue;
                 }
 
-                decimal closeAtE = GetCloseOnOrBefore(loaded.BarsBySymbol[heldSymbol], evalDate);
-                equityAtE = checked(equityAtE + heldQty * closeAtE);
+                var bars = loaded.BarsBySymbol[heldSymbol];
+                int at = RebalanceCalendar.FindLastBarIndexOnOrBefore(bars, evalDate);
+                decimal closeAtE = at < 0 ? 0m : bars[at].Close;
+                decimal value = checked(heldQty * closeAtE);
+                equityAtE = checked(equityAtE + value);
+                if (beforePositions is not null)
+                {
+                    // An actual holding necessarily has a previously observed market bar.
+                    beforePositions.Add(new(heldSymbol, heldQty, DateOnly.FromDateTime(bars[at].Timestamp), closeAtE, value));
+                    beforeMarketValue = checked(beforeMarketValue + value);
+                }
             }
 
             // Step 2: candidates with a bar in (E - 10d, E] + as-of screener filter.
@@ -186,16 +202,39 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                     : Array.Empty<CandleData>();
             }
 
-            RebalanceRankSelection ranking = RebalanceRanker.RankAndSelect(
+            var ranked = RebalanceRanker.Rank(
                 filtered,
                 request.RankBy,
-                request.Holdings,
+                request.RankMode,
+                request.IncludeRankDetails && evalIdx < request.MaxReturnedRebalances,
                 (symbol, side) =>
                 {
                     TickerMetadata meta = loaded.MetadataBySymbol.GetValueOrDefault(symbol) ?? TickerMetadata.Unknown;
                     return extractor.ExtractValueNullable(side, slicedBars[symbol], meta, secondary: null, symbol, rankContext);
                 },
                 cancellationToken);
+            var ranking = ranked.Select(request.Holdings, request.Policy.BufferRanks, holdings);
+            int selectedCount = ranking.Selected.Count;
+            bool redistribute = request.Policy.ShortfallMode == RebalanceShortfallMode.RedistributeSelected;
+            decimal entrySizeRatio = redistribute && selectedCount > 0 ? 1m / selectedCount : defaultWeight;
+            PolicyEvidence? evidence = null;
+            Dictionary<string, int>? ordinals = null;
+            if (disclose)
+            {
+                beforePositions!.Sort(static (a,b) => StringComparer.Ordinal.Compare(a.Symbol,b.Symbol));
+                decimal targetCash = selectedCount == 0 ? 1m : redistribute ? 0m : (decimal)(request.Holdings - selectedCount) / request.Holdings;
+                evidence = new(evalDate, request.Policy, request.Account, request.Holdings, selectedCount, targetCash,
+                    new(cash, beforeMarketValue, equityAtE, beforePositions));
+                // Each actual holding plus each newly selected symbol produces one target AND one execution row.
+                // Reject before those rows are allocated; no partially disclosed result can escape.
+                int entries = beforePositions.Count;
+                foreach (var selected in ranking.Selected)
+                    if (!holdings.ContainsKey(selected.Symbol)) entries++;
+                if (entries > remainingPolicyEntries) throw new RebalancePolicyEvidenceLimitException();
+                remainingPolicyEntries -= entries;
+                ordinals = new(ranked.Eligible.Count, StringComparer.Ordinal);
+                for (int i = 0; i < ranked.Eligible.Count; i++) ordinals.Add(ranked.Eligible[i].Symbol, i + 1);
+            }
 
             // Step 5: target quantity per selected symbol using Close(E) and InitialMarginRatio = 1 [U-18].
             var selectedEntries = new List<RebalanceSelectedEntry>(ranking.Selected.Count);
@@ -210,6 +249,33 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                 targetQty = Math.Max(0m, targetQty);
                 selectedEntries.Add(entry with { TargetQuantity = targetQty });
                 targetBySymbol[entry.Symbol] = targetQty;
+                if (evidence is not null)
+                {
+                    decimal held = holdings.GetValueOrDefault(entry.Symbol);
+                    int rank = ordinals![entry.Symbol];
+                    var why = request.Policy.BufferRanks > 0 && held > 0m && rank <= (long)request.Holdings + request.Policy.BufferRanks
+                        ? RebalanceSelectionReason.RetainedWithinBuffer : RebalanceSelectionReason.RankSelected;
+                    var qtyWhy = closeAtE <= 0m ? RebalanceQuantityReason.NonPositiveReference
+                        : equityAtE * entrySizeRatio <= request.Account.CommissionFlat ? RebalanceQuantityReason.BudgetAtOrBelowFee
+                        : targetQty == 0m ? RebalanceQuantityReason.WholeSharesZero : RebalanceQuantityReason.WholeShares;
+                    evidence.Targets.Add(new(entry.Symbol, why, rank, entrySizeRatio, DateOnly.FromDateTime(slice[^1].Timestamp),
+                        closeAtE, targetQty, held, qtyWhy));
+                }
+            }
+
+            if (evidence is not null)
+            {
+                var recent = candidates.ToHashSet(StringComparer.Ordinal);
+                foreach (var held in beforePositions!)
+                {
+                    if (targetBySymbol.ContainsKey(held.Symbol)) continue;
+                    int? rank = ordinals!.TryGetValue(held.Symbol, out int r) ? r : null;
+                    var why = !recent.Contains(held.Symbol) ? RebalanceSelectionReason.NoRecentBar
+                        : !slicedBars.ContainsKey(held.Symbol) ? RebalanceSelectionReason.FilteredOut
+                        : rank is null ? RebalanceSelectionReason.MissingRankValue : RebalanceSelectionReason.OutsideSelection;
+                    evidence.Targets.Add(new(held.Symbol, why, rank, 0m, held.CloseDate, held.Close, 0m, held.Quantity,
+                        RebalanceQuantityReason.NotSelected));
+                }
             }
 
             // Step 6 & Step 7: sells first (ordinal order), then buys (rank order).
@@ -252,6 +318,8 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                     if (fillPrice <= 0m)
                     {
                         noExecSellDeferred++;
+                        evidence?.NotFilled(sym, RebalanceOrderSide.Sell, RebalanceExecutionStatus.DeferredNonPositivePrice,
+                            sellQty, DateOnly.FromDateTime(execBar.Timestamp), execBar.Open);
                         continue;
                     }
 
@@ -262,7 +330,10 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                     cash = checked(cash + cashDelta);
                     SetHolding(holdings, sym, heldQty - sellQty);
                     sellNotional = checked(sellNotional + gross);
-                    ledgerDeltas.Add(new LedgerDelta(DateOnly.FromDateTime(execBar.Timestamp), symbolIndexByName[sym], -sellQty, cashDelta));
+                    var fillDate = DateOnly.FromDateTime(execBar.Timestamp);
+                    ledgerDeltas.Add(new LedgerDelta(fillDate, symbolIndexByName[sym], -sellQty, cashDelta));
+                    evidence?.Filled(sym, RebalanceOrderSide.Sell, RebalanceExecutionStatus.Filled, sellQty, sellQty,
+                        fillDate, fillDate, execBar.Open, fillPrice, cashDelta);
                 }
                 else
                 {
@@ -282,10 +353,13 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                         delistedAtEval.Add(sym);
                         hasDelistedOrStale = true;
                         ledgerDeltas.Add(new LedgerDelta(evalDate, symbolIndexByName[sym], -heldQty, cashDelta));
+                        evidence?.Filled(sym, RebalanceOrderSide.Sell, RebalanceExecutionStatus.StaleLiquidation,
+                            sellQty, heldQty, evalDate, lastStored, closePrice, closePrice, cashDelta);
                     }
                     else
                     {
                         noExecSellDeferred++;
+                        evidence?.NotFilled(sym, RebalanceOrderSide.Sell, RebalanceExecutionStatus.DeferredNoBar, sellQty);
                     }
                 }
             }
@@ -298,12 +372,14 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                     continue; // Zero-delta or excess already handled as a sell above.
                 }
 
-                decimal buyQty = selected.TargetQuantity - heldQty;
+                decimal requested = selected.TargetQuantity - heldQty;
+                decimal buyQty = requested;
                 IReadOnlyList<CandleData> bars = loaded.BarsBySymbol[selected.Symbol];
                 int execIdx = RebalanceCalendar.FindFirstBarIndexInWindow(bars, evalDate, executionCutoffInclusive);
                 if (execIdx < 0)
                 {
                     noExecBuyDropped++;
+                    evidence?.NotFilled(selected.Symbol, RebalanceOrderSide.Buy, RebalanceExecutionStatus.DroppedNoBar, requested);
                     continue;
                 }
 
@@ -312,6 +388,8 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                 if (fillPrice <= 0m)
                 {
                     noExecBuyDropped++;
+                    evidence?.NotFilled(selected.Symbol, RebalanceOrderSide.Buy, RebalanceExecutionStatus.DroppedNonPositivePrice,
+                        requested, DateOnly.FromDateTime(execBar.Timestamp), execBar.Open);
                     continue;
                 }
 
@@ -325,6 +403,8 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                     if (reduced <= 0m)
                     {
                         insufficientCashSkipped++;
+                        evidence?.NotFilled(selected.Symbol, RebalanceOrderSide.Buy, RebalanceExecutionStatus.SkippedCash,
+                            requested, DateOnly.FromDateTime(execBar.Timestamp), execBar.Open);
                         continue;
                     }
 
@@ -336,26 +416,43 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                 cash = checked(cash - cost);
                 holdings[selected.Symbol] = heldQty + buyQty;
                 buyNotional = checked(buyNotional + gross);
-                ledgerDeltas.Add(new LedgerDelta(DateOnly.FromDateTime(execBar.Timestamp), symbolIndexByName[selected.Symbol], +buyQty, -cost));
+                DateOnly fillDate = DateOnly.FromDateTime(execBar.Timestamp);
+                ledgerDeltas.Add(new LedgerDelta(fillDate, symbolIndexByName[selected.Symbol], +buyQty, -cost));
+                evidence?.Filled(selected.Symbol, RebalanceOrderSide.Buy,
+                    buyQty < requested ? RebalanceExecutionStatus.PartialCash : RebalanceExecutionStatus.Filled,
+                    requested, buyQty, fillDate, fillDate, execBar.Open, fillPrice, -cost);
             }
 
             decimal turnover = equityAtE > 0m
                 ? checked(sellNotional + buyNotional) / checked(2m * equityAtE)
                 : 0m;
 
-            rebalanceRows.Add(new RebalanceEventSummary(
-                evalDate,
-                selectedEntries,
-                new RebalanceDroppedCounts(
-                    NoRecentBarCount: noRecentBarCount,
-                    FilteredOutCount: filteredOutCount,
-                    MissingRankValueCount: ranking.MissingRankValueCount,
-                    NoExecutionBarSellDeferredCount: noExecSellDeferred,
-                    NoExecutionBarBuyDroppedCount: noExecBuyDropped,
-                    InsufficientCashBuySkippedCount: insufficientCashSkipped,
-                    DelistedLiquidatedCount: delistedLiquidatedCount),
-                turnover,
-                delistedAtEval));
+            if (evalIdx < request.MaxReturnedRebalances)
+            {
+                if (evidence is not null)
+                {
+                    foreach (var target in evidence.Targets.Where(t => t.TargetQuantity == t.HeldQuantity).OrderBy(t => t.Symbol, StringComparer.Ordinal))
+                        evidence.NotFilled(target.Symbol, RebalanceOrderSide.None, target.HeldQuantity == 0m
+                            ? RebalanceExecutionStatus.RoundedToZero : RebalanceExecutionStatus.NoChange, 0m);
+                    int last = Array.BinarySearch(tradingCalendar, executionCutoffInclusive);
+                    DateOnly date = tradingCalendar[last >= 0 ? last : ~last - 1];
+                    if (!disclosures!.TryGetValue(date, out var rows)) disclosures.Add(date, rows = new());
+                    rows.Add((rebalanceRows.Count, evidence));
+                }
+                rebalanceRows.Add(new RebalanceEventSummary(
+                    evalDate,
+                    selectedEntries,
+                    new RebalanceDroppedCounts(
+                        NoRecentBarCount: noRecentBarCount,
+                        FilteredOutCount: filteredOutCount,
+                        MissingRankValueCount: ranking.MissingRankValueCount,
+                        NoExecutionBarSellDeferredCount: noExecSellDeferred,
+                        NoExecutionBarBuyDroppedCount: noExecBuyDropped,
+                        InsufficientCashBuySkippedCount: insufficientCashSkipped,
+                        DelistedLiquidatedCount: delistedLiquidatedCount),
+                    turnover,
+                    delistedAtEval) { RankDetails = ranking.Details });
+            }
         }
 
         // Step 8: reconstruct daily equity on every date in T = cash + sum(qty * last close <= date).
@@ -365,7 +462,7 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             tradingCalendar,
             ledgerDeltas,
             request.Account.InitialCapital,
-            cancellationToken);
+            cancellationToken, disclosures, rebalanceRows);
 
         // Step 9: compute report metrics with existing StockAnalyzer calculators.
         var reportConfig = new BacktestConfiguration
@@ -441,10 +538,7 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             warnings.Add(RebalanceBacktestWarnings.DelistedOrStale);
         }
 
-        bool truncated = rebalanceRows.Count > request.MaxReturnedRebalances;
-        IReadOnlyList<RebalanceEventSummary> returnedRebalances = truncated
-            ? rebalanceRows.Take(request.MaxReturnedRebalances).ToList()
-            : rebalanceRows;
+        bool truncated = evaluationDates.Count > rebalanceRows.Count;
 
         progress?.Report(100);
 
@@ -453,9 +547,9 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             EndDate: request.EndDate,
             UniverseCount: universe.Count,
             EvaluationDatesCount: evaluationDates.Count,
-            TotalRebalanceRows: rebalanceRows.Count,
+            TotalRebalanceRows: evaluationDates.Count,
             RebalanceRowsTruncated: truncated,
-            Rebalances: returnedRebalances,
+            Rebalances: rebalanceRows,
             InitialCapital: request.Account.InitialCapital,
             FinalEquity: dailyPoints[^1].Equity,
             TotalReturn: totalReturn,
@@ -491,6 +585,11 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                 canonical.Add(sym);
             }
         }
+
+        if (request.MaxReturnedPolicyEntries < 0) throw new ArgumentOutOfRangeException(nameof(request.MaxReturnedPolicyEntries));
+        if (!Enum.IsDefined(request.Policy.ShortfallMode) || request.Policy.BufferRanks < 0)
+            throw new ArgumentOutOfRangeException(nameof(request.Policy));
+        if (!Enum.IsDefined(request.RankMode)) throw new ArgumentOutOfRangeException(nameof(request.RankMode));
 
         if (request.Holdings < 1)
         {
@@ -830,7 +929,9 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         DateOnly[] tradingCalendar,
         List<LedgerDelta> ledgerDeltas,
         decimal initialCapital,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Dictionary<DateOnly, List<(int Row, PolicyEvidence Evidence)>>? disclosures,
+        List<RebalanceEventSummary> rows)
     {
         ledgerDeltas.Sort(static (a, b) => a.Date.CompareTo(b.Date));
 
@@ -901,6 +1002,22 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
             }
 
             decimal equity = checked(cash + marketValue);
+            if (disclosures is not null && disclosures.TryGetValue(date, out var pending))
+            {
+                var positions = new List<RebalanceValuedPosition>(activeHeld.Count);
+                foreach (int s in activeHeld)
+                {
+                    var bar = symbolBars[s][barCursors[s]];
+                    decimal qty = heldQtyByIdx[s], value = checked(qty * bar.Close);
+                    positions.Add(new(universe[s], qty, DateOnly.FromDateTime(bar.Timestamp), bar.Close, value,
+                        equity > 0m ? value / equity : null));
+                }
+                positions.Sort(static (a,b) => StringComparer.Ordinal.Compare(a.Symbol,b.Symbol));
+                var snapshot = new RebalanceReconciled(date, cash, marketValue, equity, equity > 0m ? cash / equity : null,
+                    equity > 0m ? null : "NonPositiveEquity", positions);
+                foreach (var (row, evidence) in pending)
+                    rows[row] = rows[row] with { PolicyDetails = evidence.Finish(snapshot) };
+            }
             points.Add(new EquityPoint(
                 BarIndex: i,
                 Timestamp: date.ToDateTime(TimeOnly.MinValue),
@@ -932,6 +1049,38 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
     }
 
     private static DateOnly MinDate(DateOnly a, DateOnly b) => a <= b ? a : b;
+
+    // This builder is never allocated for default calls or truncated evaluations.
+    private sealed class PolicyEvidence(DateOnly date, RebalancePolicy policy, RebalanceAccountSettings account,
+        int requestedCount, int selectedCount, decimal targetCashWeight, RebalanceBefore before)
+    {
+        internal List<RebalanceTarget> Targets { get; } = new();
+        private readonly List<RebalanceExecution> _executions = new();
+        private decimal _fixed, _unit, _commission, _impact;
+
+        internal void NotFilled(string symbol, RebalanceOrderSide side, RebalanceExecutionStatus status, decimal requested,
+            DateOnly? referenceDate = null, decimal? referencePrice = null)
+            => _executions.Add(new(date, symbol, side, status, requested, 0m, null, referenceDate, referencePrice, null,
+                0m, account.CommissionPerUnit, 0m, 0m, 0m, 0m));
+
+        internal void Filled(string symbol, RebalanceOrderSide side, RebalanceExecutionStatus status, decimal requested,
+            decimal quantity, DateOnly fillDate, DateOnly? referenceDate, decimal referencePrice, decimal fillPrice, decimal cashDelta)
+        {
+            decimal unit = checked(quantity * account.CommissionPerUnit);
+            decimal commission = checked(account.CommissionFlat + unit);
+            decimal impact = checked(quantity * Math.Abs(fillPrice - referencePrice));
+            _executions.Add(new(date, symbol, side, status, requested, quantity, fillDate, referenceDate, referencePrice,
+                fillPrice, account.CommissionFlat, account.CommissionPerUnit, unit, commission, impact, cashDelta));
+            _fixed = checked(_fixed + account.CommissionFlat);
+            _unit = checked(_unit + unit);
+            _commission = checked(_commission + commission);
+            _impact = checked(_impact + impact);
+        }
+
+        internal RebalancePolicyDetails Finish(RebalanceReconciled reconciled)
+            => new(date, "Equal", policy.ShortfallMode, policy.BufferRanks, requestedCount, selectedCount, targetCashWeight,
+                before, Targets, _executions, new(_fixed, _unit, _commission, _impact), reconciled);
+    }
 
     private readonly record struct LedgerDelta(DateOnly Date, int SymbolIndex, decimal QtyDelta, decimal CashDelta);
 

@@ -4506,6 +4506,7 @@ scope: Donchian Channel
 definition:
   items:
   - value: A trend indicator that displays the high and low over a fixed period as a band.
+  - value: The Data Window dates and ages each boundary independently by its latest matching source bar. Position is unchanged; no close-deviation rows are added.
 ```
 
 ### Formulas
@@ -4808,6 +4809,7 @@ scope: Highest
 definition:
   items:
   - value: Rolling maximum of the specified Price Source series (default High) over the period.
+  - value: The Data Window reports the last matching bar of the active inclusive window, elapsed source bars (current bar zero), and signed percent change from the maximum to the evaluation bar close. Only proven price levels are comparable. Missing windows have no evidence; a zero denominator, incompatible unit or unrepresentable arithmetic suppresses only the percentage.
 ```
 
 ### Formulas
@@ -4838,6 +4840,7 @@ scope: Lowest
 definition:
   items:
   - value: Rolling minimum of the specified Price Source series (default Low) over the period.
+  - value: The Data Window follows the same latest-hit, elapsed-source-bar and signed close-deviation rules as Highest, using the rolling minimum as its denominator.
 ```
 
 ### Formulas

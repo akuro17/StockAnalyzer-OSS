@@ -160,7 +160,9 @@ public sealed record ChartSpecDrawingRef(
     ChartSpecDrawingOwner Owner = ChartSpecDrawingOwner.User,
     bool IsVisible = true,
     LineExtendMode Extend = LineExtendMode.None,
-    ChannelMode ChannelMode = ChannelMode.Parallel);
+    ChannelMode ChannelMode = ChannelMode.Parallel,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DrawingDeclaration? Declaration = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DrawingDeclarationPaint? UserPaint = null);
 
 /// <summary>
 /// Read-only provenance metadata separated from requested <see cref="ChartSpecV1"/> inputs.
@@ -186,7 +188,8 @@ public sealed record ChartSpecV1(
     ChartAppearanceSpec Appearance,
     IReadOnlyList<ChartSpecIndicatorEntry> Indicators,
     IReadOnlyList<ChartSpecDrawingRef> Drawings,
-    ChartSpecProvenance? Provenance = null);
+    ChartSpecProvenance? Provenance = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<TransformedGroupRecord>? TransformedGroups=null);
 
 /// <summary>
 /// Controls behavior when an element in <see cref="ChartSpecV1"/> cannot be represented in a target projection.

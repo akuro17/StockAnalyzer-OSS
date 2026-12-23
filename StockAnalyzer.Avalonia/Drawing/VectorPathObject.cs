@@ -54,6 +54,8 @@ public sealed class VectorPathObject : IChartObject, IDisposable
 
     private bool _hasBuiltPath;
     private bool _cachedPathIsValid;
+    private TransformedGroupRegistry.GroupFrame? _groupFrame;
+    private int _groupAxisVersion;
     private double _cachedViewportX = double.NaN;
     private double _cachedScaleX = double.NaN;
     private double _cachedCanvasWidth = double.NaN;
@@ -299,7 +301,7 @@ public sealed class VectorPathObject : IChartObject, IDisposable
             float effectiveTol = (float)Math.Max(tolerance, Thickness * 0.5);
 
             SKRect bounds = _cachedPath.TightBounds;
-            if (bounds.IsEmpty ||
+            if ((bounds.IsEmpty && transform is not TransformedGroupRegistry.GroupFrame) ||
                 px < bounds.Left - effectiveTol ||
                 px > bounds.Right + effectiveTol ||
                 py < bounds.Top - effectiveTol ||
@@ -448,7 +450,8 @@ public sealed class VectorPathObject : IChartObject, IDisposable
             }
         }
 
-        bool transformSame = _hasBuiltPath
+        var grouped=transform as TransformedGroupRegistry.GroupFrame;
+        bool transformSame = ReferenceEquals(grouped,_groupFrame) && (grouped==null || grouped.AxisVersion==_groupAxisVersion) && _hasBuiltPath
             && _cachedViewportX.Equals(transform.ViewportX)
             && _cachedScaleX.Equals(transform.ScaleX)
             && _cachedCanvasWidth.Equals(transform.CanvasWidth)
@@ -465,6 +468,15 @@ public sealed class VectorPathObject : IChartObject, IDisposable
 
         var projector = new AvaloniaProjector(Domain, Transform, transform);
         _cachedPathIsValid = VectorPathSkiaBuilder.TryBuildPath(document, ref projector, transform.PriceScale, _cachedPath, out _);
+        if(_cachedPathIsValid && grouped is {ProjectWorldBeforeLog:true})
+        {
+            // q=a*p+b is generally not an affine transformation in log pixels.
+            // The original builder has already validated the data-domain commands.
+            var logProjector=new AvaloniaProjector(Domain,Transform,transform,projectWorldBeforeLog:true);
+            _cachedPathIsValid=VectorPathSkiaBuilder.TryBuildPath(document,ref logProjector,transform.PriceScale,_cachedPath,out _);
+        }
+        else if(_cachedPathIsValid && grouped is not null) _cachedPath.Transform(grouped.Pixels);
+        _groupFrame=grouped;_groupAxisVersion=grouped?.AxisVersion??0;
         _cachedViewportX = transform.ViewportX;
         _cachedScaleX = transform.ScaleX;
         _cachedCanvasWidth = transform.CanvasWidth;
@@ -607,12 +619,14 @@ public sealed class VectorPathObject : IChartObject, IDisposable
         private readonly VectorPathTransform _affine;
         private readonly ICoordinateTransform _chartTransform;
         private readonly global::Avalonia.Rect _viewportRect;
+        private readonly bool _projectWorldBeforeLog;
 
         public AvaloniaProjector(
             VectorPathCoordinateDomain domain,
             VectorPathTransform affine,
-            ICoordinateTransform chartTransform)
+            ICoordinateTransform chartTransform,bool projectWorldBeforeLog=false)
         {
+            _projectWorldBeforeLog=projectWorldBeforeLog;
             _domain = domain;
             _affine = affine;
             _chartTransform = chartTransform;
@@ -622,6 +636,7 @@ public sealed class VectorPathObject : IChartObject, IDisposable
                 : new global::Avalonia.Rect(0.0, 0.0, chartTransform.CanvasWidth, chartTransform.CanvasHeight);
         }
 
+        private global::Avalonia.Point Original(ChartPoint p)=>_chartTransform is TransformedGroupRegistry.GroupFrame f && !_projectWorldBeforeLog ? f.RawData(p) : _chartTransform.ChartToScreen(p);
         public bool TryProject(VectorPathPoint point, out float px, out float py)
         {
             if (_domain == VectorPathCoordinateDomain.NormalizedViewport)
@@ -639,7 +654,7 @@ public sealed class VectorPathObject : IChartObject, IDisposable
                 return false;
             }
 
-            global::Avalonia.Point screen = _chartTransform.ChartToScreen(new ChartPoint(point.Time.Value, point.Price.Value));
+            global::Avalonia.Point screen = Original(new ChartPoint(point.Time.Value, point.Price.Value));
             double xPx = screen.X;
             double yPx = screen.Y;
             if (!_affine.IsIdentity)
@@ -673,7 +688,7 @@ public sealed class VectorPathObject : IChartObject, IDisposable
 
             DateTime t0 = currentDataPoint.Time.Value;
             decimal p0 = currentDataPoint.Price.Value;
-            global::Avalonia.Point s0 = _chartTransform.ChartToScreen(new ChartPoint(t0, p0));
+            global::Avalonia.Point s0 = Original(new ChartPoint(t0, p0));
             decimal? ryDec = IndicatorCalculationHelper.ToDecimalOrNull(Math.Abs(command.Ry));
             if (!ryDec.HasValue)
             {
@@ -684,7 +699,7 @@ public sealed class VectorPathObject : IChartObject, IDisposable
 
             try
             {
-                global::Avalonia.Point s1 = _chartTransform.ChartToScreen(new ChartPoint(
+                global::Avalonia.Point s1 = Original(new ChartPoint(
                     t0.AddSeconds(Math.Abs(command.Rx)),
                     p0 + ryDec.Value));
                 rxPx = Math.Abs(s1.X - s0.X) * Math.Abs(_affine.M11);

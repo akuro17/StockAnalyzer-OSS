@@ -58,6 +58,35 @@ public class DrawingDocumentRepositoryTests : IDisposable
         }
     }
 
+    [Theory][InlineData(".group-adopt.swap")][InlineData(".group-adopt.committed")][InlineData(".group-adopt.swap.tmp")]
+    public async Task GroupGuard_AllUserEntrypointsRejectWithoutCreatingFiles(string suffix)
+    {
+        var ticker="XG"+Guid.NewGuid().ToString("N")[..10].ToUpperInvariant();
+        var legacy=new ChartDrawingRepository();
+        Assert.True(legacy.TryResolveDocumentPath(ticker,TimeframeType.Daily,out var u));
+        string expectedRoot=Environment.GetEnvironmentVariable(PathDiscovery.UiTestDataRootEnvironmentVariable)??throw new InvalidOperationException("Isolated root required.");
+        Assert.StartsWith(Path.GetFullPath(expectedRoot)+Path.DirectorySeparatorChar,Path.GetFullPath(u),StringComparison.OrdinalIgnoreCase);
+        var key=new DrawingDocumentKey(ticker,TimeframeType.Daily);
+        var state=new DrawingDocumentState(2,key,1,Array.Empty<DrawingContextState>());
+        File.WriteAllText(u+suffix,"opaque-marker");
+        try
+        {
+            Assert.Throws<IOException>(()=>legacy.LoadPayload(ticker,TimeframeType.Daily));
+            await Assert.ThrowsAsync<IOException>(()=>legacy.SavePayloadAsync(ticker,TimeframeType.Daily,new()));
+            var repo=new DrawingDocumentRepository(legacy);
+            Assert.Equal(DrawingLoadStatus.IoFailure,(await repo.LoadDocumentAsync(key)).Status);
+            Assert.Equal(DrawingSaveStatus.IoFailure,(await repo.SaveDocumentAsync(state)).Status);
+            var reader=new Core.ReadOnly.FileReadOnlyDrawingDocumentSource(Path.GetDirectoryName(u)!);
+            await Assert.ThrowsAsync<Core.ReadOnly.DataUnavailableException>(()=>reader.ReadAsync(ticker,TimeFrame.D1));
+            using var ai=new Core.Services.Drawing.AiDrawingWriteService(Path.Combine(Path.GetDirectoryName(u)!,"AI"));
+            await Assert.ThrowsAsync<Core.ReadOnly.DataUnavailableException>(()=>ai.ReadDocumentAsync(ticker,TimeFrame.D1));
+            await Assert.ThrowsAsync<IOException>(()=>ai.PurgeAuditAsync(ticker,TimeFrame.D1));
+            Assert.Equal("opaque-marker",File.ReadAllText(u+suffix));
+            Assert.False(File.Exists(u));Assert.False(File.Exists(u+".tmp"));Assert.False(File.Exists(u+".corrupted"));
+        }
+        finally{File.Delete(u+suffix);}
+    }
+
     [Fact]
     public async Task SaveAndLoad_V2Document_RoundTripsSuccessfully()
     {

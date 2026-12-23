@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using VectorPathObject = StockAnalyzer.Avalonia.Drawing.Objects.VectorPathObject;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -41,6 +42,11 @@ public sealed class MaterializedDrawingDocument : IDisposable
     public IReadOnlyDictionary<Guid, Guid> PersistentToRuntimeIds => _persistentToRuntime;
     public IReadOnlyDictionary<Guid, Guid> RuntimeToPersistentIds => _runtimeToPersistent;
 
+    internal void ProtectManagerOwnership(ChartObjectManager manager)
+    {
+        var managed=manager.GetSnapshot().Values.SelectMany(x=>x).ToHashSet(ReferenceEqualityComparer.Instance);
+        _allTrackedObjects.RemoveAll(o=>managed.Contains(o));
+    }
     internal void TrackObject(IChartObject obj)
     {
         _allTrackedObjects.Add(obj);
@@ -102,6 +108,149 @@ public sealed class MaterializedDrawingDocument : IDisposable
 /// </summary>
 public static class DrawingDocumentCodec
 {
+    // User-owned GUI objects carry typed provenance by identity only; ordinary legacy drawings keep their codec.
+    private sealed record DocumentIdentity(Guid Id);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IChartObject,DocumentIdentity> OriginalIds=new();
+
+    // A legacy-only tab still uses its original writer. When a typed declaration is present,
+    // capture the entire same-key document on the owning thread, before the repository queues its immutable image.
+    internal static DrawingDocumentState? CaptureAdopted(ChartObjectManager manager,
+        Dictionary<ChartDrawingContextType,List<IChartObject>> snapshot,DrawingDocumentKey key,long revision,
+        Dictionary<ChartDrawingContextType,List<DrawingLayerRecord>> layerStore,bool force=false)
+    {
+        if (!force && !snapshot.Values.Any(objects=>objects.Any(obj=>TypedObjects.TryGetValue(obj,out _) || GroupSources.TryGetValue(obj,out _)))) return null;
+        var ids=new Dictionary<Guid,Guid>();
+        foreach(var objects in snapshot.Values)
+            foreach(var obj in objects)
+                ids.Add(obj.Id,OriginalIds.TryGetValue(obj,out var stored)?stored.Id:obj.Id);
+        var layers=new Dictionary<ChartDrawingContextType,IReadOnlyList<DrawingLayerRecord>>();
+        foreach(var (context,items) in layerStore) layers.Add(context,items);
+        return CaptureSnapshot(manager,snapshot,key,revision,ids,null,null,layers);
+    }
+
+    private sealed record GroupSource(IReadOnlyList<AdoptedTransformedGroup> Groups,DrawingCoordinateKind Kind);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IChartObject,GroupSource> GroupSources=new();
+    internal static bool IsGroupMember(IChartObject obj) => GroupSources.TryGetValue(obj,out _);
+    internal static bool PreservesGroup(IChartObject obj,FrozenContextState state)
+    {
+        if(!GroupSources.TryGetValue(obj,out var source)) return true;
+        return OriginalIds.TryGetValue(obj,out var id) && CommittedOrigins.TryGetValue(obj,out var lineage) &&
+            state.Objects.Any(o=>o.ObjectId==id.Id && o.StoredLineage==lineage) &&
+            state.TransformedGroups is not null && JsonSerializer.Serialize(source.Groups)==JsonSerializer.Serialize(state.TransformedGroups);
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IChartObject,AdoptionLineage> CommittedOrigins=new();
+    internal static void AttachLineage(IChartObject obj,Guid persistentId,AdoptionLineage lineage,bool groupLeaf=false)
+    {
+        if(!groupLeaf && !TypedObjects.TryGetValue(obj,out _) || lineage.AdoptedUserObjectId!=persistentId || persistentId==Guid.Empty ||
+            lineage.SourceAiObjectId==Guid.Empty || lineage.SourceAiObjectId==persistentId || lineage.SourceAiRevision<=0 ||
+            lineage.AdoptedAtUtc.Kind!=DateTimeKind.Utc)
+            throw new InvalidDataException("Invalid typed drawing adoption lineage.");
+        // Attribution belongs to this original copy: never overwrite a previously bound origin.
+        if(CommittedOrigins.GetValue(obj,_=>lineage)!=lineage) throw new InvalidDataException("Conflicting drawing adoption lineage.");
+    }
+
+    private sealed record TypedState(DrawingDeclaration Original, string Canonical);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IChartObject,TypedState> TypedObjects = new();
+
+    // ChartPoint only carries integral ticks. Keep the declared control as authority and use ticks solely as
+    // the editable displacement from its original GUI representative, never as its original numeric X.
+    internal sealed class DeclaredControls(DrawingDeclaration declaration, ChartPoint[] representatives)
+    {
+        private readonly DrawingStoredPoint[] _controls=declaration.Controls.ToArray();
+
+        public void SetNormalized(IChartObject obj,int i,decimal x,decimal y)
+        {
+            var raw=DrawingStoredPoint.CreateViewportNormalized(x,y);
+            _controls[i]=raw; representatives[i]=Representative(raw);obj.Points[i]=representatives[i];
+        }
+
+        public DrawingStoredPoint Read(ChartPoint point,int i)
+        {
+            if ((uint)i >= (uint)representatives.Length) return ConvertChartPointToStored(point,declaration.CoordinateKind);
+            var raw=_controls[i];var origin=representatives[i];
+            if (raw.Kind==DrawingCoordinateKind.UtcTime) return DrawingStoredPoint.CreateUtc(point.Time,point.Price);
+            long ticks=point.Time.Ticks-origin.Time.Ticks;
+            decimal x=raw.XValue!.Value;
+            if(ticks!=0) x+=raw.Kind==DrawingCoordinateKind.ViewportNormalized ? (decimal)ticks/ScreenSpaceCoordinateTransform.NormalizedTimeSpanTicks : ticks;
+            return raw.Kind==DrawingCoordinateKind.ViewportNormalized ? DrawingStoredPoint.CreateViewportNormalized(x,point.Price) : new(raw.Kind,null,x,point.Price);
+        }
+
+        public global::Avalonia.Point Project(ChartPoint point,int i,ICoordinateTransform transform)
+        {
+            var raw=Read(point,i);
+            if(transform is TransformedGroupRegistry.GroupFrame group) return group.Project(raw);
+            if (raw.Kind==DrawingCoordinateKind.UtcTime) return transform.ChartToScreen(point);
+            double x=raw.Kind==DrawingCoordinateKind.VolumePosition
+                ? transform.GetXFromTime(DateTime.MinValue)+(double)raw.XValue!.Value*transform.ScaleX
+                : transform.GetXFromIndex((double)raw.XValue!.Value);
+            return new(x,transform.GetYFromPrice(raw.YValue));
+        }
+
+        public static ChartPoint Representative(DrawingStoredPoint point)
+        {
+            if (point.Kind is DrawingCoordinateKind.LogicalIndex or DrawingCoordinateKind.VolumePosition)
+            {
+                decimal x=point.XValue!.Value;
+                var ticks=x is < 0 || x>DateTime.MaxValue.Ticks ? DateTime.UnixEpoch.Ticks : (long)decimal.Round(x,0,MidpointRounding.AwayFromZero);
+                return new(new DateTime(ticks,DateTimeKind.Utc),point.YValue);
+            }
+            return ConvertStoredToChartPoint(point,point.Kind);
+        }
+    }
+
+    internal static ICoordinateTransform EffectiveViewport(ScreenSpaceCoordinateTransform? normalized,ICoordinateTransform given)
+    {
+        if (normalized is null || given is ScreenSpaceCoordinateTransform or TransformedGroupRegistry.GroupFrame) return given;
+        // Chart objects receive a panel-local canvas from the chart host. Only typed normalized controls
+        // project against its current dimensions. Data-coordinate objects keep the original transform.
+        normalized.UpdateRange(default,default,0,0,given.CanvasWidth,given.CanvasHeight);
+        return normalized;
+    }
+
+    internal static Type DeclarationType(DrawingDeclaration d) => d.Key switch
+    { "path" => typeof(VectorPathObject), "freehand" => typeof(FreehandObject), "text" => typeof(TextObject), _ => throw new InvalidDataException("Unknown drawing type.") };
+
+    internal static void RestoreDeclaration(IChartObject obj, DrawingDeclaration d)
+    {
+        if (obj.GetType() != DeclarationType(d)) throw new InvalidDataException("Drawing type and stored declaration differ.");
+        obj.Points.Clear();
+        if (obj is VectorPathObject vp && d.Path is { } v)
+        {
+            var s = v.Style;
+            vp.Domain=v.Domain; vp.Commands=v.Commands.ToList(); vp.Transform=v.Transform;
+            vp.Color=Color.FromUInt32(s.StrokeArgb); vp.Thickness=s.StrokeWidthPx; vp.StrokeOpacity=s.StrokeOpacity;
+            vp.LineStyle=Enum.Parse<DrawingStrokeStyle>(s.StrokeDash.ToString()); vp.LineCap=s.LineCap; vp.LineJoin=s.LineJoin;
+            vp.MiterLimit=s.MiterLimit; vp.IsFilled=s.IsFilled; vp.FillColor=Color.FromUInt32(s.FillArgb); vp.FillOpacity=s.FillOpacity; vp.FillRule=s.FillRule;
+        }
+        else
+        {
+            foreach (var p in d.Controls) obj.Points.Add(DeclaredControls.Representative(p));
+            var controls=new DeclaredControls(d,obj.Points.ToArray());
+            var viewport = d.CoordinateKind==DrawingCoordinateKind.ViewportNormalized ? new ScreenSpaceCoordinateTransform(0,0) : null;
+            if (obj is FreehandObject f) { f.DeclarationViewport=viewport; f.OriginalControls=controls; f.ApplySmoothingSettings(d.Smoothing); }
+            if (obj is TextObject t && d.TextStyle is { } s)
+            {
+                t.DeclarationViewport=viewport; t.OriginalControls=controls;
+                t.Text=d.Text!; t.FontSize=s.FontSizePx; t.FontFamily=s.FontFamily; t.IsBold=s.IsBold; t.IsItalic=s.IsItalic;
+                t.LetterSpacingPx=s.LetterSpacingPx; t.LineSpacingFactor=s.LineSpacingFactor; t.MaxWidthPx=s.MaxWidthPx;
+                t.RotationDegrees=s.RotationDegrees; t.Alignment=Enum.Parse<TextHorizontalAlignment>(s.Alignment.ToString());
+                t.BackgroundPadding=s.BackgroundPaddingPx;
+            }
+        }
+        TypedObjects.Add(obj,new(d,CaptureTyped(obj,d.CoordinateKind).Source.GetRawText()));
+    }
+
+    private static DrawingDeclaration CaptureTyped(IChartObject obj,DrawingCoordinateKind k) => obj switch
+    {
+        VectorPathObject p => DrawingDeclaration.CapturePath(p.ToDocument()),
+        FreehandObject f => DrawingDeclaration.CaptureFreehand(f.Points.Select((p,i)=>f.OriginalControls?.Read(p,i)??ConvertChartPointToStored(p,k)),f.GetSmoothingSettings()),
+        TextObject t when t.Points.Count==1 => DrawingDeclaration.CaptureText(t.OriginalControls?.Read(t.Points[0],0)??ConvertChartPointToStored(t.Points[0],k),t.Text,
+            new TextStyleContract { FontSizePx=(float)t.FontSize,FontFamily=t.FontFamily,IsBold=t.IsBold,IsItalic=t.IsItalic,
+                LetterSpacingPx=t.LetterSpacingPx,LineSpacingFactor=t.LineSpacingFactor,MaxWidthPx=t.MaxWidthPx,
+                RotationDegrees=t.RotationDegrees,Alignment=Enum.Parse<TextBlockAlignment>(t.Alignment.ToString()),BackgroundPaddingPx=t.BackgroundPadding }),
+        _ => throw new InvalidDataException("Invalid typed drawing controls.")
+    };
+
     private static readonly HashSet<string> ReservedExcludedProperties;
 
     static DrawingDocumentCodec()
@@ -139,7 +288,14 @@ public static class DrawingDocumentCodec
     {
         if (manager == null) throw new ArgumentNullException(nameof(manager));
 
-        var snapshot = manager.GetSnapshot();
+        return CaptureSnapshot(manager,manager.GetSnapshot(),key,revision,runtimeToPersistentIds,coordinateMetadata,layers,layersByContext);
+    }
+
+    private static DrawingDocumentState CaptureSnapshot(ChartObjectManager manager,
+        Dictionary<ChartDrawingContextType,List<IChartObject>> snapshot,DrawingDocumentKey key,long revision,
+        IReadOnlyDictionary<Guid,Guid>? runtimeToPersistentIds,IReadOnlyDictionary<ChartDrawingContextType,DrawingCoordinateMetadata>? coordinateMetadata,
+        IReadOnlyList<DrawingLayerRecord>? layers,IReadOnlyDictionary<ChartDrawingContextType,IReadOnlyList<DrawingLayerRecord>>? layersByContext)
+    {
         var contexts = new List<DrawingContextState>(snapshot.Count);
 
         foreach (var (contextType, objects) in snapshot)
@@ -174,6 +330,7 @@ public static class DrawingDocumentCodec
             }
 
             var coordKind = GetCoordinateKind(contextType, meta);
+            bool grouped=objects.Any(o=>GroupSources.TryGetValue(o,out _));
             var objectRecords = new List<DrawingObjectRecord>(objects.Count);
             var objectIds = new List<Guid>(objects.Count);
             var localRuntimeToPersistent = new Dictionary<Guid, Guid>();
@@ -181,17 +338,30 @@ public static class DrawingDocumentCodec
             foreach (var obj in objects)
             {
                 var runtimeId = obj.Id;
+                CommittedOrigins.TryGetValue(obj,out var lineage);
+                GroupSources.TryGetValue(obj,out var groupSource);
                 var persistentId = (runtimeToPersistentIds != null && runtimeToPersistentIds.TryGetValue(runtimeId, out var pid))
-                    ? pid
-                    : Guid.NewGuid();
+                    ? pid : lineage?.AdoptedUserObjectId ?? (grouped && OriginalIds.TryGetValue(obj,out var previous)?previous.Id:Guid.NewGuid());
+                if(lineage is not null && lineage.AdoptedUserObjectId!=persistentId)
+                    throw new InvalidDataException("Adopted user object identity cannot be changed.");
 
                 localRuntimeToPersistent[runtimeId] = persistentId;
                 objectIds.Add(persistentId);
 
-                var effectiveCoordKind = (screenSpaceObjectIds.Contains(runtimeId) || screenSpaceObjectIds.Contains(persistentId))
+                var effectiveCoordKind = groupSource?.Kind ?? ((screenSpaceObjectIds.Contains(runtimeId) || screenSpaceObjectIds.Contains(persistentId))
                     ? DrawingCoordinateKind.ViewportNormalized
-                    : coordKind;
+                    : coordKind);
 
+                if (TypedObjects.TryGetValue(obj,out var typedState))
+                {
+                    var d = CaptureTyped(obj,typedState.Original.CoordinateKind);
+                    if (d.Source.GetRawText()==typedState.Canonical) d=typedState.Original;
+                    var metaValues = new Dictionary<string,object?> { ["IsVisible"]=obj.IsVisible,["IsLocked"]=obj.IsLocked,["CustomName"]=obj.CustomName,
+                        ["Color"]="#"+obj.Color.ToUInt32().ToString("X8",CultureInfo.InvariantCulture),["Thickness"]=obj.Thickness };
+                    objectRecords.Add(new DrawingObjectRecord(persistentId,obj.GetType().Name,
+                        obj.PanelIndex == -1 ? PanelKey.Main : PanelKey.OverlayGroup(obj.PanelIndex),d.CoordinateKind,null,metaValues,d){StoredLineage=lineage});
+                    continue;
+                }
                 var points = new List<DrawingStoredPoint>(obj.Points.Count);
                 foreach (var pt in obj.Points)
                 {
@@ -208,7 +378,7 @@ public static class DrawingDocumentCodec
                     effectiveCoordKind,
                     points,
                     parameters
-                );
+                ){StoredLineage=lineage};
 
                 objectRecords.Add(record);
             }
@@ -259,7 +429,8 @@ public static class DrawingDocumentCodec
                 contextType.ToString(),
                 contextLayers,
                 objectRecords,
-                manager.GetLinkGroupRecords(contextType, localRuntimeToPersistent)
+                manager.GetLinkGroupRecords(contextType, localRuntimeToPersistent),
+                objects.Select(o=>GroupSources.TryGetValue(o,out var g)?g.Groups:null).FirstOrDefault(g=>g is not null)
             ));
         }
 
@@ -297,6 +468,8 @@ public static class DrawingDocumentCodec
 
                 var list = new List<IChartObject>(ctx.Objects.Count);
                 int zIndex = 0;
+                var world=ctx.TransformedGroups is null?null:DrawingGroupWorld.Leaves(ctx.TransformedGroups.Select(g=>g.Group).ToArray());
+                var groupChildren=ctx.TransformedGroups?.SelectMany(g=>g.Group.Children).Where(ch=>!ch.IsSubgroup).Select(ch=>ch.ChildId).ToHashSet();
 
                 foreach (var record in ctx.Objects)
                 {
@@ -314,6 +487,27 @@ public static class DrawingDocumentCodec
                     var instance = ChartObjectInstanceFactory.Create(concreteType);
                     document.TrackObject(instance);
 
+                    bool groupLeaf=groupChildren?.Contains(record.ObjectId)==true;
+                    if(groupLeaf) {GroupSources.Add(instance,new(ctx.TransformedGroups!,record.CoordinateKind));TransformedGroupRegistry.BindCommittedLeaf(instance,world![record.ObjectId],record.ObjectId);}
+                    if (record.Declaration is { } typed)
+                    {
+                        RestoreDeclaration(instance,typed);
+                        if(record.StoredLineage is {} lineage) AttachLineage(instance,record.ObjectId,lineage);
+                        var values=record.StyleAndParameters;
+                        if (values.TryGetValue("IsVisible",out var vis) && bool.TryParse(vis?.ToString(),out var v)) instance.IsVisible=v;
+                        if (values.TryGetValue("IsLocked",out var locked) && bool.TryParse(locked?.ToString(),out var l)) instance.IsLocked=l;
+                        if (values.TryGetValue("CustomName",out var name)) instance.CustomName=name?.ToString();
+                        if (values.TryGetValue("Color",out var color) && Color.TryParse(color?.ToString(),out var raw)) instance.Color=raw;
+                        if (values.TryGetValue("Thickness",out var width))
+                        {
+                            double w=width is JsonElement j ? j.GetDouble() : Convert.ToDouble(width,CultureInfo.InvariantCulture);
+                            if (!double.IsFinite(w) || w < 0) throw new InvalidDataException("Invalid saved drawing stroke width.");
+                            instance.Thickness=w;
+                        }
+                    }
+                    else
+                    {
+                    if(groupLeaf && record.StoredLineage is {} origin) AttachLineage(instance,record.ObjectId,origin,true);
                     // Restore points explicitly
                     instance.Points.Clear();
                     foreach (var storedPt in record.Points)
@@ -323,6 +517,7 @@ public static class DrawingDocumentCodec
 
                     // Restore properties respecting JsonPropertyOrder
                     ApplyParameters(instance, concreteType, record.StyleAndParameters);
+                    }
 
                     // Boundary check for relative bar patterns (R12)
                     ValidateRelativeBarBounds(instance);
@@ -331,6 +526,7 @@ public static class DrawingDocumentCodec
                     instance.PanelIndex = record.Panel.Kind == PanelKind.Main ? -1 : (record.Panel.OverlayPanelId ?? -1);
                     instance.ZIndex = zIndex++;
 
+                    OriginalIds.Add(instance,new(record.ObjectId));
                     document.RegisterMapping(record.ObjectId, instance.Id);
                     list.Add(instance);
                 }

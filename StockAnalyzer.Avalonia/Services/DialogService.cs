@@ -1582,6 +1582,14 @@ public partial class DialogService : IDialogService
                     chartViewModel.CurrentReverseWatchData,
                     chartViewModel.ComparisonData);
 
+                var sourceType = chartViewModel.ChartType;
+                var sceneBuilder = _serviceProvider?.GetService<Services.Export.SingleChartSceneBuilder>();
+                var singleSource = sceneBuilder == null ? null :
+                    new Services.Export.SingleChartExportSource(chartViewModel, snapshot, layout, sceneBuilder);
+                var alternatives = chartViewModel.IsSameAxisComparisonEnabled ? null :
+                    Services.Export.ExportChartTypeContext.CaptureAlternatives(snapshot, layout, transform,
+                        chartViewModel, chartViewModel.CurrentPrice, logger);
+
                 string companyName = string.Empty;
                 if (marketDataProvider != null && !string.IsNullOrWhiteSpace(chartViewModel.Symbol))
                 {
@@ -1641,7 +1649,7 @@ public partial class DialogService : IDialogService
                     chartViewModel.ObjectManager,
                     renderer,
                     config,
-                    chartViewModel.ChartType,
+                    sourceType,
                     new Views.Chart.Renderers.RulerRenderer(),
                     themeManager,
                     exportService,
@@ -1656,7 +1664,9 @@ public partial class DialogService : IDialogService
                     chartSettingsManager,
                     dataStorageState,
                     indicatorExportService,
-                    batchExportViewModel: batchExportVm);
+                    batchExportViewModel: batchExportVm,
+                    chartTypeAlternatives: alternatives,
+                    singleSource: singleSource);
 
                 using (vm)
                 {

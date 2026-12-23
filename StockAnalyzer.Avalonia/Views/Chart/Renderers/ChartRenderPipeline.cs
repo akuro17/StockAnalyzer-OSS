@@ -51,6 +51,10 @@ public sealed class ChartRenderPipeline : IDisposable
     private readonly CrossMarkerRenderer _crossMarkerRenderer;
     private readonly SameAxisComparisonRenderer _sameAxisComparisonRenderer = new();
     private readonly SKPaint _panelBorderPaint;
+    private SKPicture? _comparisonDrawingPicture;
+    private IReadOnlyList<Core.Rendering.ComparisonDrawingAxis.Placed>? _drawingOwner;
+    private (int Width, int Top, int Bottom, decimal Min, decimal Max, int Count, PriceScaleType Scale, SKColor Color) _drawingView;
+    private SKPoint[] _drawingAnchors = Array.Empty<SKPoint>();
     private readonly SubWindowTransformCoordinator _subWindowTransformCoordinator = new();
     private int _visibleIndicatorIndex;
 
@@ -110,6 +114,78 @@ public sealed class ChartRenderPipeline : IDisposable
         };
     }
 
+    private void ClearComparisonDrawingPicture()
+    {
+        _comparisonDrawingPicture?.Dispose();
+        _comparisonDrawingPicture = null;
+        _drawingOwner = null;
+    }
+
+    // Replay immutable Core geometry on unchanged frames. A mutable GUI time map can change independently of
+    // the snapshot, so check the actual projected anchors, not just the transform object or the viewport index.
+    internal void DrawComparisonSaved(SKCanvas canvas, Rect area, ChartDataSnapshot snapshot, ICoordinateTransform axis, SKColor color)
+    {
+        var source = snapshot.ComparisonSavedDrawings;
+        int width = (int)Math.Round(area.Width), top = 0, bottom = (int)Math.Round(area.Height);
+        if (source.Count == 0 || snapshot.Candles.Count == 0 || snapshot.VisibleCandleCount <= 0 ||
+            snapshot.MaxPrice <= snapshot.MinPrice || width <= 0 || bottom <= top)
+        {
+            ClearComparisonDrawingPicture();
+            return;
+        }
+        var view = (width, top, bottom, snapshot.MinPrice, snapshot.MaxPrice, snapshot.VisibleCandleCount, snapshot.PriceScale, color);
+        float halfStep = SameAxisComparisonRenderer.StepPixels(axis, snapshot) * 0.5f;
+        bool changed = !ReferenceEquals(source, _drawingOwner) || _comparisonDrawingPicture is null || !_drawingView.Equals(view);
+        int offset = 0;
+        for (int i = 0; i < source.Count; i++)
+        {
+            var anchors = source[i].Anchors;
+            int needed = checked(offset + anchors.Count);
+            if (needed > _drawingAnchors.Length) Array.Resize(ref _drawingAnchors, Math.Max(needed, _drawingAnchors.Length * 2));
+            for (int j = 0; j < anchors.Count; j++, offset++)
+            {
+                var screen = axis.ChartToScreen(new ChartPoint(anchors[j].Time, source[i].Drawing.Points[j].Price));
+                var anchor = new SKPoint((float)screen.X + halfStep, (float)screen.Y);
+                if (anchor != _drawingAnchors[offset]) changed = true;
+                _drawingAnchors[offset] = anchor;
+            }
+        }
+        if (changed)
+        {
+            ClearComparisonDrawingPicture();
+            // Both axes above belong to the live GUI. Only the transient Core painter inputs are
+            // mapped back through its unit-linear viewport; never interpret screen Y as a financial price.
+            // The original member-normalized prices and stored drawing stay untouched (including log/inverted GUI axes).
+            var plot = new Core.Rendering.AiChartPlotTransform(0, top, width, bottom-top, 0m, 1m, snapshot.VisibleCandleCount);
+            var drawings = new Core.Rendering.AiChartDrawing[source.Count];
+            offset = 0;
+            for (int i = 0; i < source.Count; i++)
+            {
+                var drawing = source[i].Drawing;
+                var points = new Core.Rendering.AiChartDrawingPoint[drawing.Points.Count];
+                for (int j = 0; j < points.Length; j++)
+                {
+                    var anchor = _drawingAnchors[offset++];
+                    points[j] = new(anchor.X / plot.BarSpacingPx - 0.5, plot.ValueAt(anchor.Y));
+                }
+                drawings[i] = drawing with { Points = points };
+            }
+            using var recorder = new SKPictureRecorder();
+            var recording = recorder.BeginRecording(new SKRect(0, top, width, bottom));
+            Core.Rendering.AiChartSavedDrawingRenderer.Draw(recording, new(Core.Rendering.AiChartPanelKind.Price, top, bottom), plot, drawings, color, default);
+            _comparisonDrawingPicture = recorder.EndRecording();
+            _drawingOwner = source;
+            _drawingView = view;
+        }
+        canvas.Save();
+        try
+        {
+            canvas.Translate((float)area.Left, (float)area.Top);
+            canvas.DrawPicture(_comparisonDrawingPicture!);
+        }
+        finally { canvas.Restore(); }
+    }
+
     public void Dispose()
     {
         _rlRenderer.Dispose();
@@ -127,6 +203,7 @@ public sealed class ChartRenderPipeline : IDisposable
         _semanticPaintCache.Dispose();
         _crossMarkerRenderer.Dispose();
         _sameAxisComparisonRenderer.Dispose();
+        ClearComparisonDrawingPicture();
         _panelBorderPaint.Dispose();
     }
 
@@ -215,61 +292,71 @@ public sealed class ChartRenderPipeline : IDisposable
         // 6. Render Ruler
         rulerRenderer.Render(canvas, layout.ChartArea, snapshot, renderConfig);
 
-        // 7. Render Drawing Objects & Feedback (Main Chart, PanelIndex == -1)
-        canvas.Save();
-        canvas.ClipRect(new SKRect((float)chartArea.Left, (float)chartArea.Top, (float)chartArea.Right, (float)chartArea.Bottom));
-        canvas.Translate((float)chartArea.Left, (float)chartArea.Top);
-        if (layeredScene != null)
+        if (snapshot.SameAxisComparison is not null)
         {
-            layeredScene.RenderPanel(canvas, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, coordinateTransform);
+            // A normalized comparison never renders the active tab's unfiltered native user/AI object manager.
+            // Only this request's projected, saved user geometry enters the normalized price panel.
+            DrawComparisonSaved(canvas, chartArea, snapshot, coordinateTransform, theme.ShellText.ToSkColor());
         }
         else
         {
-            objectManager.Render(canvas, coordinateTransform);
-        }
-        // Preview the in-progress shape here only when it belongs to the main chart; a sub-panel
-        // shape is previewed by its own panel pass (Step 7.5), never on the main chart.
-        _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, coordinateTransform, ChartLayoutExtensions.MainChartPanelIndex);
-        rulerRenderer.RubberBandAction?.Invoke(canvas);
-        canvas.Restore();
-
-        // 7.5 Render Drawing Objects in sub-window panels (PanelIndex >= 0).
-        // Panels share the chart's horizontal extent, so X mapping reuses the main transform
-        // (via SubWindowCoordinateTransform) while Y maps to the panel's own indicator scale.
-        if (layout.PanelAreas != null && layout.PanelAreas.Count > 0)
-        {
-            _subWindowTransformCoordinator.UpdateTransforms(layout, snapshot, coordinateTransform, renderConfig.IsSubWindowVisible, renderConfig.InvertOscillator);
-
+            ClearComparisonDrawingPicture();
+            // 7. Render Drawing Objects & Feedback (Main Chart, PanelIndex == -1)
+            canvas.Save();
+            canvas.ClipRect(new SKRect((float)chartArea.Left, (float)chartArea.Top, (float)chartArea.Right, (float)chartArea.Bottom));
+            canvas.Translate((float)chartArea.Left, (float)chartArea.Top);
             if (layeredScene != null)
             {
-                DrawingPanelResolver.BuildPanelMap(
-                    snapshot.IndicatorSettings,
-                    renderConfig.IsSubWindowVisible,
-                    _pipelineKeyToIndex,
-                    _pipelineIndexToKey,
-                    _pipelineSeenGroups,
-                    _pipelineGroupScratch);
+                layeredScene.RenderPanel(canvas, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, coordinateTransform);
             }
-
-            for (int k = 0; k < layout.PanelAreas.Count; k++)
+            else
             {
-                var subTransform = _subWindowTransformCoordinator.GetTransform(k);
-                if (subTransform == null) continue;
+                objectManager.Render(canvas, coordinateTransform);
+            }
+            // Preview the in-progress shape here only when it belongs to the main chart; a sub-panel
+            // shape is previewed by its own panel pass (Step 7.5), never on the main chart.
+            _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, coordinateTransform, ChartLayoutExtensions.MainChartPanelIndex);
+            rulerRenderer.RubberBandAction?.Invoke(canvas);
+            canvas.Restore();
 
-                var pa = layout.PanelAreas[k];
-                canvas.Save();
-                canvas.ClipRect(new SKRect((float)pa.Left, (float)pa.Top, (float)pa.Right, (float)pa.Bottom), SKClipOperation.Intersect, true);
-                canvas.Translate((float)pa.Left, (float)pa.Top);
-                if (layeredScene != null && _pipelineIndexToKey.TryGetValue(k, out var panelKey))
+            // 7.5 Render Drawing Objects in sub-window panels (PanelIndex >= 0).
+            // Panels share the chart's horizontal extent, so X mapping reuses the main transform
+            // (via SubWindowCoordinateTransform) while Y maps to the panel's own indicator scale.
+            if (layout.PanelAreas != null && layout.PanelAreas.Count > 0)
+            {
+                _subWindowTransformCoordinator.UpdateTransforms(layout, snapshot, coordinateTransform, renderConfig.IsSubWindowVisible, renderConfig.InvertOscillator);
+
+                if (layeredScene != null)
                 {
-                    layeredScene.RenderPanel(canvas, panelKey, subTransform);
+                    DrawingPanelResolver.BuildPanelMap(
+                        snapshot.IndicatorSettings,
+                        renderConfig.IsSubWindowVisible,
+                        _pipelineKeyToIndex,
+                        _pipelineIndexToKey,
+                        _pipelineSeenGroups,
+                        _pipelineGroupScratch);
                 }
-                else
+
+                for (int k = 0; k < layout.PanelAreas.Count; k++)
                 {
-                    objectManager.RenderPanel(canvas, k, subTransform);
+                    var subTransform = _subWindowTransformCoordinator.GetTransform(k);
+                    if (subTransform == null) continue;
+
+                    var pa = layout.PanelAreas[k];
+                    canvas.Save();
+                    canvas.ClipRect(new SKRect((float)pa.Left, (float)pa.Top, (float)pa.Right, (float)pa.Bottom), SKClipOperation.Intersect, true);
+                    canvas.Translate((float)pa.Left, (float)pa.Top);
+                    if (layeredScene != null && _pipelineIndexToKey.TryGetValue(k, out var panelKey))
+                    {
+                        layeredScene.RenderPanel(canvas, panelKey, subTransform);
+                    }
+                    else
+                    {
+                        objectManager.RenderPanel(canvas, k, subTransform);
+                    }
+                    _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, subTransform, k);
+                    canvas.Restore();
                 }
-                _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, subTransform, k);
-                canvas.Restore();
             }
         }
 

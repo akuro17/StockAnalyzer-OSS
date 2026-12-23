@@ -104,6 +104,35 @@ public sealed class DrawingsWriteToolsTests : IDisposable
         Assert.True(McpTestSupport.IsError(readOnlyInvoke));
     }
 
+    [Theory]
+    [InlineData("VectorPath","path","{\"domain\":\"NormalizedViewport\",\"commands\":[{\"kind\":\"MoveTo\",\"point\":{\"domain\":\"NormalizedViewport\",\"x\":0.2,\"y\":0.8}},{\"kind\":\"LineTo\",\"point\":{\"domain\":\"NormalizedViewport\",\"x\":0.4,\"y\":0.5}}]}")]
+    [InlineData("Freehand","freehand","{\"points\":[{\"kind\":\"LogicalIndex\",\"xValue\":1,\"price\":2},{\"kind\":\"LogicalIndex\",\"xValue\":2,\"price\":3}]}")]
+    [InlineData("Text","text","{\"position\":{\"kind\":\"UtcTime\",\"utcTime\":\"2026-01-03T00:00:00Z\",\"price\":2},\"text\":\"測定\",\"style\":{\"alignment\":\"Center\"}}")]
+    public async Task DeclarationWire_OriginalControlsByOptIn_RejectsAmbiguousInput(string type,string key,string source)
+    {
+        using var runtime = McpServerComposition.Create(CreateConfig(),new LogSink(TextWriter.Null),enableDrawingsWrite:true,aiDrawingsDirectory:Path.Combine(_root,"AI"));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage,CancellationToken.None);
+        var id = Guid.NewGuid();
+        var args = new Dictionary<string,object?> { ["kind"]="create",["objectId"]=id,["typeName"]=type,
+            ["evidence"]=new {createdBy="test",reason="original",asOfDate="2026-01-01"},[key]=JsonSerializer.Deserialize<JsonElement>(source) };
+        async Task<JsonDocument> Mutate(long rev) => (await McpTestSupport.CallAsync(runtime.Dispatcher,MutateAiDrawingsTool.ToolName,
+            JsonSerializer.Serialize(new {symbol="MSFT",timeFrame="D1",expectedRevision=rev,operations=new[]{args}})))!;
+        using var created = await Mutate(0);
+        Assert.False(McpTestSupport.IsError(created),created.RootElement.ToString());
+        async Task<JsonDocument> Get(string opt) => (await McpTestSupport.CallAsync(runtime.Dispatcher,GetAiDrawingsTool.ToolName,
+            "{\"symbol\":\"MSFT\",\"timeFrame\":\"D1\""+opt+"}"))!;
+        using var absent = await Get(""); using var off = await Get(",\"includeDeclarations\":false");
+        var baseline=McpTestSupport.Structured(absent); Assert.Equal(baseline.GetRawText(),McpTestSupport.Structured(off).GetRawText());
+        Assert.False(baseline.GetProperty("objects")[0].TryGetProperty(key,out _));
+        using var on=await Get(",\"includeDeclarations\":true");var record=McpTestSupport.Structured(on).GetProperty("objects")[0];
+        Assert.Equal(JsonSerializer.Serialize(JsonSerializer.Deserialize<JsonElement>(source)),JsonSerializer.Serialize(record.GetProperty(key)));
+        Assert.Equal(key=="text",record.GetProperty("evidence").GetProperty("isRetrospective").GetBoolean());
+        var files=Directory.GetFiles(Path.Combine(_root,"AI"),"*",SearchOption.AllDirectories).Where(f=>f.EndsWith(".json") || f.EndsWith(".jsonl")).ToDictionary(f=>f,File.ReadAllBytes);
+        args["kind"]="update"; args["points"]=Array.Empty<object>(); using var mixed=await Mutate(1);Assert.True(McpTestSupport.IsError(mixed));
+        args.Remove("points");args["typeName"]=type=="Text"?"Freehand":"Text";using var wrong=await Mutate(1);Assert.True(McpTestSupport.IsError(wrong));
+        foreach(var f in files) Assert.Equal(f.Value,File.ReadAllBytes(f.Key));
+    }
+
     [Fact]
     public async Task MutateAndGetAiDrawings_IsolatesStorage_EnforcesOwnerAndCalculatesCausalValues()
     {

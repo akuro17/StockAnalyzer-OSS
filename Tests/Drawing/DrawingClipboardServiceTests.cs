@@ -21,6 +21,26 @@ namespace StockAnalyzer.Tests.Drawing;
 
 public class DrawingClipboardServiceTests
 {
+    [Fact]
+    public async Task GroupDelete_CutRejectsBeforeChangingClipboardOrHistory()
+    {
+        using var vm=new ChartViewModel();vm.UpdateDrawingCoordinator();var mgr=vm.ObjectManager;
+        var t=DateTime.UtcNow;var id=Guid.NewGuid();var g=Guid.NewGuid();var dom=GroupCoordinateDomain.NormalizedScreenOverlay;
+        var p=DrawingStoredPoint.CreateViewportNormalized(.3m,.5m);
+        var record=new DrawingObjectRecord(id,"TextObject",PanelKey.Main,p.Kind,null,null,DrawingDeclaration.CaptureText(p,"F",new())){StoredLineage=new(Guid.NewGuid(),1,t,id)};
+        var graph=new AdoptedTransformedGroup(new(g,"parent",DrawingOwnerKind.User,dom,GroupTransform2D.Identity,new[]{new TransformedGroupChildRef(id,false,dom)}),new(Guid.NewGuid(),1,t,g));
+        var state=new DrawingDocumentState(2,new("MSFT",TimeframeType.Daily),1,new[]{new DrawingContextState("Standard",null,new[]{record},null,new[]{graph})});
+        using var material=DrawingDocumentCodec.Materialize(state);mgr.LoadSnapshot(material.Objects);material.DetachObjects();
+        var member=mgr.Objects.Single();var other=new TrendLineObject(new ChartPoint(t,10),new ChartPoint(t.AddDays(1),20));mgr.AddObject(other);
+        mgr.SelectObjects(new[]{other.Id,member.Id});var selected=mgr.SelectedIds.ToArray();
+        var clipboard=new InMemoryClipboardService{Content="untouched"};long revision=mgr.Revision;
+        int history=vm.DrawingEditCoordinator?.UndoCount??0;
+        await DrawingClipboardService.CutAsync(vm,new TestCoordinateTransform(),clipboard);
+        Assert.Equal("untouched",clipboard.Content);Assert.Equal(revision,mgr.Revision);
+        Assert.Equal(history,vm.DrawingEditCoordinator?.UndoCount??0);Assert.Equal(selected,mgr.SelectedIds);
+        Assert.Same(other,mgr.GetObject(other.Id));Assert.Same(member,mgr.GetObject(member.Id));
+    }
+
     private sealed class InMemoryClipboardService : IClipboardService
     {
         public string? Content { get; set; }

@@ -67,6 +67,23 @@ public sealed class SameAxisComparisonRenderer : IChartRenderer, IDisposable
     private readonly SKPath _fillPath = new();
     private readonly SKPath _diamondPath = new();
     private readonly List<(IndicatorColor Swatch, string Label)> _legendRows = new();
+    private PreparedNormalizedComparison? _legendOwner;
+    private string? _legendLanguage;
+    private bool _legendDark;
+    private bool _legendHasOhlc;
+
+    // Shared by price-series geometry and saved drawings; never substitute the union date index for GUI time.
+    internal static float StepPixels(ICoordinateTransform transform, ChartDataSnapshot snapshot)
+    {
+        TimeSpan interval = snapshot.Candles.Count > 1
+            ? snapshot.Candles[1].Timestamp - snapshot.Candles[0].Timestamp
+            : TimeSpan.FromDays(1);
+        float x0 = (float)transform.ChartToScreen(new ChartPoint(snapshot.Candles[0].Timestamp, 0m)).X;
+        float x1 = (float)transform.ChartToScreen(new ChartPoint(snapshot.Candles[0].Timestamp + interval, 0m)).X;
+        float stepPx = Math.Abs(x1 - x0);
+        if (stepPx < 1f) stepPx = 1f;
+        return stepPx;
+    }
 
     public void Render(SKCanvas canvas, Rect chartArea, ChartDataSnapshot snapshot, IChartRenderConfig baseConfig)
     {
@@ -86,14 +103,7 @@ public sealed class SameAxisComparisonRenderer : IChartRenderer, IDisposable
         float chartTop = (float)chartArea.Top;
         float chartBottom = (float)chartArea.Bottom;
 
-        // X step spacing derived consistently from visible timeline candles
-        TimeSpan interval = visibleCount > 1
-            ? snapshot.Candles[1].Timestamp - snapshot.Candles[0].Timestamp
-            : TimeSpan.FromDays(1);
-        float x0 = (float)transform.ChartToScreen(new ChartPoint(snapshot.Candles[0].Timestamp, 0m)).X;
-        float x1 = (float)transform.ChartToScreen(new ChartPoint(snapshot.Candles[0].Timestamp + interval, 0m)).X;
-        float stepPx = Math.Abs(x1 - x0);
-        if (stepPx < 1f) stepPx = 1f;
+        float stepPx = StepPixels(transform, snapshot);
         float halfStep = stepPx * 0.5f;
         float bodyWidth = MathF.Max(2f, MathF.Min(20f, stepPx * 0.65f));
 
@@ -106,66 +116,73 @@ public sealed class SameAxisComparisonRenderer : IChartRenderer, IDisposable
             canvas.DrawLine((float)chartArea.Left, baselineY, (float)chartArea.Right, baselineY, _baselinePaint);
         }
 
-        bool hasOhlcBarType = false;
-        for (int s = 0; s < comparison.Series.Count; s++)
+        string language = LocalizationManager.Instance.CurrentLanguage;
+        if (!ReferenceEquals(_legendOwner, comparison) || _legendDark != isDark || !string.Equals(_legendLanguage, language, StringComparison.Ordinal))
         {
-            NormalizedComparisonSeries member = comparison.Series[s];
-            if (member.Omission is null && member.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar)
+            bool hasOhlcBarType = false;
+            for (int s = 0; s < comparison.Series.Count; s++)
             {
-                hasOhlcBarType = true;
-                break;
+                NormalizedComparisonSeries member = comparison.Series[s];
+                if (member.Visible && member.Omission is null && member.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar)
+                {
+                    hasOhlcBarType = true;
+                    break;
+                }
             }
+    
+            _legendRows.Clear();
+            if (_legendRows.Capacity < comparison.Series.Count)
+            {
+                _legendRows.Capacity = comparison.Series.Count;
+            }
+            string omittedFormat = LocalizationManager.Instance.TryGet("Chart_Comparison_Legend_OmittedFormat", out string? omittedLoc)
+                && !string.IsNullOrEmpty(omittedLoc)
+                    ? omittedLoc
+                    : "{0} [omitted: {1}]";
+            string baseFormat = LocalizationManager.Instance.TryGet("Chart_Comparison_Legend_BaseFormat", out string? baseLoc)
+                && !string.IsNullOrEmpty(baseLoc)
+                    ? baseLoc
+                    : "{0}{1} (Base {2}: {3}{4})";
+    
+            // 2. Render each member in original order using ChartColorPalette
+            for (int mIdx = 0; mIdx < comparison.Series.Count; mIdx++)
+            {
+                NormalizedComparisonSeries rawMember = comparison.Series[mIdx];
+                if (!rawMember.Visible) continue;
+                IndicatorColor color = rawMember.ResolveColor(mIdx, isDark);
+    
+                if (rawMember.Omission is { } omission)
+                {
+                    _legendRows.Add((color, string.Format(System.Globalization.CultureInfo.InvariantCulture, omittedFormat, rawMember.CanonicalSymbol, omission)));
+                    continue;
+                }
+    
+                PriorObservationComparisonBasis basis = rawMember.Basis!.Value;
+                string typeTag = hasOhlcBarType ? $" [{rawMember.Chart.ChartType}]" : string.Empty;
+                string currencyTag = string.IsNullOrEmpty(rawMember.NativeCurrency) ? string.Empty : $" {rawMember.NativeCurrency}";
+                _legendRows.Add((color, string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    baseFormat,
+                    rawMember.CanonicalSymbol,
+                    typeTag,
+                    basis.SessionDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    basis.Close.ToString("G29", System.Globalization.CultureInfo.InvariantCulture),
+                    currencyTag)));
+            }
+            _legendOwner = comparison;
+            _legendDark = isDark;
+            _legendLanguage = language;
+            _legendHasOhlc = hasOhlcBarType;
         }
 
-        _legendRows.Clear();
-        if (_legendRows.Capacity < comparison.Series.Count)
-        {
-            _legendRows.Capacity = comparison.Series.Count;
-        }
-        string omittedFormat = LocalizationManager.Instance.TryGet("Chart_Comparison_Legend_OmittedFormat", out string? omittedLoc)
-            && !string.IsNullOrEmpty(omittedLoc)
-                ? omittedLoc
-                : "{0} [omitted: {1}]";
-        string baseFormat = LocalizationManager.Instance.TryGet("Chart_Comparison_Legend_BaseFormat", out string? baseLoc)
-            && !string.IsNullOrEmpty(baseLoc)
-                ? baseLoc
-                : "{0}{1} (Base {2}: {3}{4})";
-
-        // 2. Render each member in original order using ChartColorPalette
         for (int mIdx = 0; mIdx < comparison.Series.Count; mIdx++)
         {
-            NormalizedComparisonSeries rawMember = comparison.Series[mIdx];
-            IndicatorColor color = ChartColorPalette.Get(mIdx, isDark);
-            SKColor skColor = color.ToSkColor();
-
-            if (rawMember.Omission is { } omission)
-            {
-                _legendRows.Add((color, string.Format(System.Globalization.CultureInfo.CurrentCulture, omittedFormat, rawMember.CanonicalSymbol, omission)));
-                continue;
-            }
-
-            PriorObservationComparisonBasis basis = rawMember.Basis!.Value;
-            string typeTag = hasOhlcBarType ? $" [{rawMember.Chart.ChartType}]" : string.Empty;
-            string currencyTag = string.IsNullOrEmpty(rawMember.NativeCurrency) ? string.Empty : $" {rawMember.NativeCurrency}";
-            _legendRows.Add((color, string.Format(
-                System.Globalization.CultureInfo.InvariantCulture,
-                baseFormat,
-                rawMember.CanonicalSymbol,
-                typeTag,
-                basis.SessionDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
-                basis.Close.ToString("G29", System.Globalization.CultureInfo.InvariantCulture),
-                currencyTag)));
-
+            var rawMember = comparison.Series[mIdx];
             ChartType memberType = rawMember.Chart.ChartType;
-            if (memberType == ChartType.Invisible)
-            {
-                continue;
-            }
-
-            NormalizedComparisonSeries member = memberType == ChartType.HeikinAshi
-                ? rawMember with { Authority = NormalizedComparisonSeries.BuildHeikinAshiAuthority(rawMember.Authority) }
-                : rawMember;
-
+            if (!rawMember.Visible || rawMember.Omission is not null || memberType == ChartType.Invisible) continue;
+            var color = rawMember.ResolveColor(mIdx, isDark);
+            SKColor skColor = color.ToSkColor();
+            var member = comparison.DisplayMember(mIdx);
             switch (memberType)
             {
                 case ChartType.Candlestick:
@@ -190,7 +207,7 @@ public sealed class SameAxisComparisonRenderer : IChartRenderer, IDisposable
         // 3. Compact top-left legend
         if (_legendRows.Count > 0)
         {
-            DrawLegend(canvas, chartArea, _legendRows, isDark, hasOhlcBarType);
+            DrawLegend(canvas, chartArea, _legendRows, isDark, _legendHasOhlc);
         }
     }
 

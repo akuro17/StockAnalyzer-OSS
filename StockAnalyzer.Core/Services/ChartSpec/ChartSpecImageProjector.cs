@@ -210,6 +210,7 @@ public static class ChartSpecImageProjector
         var drawings = new List<AiChartDrawing>();
         if (spec.Appearance.IncludeSavedDrawings && spec.Drawings.Count > 0)
         {
+            var groupWorld=DrawingGroupWorld.Leaves(spec.TransformedGroups);
             var barTimes = new List<DateTime>(fullScope.Count);
             for (int i = 0; i < fullScope.Count; i++)
             {
@@ -219,11 +220,37 @@ public static class ChartSpecImageProjector
             for (int i = 0; i < spec.Drawings.Count; i++)
             {
                 ChartSpecDrawingRef d = spec.Drawings[i];
+                groupWorld.TryGetValue(d.ObjectId,out var world);
+                if(world?.Domain==GroupCoordinateDomain.DataTimePriceLinear) world=world with {FullTimeMap=barTimes,WindowStart=windowStart};
                 if (!d.IsVisible)
                 {
                     continue;
                 }
 
+                if (d.Declaration is {} declaration)
+                {
+                    if (d.Panel.Kind != PanelKind.Main || d.CoordinateKind == DrawingCoordinateKind.VolumePosition ||
+                        declaration.Path is { } vp && !VectorPathValidator.Validate(vp,spec.PriceScale).IsValid)
+                    {
+                        var item=new ChartSpecUnsupportedItem(d.ObjectId.ToString(),"Drawing",UnsupportedDrawingCoordinateReason,"No compatible panel, volume mapping or price transform for declaration.");
+                        if (mode==ChartSpecProjectionMode.Strict) return ChartSpecProjectionResult<ChartSpecImageProjection>.Failure(new[]{item});
+                        omitted.Add(item);continue;
+                    }
+                    var projected=new List<AiChartDrawingPoint>(declaration.Controls.Count);
+                    foreach(var point in declaration.Controls)
+                    {
+                        double x=point.Kind switch
+                        {
+                            DrawingCoordinateKind.UtcTime => AiChartTimeAxis.BarPosition(barTimes,DateTime.SpecifyKind(point.UtcTime!.Value,DateTimeKind.Unspecified))-windowStart,
+                            DrawingCoordinateKind.LogicalIndex => (double)point.XValue!.Value-windowStart,
+                            _ => (double)point.XValue!.Value
+                        };
+                        projected.Add(new(x,point.YValue));
+                    }
+                    if(world is {Domain:GroupCoordinateDomain.DataTimePriceLinear} && projected.Any(p=>!world.TryData(barTimes,p.BarIndex+windowStart,p.Price,out _,out _)))
+                        return ChartSpecProjectionResult<ChartSpecImageProjection>.Failure(new[]{new ChartSpecUnsupportedItem(d.ObjectId.ToString(),"Drawing",UnsupportedDrawingCoordinateReason,"Group is outside its chronological axis.")});
+                    drawings.Add(new(AiChartDrawingKind.Declaration,projected,Declaration:declaration,UserPaint:d.UserPaint,GroupWorld:world));continue;
+                }
                 if (!TryMapDrawingKind(d.TypeName, out AiChartDrawingKind kind))
                 {
                     var item = new ChartSpecUnsupportedItem(d.ObjectId.ToString(), "Drawing", UnsupportedDrawingKindReason, $"Drawing '{d.TypeName}' cannot be projected to headless AiChartDrawing.");
@@ -236,7 +263,8 @@ public static class ChartSpecImageProjector
                     continue;
                 }
 
-                if (d.CoordinateKind != DrawingCoordinateKind.UtcTime || d.Panel.Kind != PanelKind.Main)
+                bool normalizedGroup=world?.Domain==GroupCoordinateDomain.NormalizedScreenOverlay && d.CoordinateKind==DrawingCoordinateKind.ViewportNormalized;
+                if ((!normalizedGroup && d.CoordinateKind != DrawingCoordinateKind.UtcTime) || d.Panel.Kind != PanelKind.Main)
                 {
                     var item = new ChartSpecUnsupportedItem(d.ObjectId.ToString(), "Drawing", UnsupportedDrawingCoordinateReason, $"Drawing '{d.ObjectId}' requires Main panel + UtcTime coordinates.");
                     if (mode == ChartSpecProjectionMode.Strict)
@@ -252,12 +280,15 @@ public static class ChartSpecImageProjector
                 for (int p = 0; p < d.Points.Count; p++)
                 {
                     DrawingStoredPoint pt = d.Points[p];
+                    if(normalizedGroup){points.Add(new AiChartDrawingPoint((double)pt.XValue!.Value,pt.YValue));continue;}
                     DateTime time = DateTime.SpecifyKind(pt.UtcTime!.Value, DateTimeKind.Unspecified);
                     double barPos = AiChartTimeAxis.BarPosition(barTimes, time) - windowStart;
+                    if(world is {Domain:GroupCoordinateDomain.DataTimePriceLinear} && !world.TryData(barTimes,barPos+windowStart,pt.YValue,out _,out _))
+                        return ChartSpecProjectionResult<ChartSpecImageProjection>.Failure(new[]{new ChartSpecUnsupportedItem(d.ObjectId.ToString(),"Drawing",UnsupportedDrawingCoordinateReason,"Group is outside its chronological axis.")});
                     points.Add(new AiChartDrawingPoint(barPos, pt.YValue));
                 }
 
-                drawings.Add(new AiChartDrawing(kind, points, d.Extend, d.ChannelMode));
+                drawings.Add(new AiChartDrawing(kind, points, d.Extend, d.ChannelMode,UserPaint:world is null?null:d.UserPaint,GroupWorld:world));
             }
         }
 

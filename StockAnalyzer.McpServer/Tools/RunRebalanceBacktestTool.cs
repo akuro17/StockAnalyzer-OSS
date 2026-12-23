@@ -23,6 +23,22 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
     private const string GroupIdArgument = "groupId";
     private const string FilterArgument = "filter";
     private const string RankByArgument = "rankBy";
+    private const string RankModeArgument = "rankMode";
+    private const string RankDetailsArgument = "includeRankDetails";
+    private const string PolicyArgument = "policy";
+    private const string PolicyDetailsArgument = "includePolicyDetails";
+    private const string ShortfallKey = "shortfallMode";
+    private const string BufferKey = "bufferRanks";
+    private static readonly JsonSerializerOptions PolicyJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+    };
+    // A conservative lower bound on bytes per target/execution pair: these mandatory ASCII key names alone
+    // appear in every pair, in both Dual and TextOnly. Omit all values, punctuation, other fields and envelope.
+    private static int MinimumPolicyEntryBytes =>
+        "evaluationIdsymbolsidestatusrequestedQuantityfilledQuantityfillDatereferenceDatereferencePricefillPricefixedFeeperUnitRateunitFeecommissionslippageImpactcashDelta"u8.Length
+        + "symbolselectionReasonordinalRanktargetWeightreferenceDatereferenceClosetargetQuantityheldQuantityquantityReason"u8.Length;
     private const string DirectionKey = "direction";
     private const string HoldingsArgument = "holdings";
     private const string FrequencyArgument = "frequency";
@@ -81,21 +97,27 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
         "{\"symbols\":[\"AAPL\",\"MSFT\"],\"rankBy\":[{\"column\":\"FiledRevenue\",\"direction\":\"Descending\"}],\"holdings\":1,\"frequency\":\"Annual\",\"month\":7,\"startDate\":\"2024-01-01\",\"endDate\":\"2025-12-31\"}";
 
     public string InputSchemaJson => ToolSchema.Object()
-        .StringArray(SymbolsArgument, $"Universe symbols (1..{_limits.MaxRebalanceUniverseSymbols}). Excludes {GroupIdArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.", minItems: 1)
-        .String(GroupIdArgument, $"Workspace ticker group guid. Excludes {SymbolsArgument}, {McpResultHandleStore.SymbolsFromResultIdArgument}.")
-        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle from sa_run_screener/sa_filter_tickers. Excludes {SymbolsArgument}, {GroupIdArgument}.")
-        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based offset in {McpResultHandleStore.SymbolsFromResultIdArgument}.", defaultValue: 0, minimum: 0)
-        .Integer(McpResultHandleStore.ResultLimitArgument, $"Max symbols from {McpResultHandleStore.SymbolsFromResultIdArgument}.", minimum: 1, maximum: _limits.MaxRebalanceUniverseSymbols)
-        .FreeObject(FilterArgument, "Screener conditionTree evaluated point-in-time at each rebalance date (snapshot columns refused).")
-        .ObjectArray(RankByArgument, $"1..{MaxRankKeys} rank keys: {{column|indicator|price side, direction: Ascending|Descending}}.", ToolSchema.OpenObject(), required: true, minItems: MinRankKeys)
-        .Integer(HoldingsArgument, $"Target holdings N.", required: true, minimum: 1, maximum: _limits.MaxRebalanceHoldings)
-        .String(FrequencyArgument, $"Rebalance schedule. Default {RebalanceFrequency.Annual}.", allowedValues: Enum.GetNames<RebalanceFrequency>())
-        .Integer(MonthArgument, $"Anchor month for Annual/Quarterly.", defaultValue: DefaultAnchorMonth, minimum: 1, maximum: 12)
-        .String(StartDateArgument, $"Start date ({ToolJson.DateFormat}, inclusive).", required: true)
-        .String(EndDateArgument, $"End date ({ToolJson.DateFormat}, inclusive).", required: true)
-        .FreeObject(AccountArgument, "{initialCapital, commissionFlat, commissionPerUnit, slippageRatio}.")
-        .String(EquityCurveArgument, $"Equity curve granularity. Default {RebalanceEquityCurveGranularity.None}.", allowedValues: Enum.GetNames<RebalanceEquityCurveGranularity>())
-        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Accept symbols not in ticker list that have stored D1 bars. Default false.")
+        .StringArray(SymbolsArgument, $"1..{_limits.MaxRebalanceUniverseSymbols}; exclusive.", minItems: 1)
+        .String(GroupIdArgument, $"GUID.")
+        .String(McpResultHandleStore.SymbolsFromResultIdArgument, $"Handle.")
+        .Integer(McpResultHandleStore.ResultOffsetArgument, $"0-based.", defaultValue: 0, minimum: 0)
+        .Integer(McpResultHandleStore.ResultLimitArgument, $"Count.", minimum: 1, maximum: _limits.MaxRebalanceUniverseSymbols)
+        .FreeObject(FilterArgument, "PIT tree.")
+        .ObjectArray(RankByArgument, $"1..{MaxRankKeys} ordered sides.", ToolSchema.OpenObject(), required: true, minItems: MinRankKeys)
+        .String(RankModeArgument, "Default CompetitionRank.", allowedValues: Enum.GetNames<RebalanceRankMode>())
+        .Boolean(RankDetailsArgument, "Default false.")
+        .NullableObject(PolicyArgument, ToolSchema.Object()
+            .String(ShortfallKey, "Default KeepCash.", allowedValues: Enum.GetNames<RebalanceShortfallMode>())
+            .Integer(BufferKey, "Ranks.", minimum: 0, maximum: _limits.MaxRebalanceUniverseSymbols))
+        .Boolean(PolicyDetailsArgument, "Default false.")
+        .Integer(HoldingsArgument, $"Count.", required: true, minimum: 1, maximum: _limits.MaxRebalanceHoldings)
+        .String(FrequencyArgument, $"Default {RebalanceFrequency.Annual}.", allowedValues: Enum.GetNames<RebalanceFrequency>())
+        .Integer(MonthArgument, $"Anchor.", defaultValue: DefaultAnchorMonth, minimum: 1, maximum: 12)
+        .String(StartDateArgument, $"{ToolJson.DateFormat}.", required: true)
+        .String(EndDateArgument, $"{ToolJson.DateFormat}.", required: true)
+        .FreeObject(AccountArgument, "Capital/costs.")
+        .String(EquityCurveArgument, $"Default {RebalanceEquityCurveGranularity.None}.", allowedValues: Enum.GetNames<RebalanceEquityCurveGranularity>())
+        .Boolean(SymbolResolver.AllowUnregisteredArgument, "Off-list D1.")
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -109,6 +131,8 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"{StartDateArgument} must not be after {EndDateArgument}.", StartDateArgument);
         }
 
+        (RebalanceRankMode mode, bool details) = BindRankOptions(arguments);
+        (RebalancePolicy policy, bool policyDetails) = BindPolicy(arguments);
         int holdings = ParseHoldings(arguments);
         RebalanceFrequency frequency = ParseFrequency(arguments);
         int month = ParseMonth(arguments);
@@ -137,7 +161,9 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                     Account: account,
                     EquityCurveGranularity: curveGranularity,
                     MaxReturnedRebalances: _limits.MaxReturnedTrades,
-                    MaxEvaluationDates: _limits.MaxRebalanceDates),
+                    MaxEvaluationDates: _limits.MaxRebalanceDates) { RankMode = mode, IncludeRankDetails = details,
+                        Policy = policy, IncludePolicyDetails = policyDetails,
+                        MaxReturnedPolicyEntries = _limits.MaxResponseBytes / MinimumPolicyEntryBytes },
                 progress: null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         }
@@ -157,6 +183,10 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                 EndDateArgument,
                 $"Raise {McpLimits.SectionName}:{nameof(McpLimits.MaxRebalanceDates)} in appsettings.json (up to 600) or shorten the date range.");
         }
+        catch (RebalancePolicyEvidenceLimitException ex)
+        {
+            throw new ToolException(ToolErrorCodes.LimitExceeded, ex.Message, hint: "Narrow the date range or request fewer holdings.");
+        }
         catch (OverflowException)
         {
             throw new ToolException(
@@ -166,7 +196,87 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                 "Lower initialCapital or narrow the date range.");
         }
 
-        return WriteResponse(result, universeWarnings, holdings, frequency, month, curveGranularity);
+        return WriteResponse(result, universeWarnings, holdings, frequency, month, curveGranularity, mode, rankBy);
+    }
+
+    private static (RebalanceRankMode, bool) BindRankOptions(JsonElement arguments)
+    {
+        bool sawMode = false, sawDetails = false, details = false;
+        RebalanceRankMode mode = RebalanceRankMode.CompetitionRank;
+        foreach (JsonProperty property in arguments.EnumerateObject())
+        {
+            if (property.NameEquals(RankModeArgument))
+            {
+                if (sawMode || property.Value.ValueKind != JsonValueKind.String)
+                    throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a single rankMode string.", RankModeArgument);
+                sawMode = true;
+                mode = property.Value.GetString() switch
+                {
+                    nameof(RebalanceRankMode.CompetitionRank) => RebalanceRankMode.CompetitionRank,
+                    nameof(RebalanceRankMode.MidrankPercentile) => RebalanceRankMode.MidrankPercentile,
+                    _ => throw new ToolException(ToolErrorCodes.InvalidArgument, "Unknown rankMode.", RankModeArgument)
+                };
+            }
+            else if (property.NameEquals(RankDetailsArgument))
+            {
+                if (sawDetails || property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a single includeRankDetails boolean.", RankDetailsArgument);
+                sawDetails = true;
+                details = property.Value.GetBoolean();
+            }
+        }
+        return (mode, details);
+    }
+
+    private (RebalancePolicy, bool) BindPolicy(JsonElement arguments)
+    {
+        static ToolException Invalid(string name) => new(ToolErrorCodes.InvalidArgument, $"Invalid or duplicate '{name}'.", name);
+        bool seen = false, seenDetails = false, details = false;
+        long buffer = 0;
+        var mode = RebalanceShortfallMode.KeepCash;
+        foreach (JsonProperty top in arguments.EnumerateObject())
+        {
+            if (top.NameEquals(PolicyDetailsArgument))
+            {
+                if (seenDetails || top.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Invalid(PolicyDetailsArgument);
+                seenDetails = true; details = top.Value.GetBoolean();
+            }
+            else if (top.NameEquals(PolicyArgument))
+            {
+                if (seen) throw Invalid(PolicyArgument);
+                seen = true;
+                if (top.Value.ValueKind == JsonValueKind.Null) continue;
+                if (top.Value.ValueKind != JsonValueKind.Object) throw Invalid(PolicyArgument);
+                bool seenMode = false, seenBuffer = false;
+                foreach (JsonProperty child in top.Value.EnumerateObject())
+                {
+                    string path = PolicyArgument + "." + child.Name;
+                    switch (child.Name)
+                    {
+                        case ShortfallKey when !seenMode && child.Value.ValueKind == JsonValueKind.String:
+                            seenMode = true;
+                            mode = child.Value.GetString() switch
+                            {
+                                nameof(RebalanceShortfallMode.KeepCash) => RebalanceShortfallMode.KeepCash,
+                                nameof(RebalanceShortfallMode.RedistributeSelected) => RebalanceShortfallMode.RedistributeSelected,
+                                _ => throw Invalid(path)
+                            };
+                            break;
+                        case BufferKey when !seenBuffer && child.Value.ValueKind == JsonValueKind.Number && child.Value.TryGetInt64(out long raw):
+                            seenBuffer = true;
+                            buffer = raw; break;
+                        default: throw Invalid(path);
+                    }
+                }
+            }
+        }
+        // Check the range only after all new keys and shapes have been validated: duplicate input is
+        // INVALID_ARGUMENT regardless of the order of its values. Keep the original Int64 until it fits.
+        const string bufferPath = PolicyArgument + "." + BufferKey;
+        if (buffer < 0) throw Invalid(bufferPath);
+        if (buffer > _limits.MaxRebalanceUniverseSymbols) throw new ToolException(ToolErrorCodes.LimitExceeded,
+            $"{bufferPath} exceeds {nameof(McpLimits.MaxRebalanceUniverseSymbols)} ({_limits.MaxRebalanceUniverseSymbols}).", bufferPath);
+        return (new(mode, checked((int)buffer)), details);
     }
 
     private int ParseHoldings(JsonElement arguments)
@@ -532,7 +642,8 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
         int holdings,
         RebalanceFrequency frequency,
         int month,
-        RebalanceEquityCurveGranularity curveGranularity)
+        RebalanceEquityCurveGranularity curveGranularity,
+        RebalanceRankMode mode, IReadOnlyList<RebalanceRankKey> rankBy)
     {
         return ToolJson.Build(writer =>
         {
@@ -579,6 +690,15 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                 BacktestDiagnostics.WriteEquityCurve(writer, resolution, result.EquityCurve);
             }
 
+            if (mode == RebalanceRankMode.MidrankPercentile)
+            {
+                writer.WriteStartObject("rankScoring");
+                WriteRankUnits(writer, mode);
+                writer.WriteStartArray("directions");
+                foreach (RebalanceRankKey key in rankBy) writer.WriteStringValue(key.Direction.ToString());
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
             writer.WriteNumber("totalRebalanceRows", result.TotalRebalanceRows);
             writer.WriteBoolean("rebalanceRowsTruncated", result.RebalanceRowsTruncated);
             writer.WriteStartArray("rebalances");
@@ -594,6 +714,7 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                     writer.WriteString("symbol", s.Symbol);
                     writer.WriteNumber("score", s.Score);
                     writer.WriteNumber("targetQuantity", s.TargetQuantity);
+                    if (s.SelectionScore is { } score) writer.WriteNumber("selectionScore", score);
                     writer.WriteEndObject();
                 }
 
@@ -609,6 +730,12 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
                 writer.WriteNumber("delistedLiquidatedCount", ev.DroppedCounts.DelistedLiquidatedCount);
                 writer.WriteEndObject();
 
+                if (ev.RankDetails is { } details) WriteRankDetails(writer, details);
+                if (ev.PolicyDetails is { } policy)
+                {
+                    writer.WritePropertyName("policyDetails");
+                    JsonSerializer.Serialize(writer, policy, PolicyJson);
+                }
                 writer.WriteNumber("turnover", ev.Turnover);
                 if (ev.DelistedSymbols.Count > 0)
                 {
@@ -627,5 +754,66 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
 
             writer.WriteEndObject();
         });
+    }
+
+    private static void WriteRankUnits(Utf8JsonWriter writer, RebalanceRankMode mode)
+    {
+        writer.WriteString("mode", mode.ToString());
+        writer.WriteString("unit", mode == RebalanceRankMode.CompetitionRank ? "CompetitionRankSum" : "DisadvantagePointSum");
+        writer.WriteString("order", "Ascending");
+    }
+
+    private static void WriteRankDetails(Utf8JsonWriter w, RebalanceRankDetails details)
+    {
+        w.WriteStartObject("rankDetails");
+        WriteRankUnits(w, details.Mode);
+        w.WriteNumber("candidateCount", details.CandidateCount);
+        w.WriteNumber("allKeysValidCount", details.AllKeysValidCount);
+        w.WriteNumber("missingAnyKeyCount", details.CandidateCount - details.AllKeysValidCount);
+        w.WriteStartArray("keys");
+        foreach (var key in details.Keys)
+        {
+            int missing = details.CandidateCount - key.ValidCount;
+            w.WriteStartObject();
+            w.WriteNumber("keyIndex", key.KeyIndex);
+            w.WriteString("direction", key.Direction.ToString());
+            w.WriteNumber("validCount", key.ValidCount);
+            w.WriteNumber("missingCount", missing);
+            w.WriteNumber("denominatorCount", key.ValidCount);
+            w.WriteStartArray("missingReasons");
+            if (missing > 0)
+            {
+                w.WriteStartObject();
+                w.WriteString("reason", "ValueUnavailable");
+                w.WriteNumber("count", missing);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteStartArray("selected");
+        foreach (var row in details.Selected)
+        {
+            w.WriteStartObject();
+            w.WriteString("symbol", row.Symbol);
+            w.WriteNumber("ordinalRank", row.OrdinalRank);
+            w.WriteNumber("selectionScore", row.SelectionScore);
+            w.WriteStartArray("keys");
+            foreach (var key in row.Keys)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("keyIndex", key.KeyIndex);
+                w.WriteNumber("value", key.Value);
+                w.WriteNumber("points", key.Points);
+                if (key.RawPercentile is { } raw) w.WriteNumber("rawPercentile", raw);
+                else w.WriteNumber("competitionRank", key.CompetitionRank);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteEndObject();
     }
 }

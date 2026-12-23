@@ -251,7 +251,8 @@ public sealed class DrawingHistoryService : IDisposable
     /// Reverses the most recently committed operation, returning its Before state.
     /// Moves the entry to the redo stack. Returns NoChange if the undo stack is empty.
     /// </summary>
-    public DrawingCommandResult Undo()
+    public DrawingCommandResult Undo() => Undo(null);
+    internal DrawingCommandResult Undo(Func<FrozenContextState,bool>? guard)
     {
         lock (_lock)
         {
@@ -268,6 +269,7 @@ public sealed class DrawingHistoryService : IDisposable
             }
 
             var entry = _undoStack.Last!.Value;
+            if(guard?.Invoke(entry.Before)==false) return DrawingCommandResult.Fail(DrawingCommandStatus.Locked,LocalizationManager.Instance["Objects_GroupLeafProtected"]);
             _undoStack.RemoveLast();
             _redoStack.Push(entry);
 
@@ -280,7 +282,8 @@ public sealed class DrawingHistoryService : IDisposable
     /// Re-applies the most recently undone operation, returning its After state.
     /// Moves the entry back to the undo stack. Returns NoChange if the redo stack is empty.
     /// </summary>
-    public DrawingCommandResult Redo()
+    public DrawingCommandResult Redo() => Redo(null);
+    internal DrawingCommandResult Redo(Func<FrozenContextState,bool>? guard)
     {
         lock (_lock)
         {
@@ -296,6 +299,7 @@ public sealed class DrawingHistoryService : IDisposable
                 return DrawingCommandResult.NoChange();
             }
 
+            if(guard?.Invoke(_redoStack.Peek().After)==false) return DrawingCommandResult.Fail(DrawingCommandStatus.Locked,LocalizationManager.Instance["Objects_GroupLeafProtected"]);
             var entry = _redoStack.Pop();
             _undoStack.AddLast(entry);
 

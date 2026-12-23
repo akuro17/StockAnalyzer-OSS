@@ -180,14 +180,15 @@ public sealed record ChartBatchIndicatorInput(
     string? SourceSeries = null,
     string? DynamicId = null,
     string? Path = null,
-    IReadOnlyList<KeyValuePair<string, string>>? StyleHashParameters = null)
+    IReadOnlyList<KeyValuePair<string, string>>? StyleHashParameters = null,
+    string? TargetSymbol = null)
 {
     public IReadOnlyList<KeyValuePair<string, string>> StyleHashParameters { get; init; } =
         StyleHashParameters ?? Array.Empty<KeyValuePair<string, string>>();
 }
 
 /// <summary>Normalized comparison series member requested for same-axis batch export.</summary>
-public sealed record ChartBatchComparisonSeriesItem(string RawSymbol, ChartType ChartType);
+public sealed record ChartBatchComparisonSeriesItem(string RawSymbol, ChartType ChartType, string? Color = null, bool Visible = true);
 
 /// <summary>Extended chart rendering options in Core domain types.</summary>
 public sealed record ChartBatchExtensionOptions(
@@ -246,6 +247,7 @@ public sealed record ChartBatchExportRequest
     public bool IncludeVolume { get; init; } = true;
     public bool IncludeHistogram { get; init; } = true;
     public bool IncludeSavedDrawings { get; init; }
+    public string? SavedDrawingsTargetSymbol { get; init; }
     public bool AllowUnregistered { get; init; }
     public ChartBatchConflictPolicy ConflictPolicy { get; init; } = ChartBatchConflictPolicy.SkipExisting;
     public ChartExportManifestMode ManifestMode { get; init; } = ChartExportManifestMode.Unique;

@@ -244,6 +244,14 @@ public static class IndicatorTimeframeCalculator
         }
 
         var chartBars = cache.ChartBars;
+        int[]? sourceMap = null;
+        if (indicator is ICaptureExtremeWinners { Capture: { } capture })
+        {
+            capture.Bind(ownResult, own.Candles, priceLevel: true);
+            sourceMap = new int[chartBars.Length];
+            for (int i = 0; i < sourceMap.Length; i++)
+                sourceMap[i] = TimeframeAlignment.LastClosedPeriodIndex(own.Bars, chartBars[i].Timestamp);
+        }
         var names = ownResult.SeriesNamesList;
         var aligned = new Dictionary<string, IReadOnlyList<decimal?>>(names.Count, System.StringComparer.OrdinalIgnoreCase);
         var orderedNames = new List<string>(names.Count);
@@ -251,11 +259,19 @@ public static class IndicatorTimeframeCalculator
         {
             string name = names[n];
             var values = NormalizeLength(ownResult.GetSeries(name), own.Bars.Length);
-            aligned[name] = ImmutableCollectionsMarshal.AsArray(TimeframeAlignment.Align(chartBars, own.Bars, values))!;
+            if (sourceMap is null)
+                aligned[name] = ImmutableCollectionsMarshal.AsArray(TimeframeAlignment.Align(chartBars, own.Bars, values))!;
+            else
+            {
+                var numeric = new decimal?[sourceMap.Length];
+                for (int i = 0; i < numeric.Length; i++)
+                    numeric[i] = sourceMap[i] >= 0 ? values[sourceMap[i]] : null;
+                aligned[name] = numeric;
+            }
             orderedNames.Add(name);
         }
 
-        return new TimeframeAlignedIndicatorResult(ownResult, aligned, orderedNames);
+        return new TimeframeAlignedIndicatorResult(ownResult, aligned, orderedNames) { ExtremeSourceMap = sourceMap };
     }
 
     /// <summary>

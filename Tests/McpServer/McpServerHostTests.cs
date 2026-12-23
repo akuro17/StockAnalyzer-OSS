@@ -14,7 +14,7 @@ namespace StockAnalyzer.Tests.McpServer;
 
 /// <summary>Framing, concurrency and stdout purity of the transport, in process and as a real child process over redirected stdio.</summary>
 [Trait(TestTraits.CategoryKey, TestTraits.Slow)]
-public sealed class McpServerHostTests
+public sealed class McpServerHostTests(Xunit.Abstractions.ITestOutputHelper testOutput)
 {
     private const string Initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
     private const string ToolsList = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
@@ -580,6 +580,23 @@ public sealed class McpServerHostTests
         Assert.StartsWith("\uFEFF", line2?.Text);
     }
 
+    [Theory]
+    [InlineData(false, false)] // Normal EOF.
+    [InlineData(true, false)]  // The token used by the Ctrl+C handler.
+    [InlineData(true, true)]   // User cancellation takes precedence over degraded shutdown.
+    public async Task InProcess_OrdinaryExitDoesNotLogRestartGuidance(bool cancelled, bool draining)
+    {
+        using var input = Bytes(string.Empty);
+        using var sink = new MemoryStream();
+        using var log = new StringWriter();
+        int exit = await McpServerHost.RunAsync(input, sink, McpTestSupport.CreateDispatcher(Array.Empty<IMcpTool>()),
+            1 << 20, new LogSink(log), new CancellationToken(cancelled), new CancellationToken(draining), () => draining);
+        Assert.Equal(0, exit);
+        Assert.Contains("Input closed; exiting.", log.ToString());
+        Assert.DoesNotContain(StockAnalyzer.McpServer.Execution.ToolExecutor.DegradedRestartHint, log.ToString());
+        testOutput.WriteLine("cancelled={0}, draining={1}: exit={2}, stderr: {3}", cancelled, draining, exit, log.ToString());
+    }
+
     [Fact]
     public async Task InProcess_DegradedDrainingShutdownReturnsExitDegradedRestart75_WhileEofReturnsZero()
     {
@@ -636,7 +653,9 @@ public sealed class McpServerHostTests
             int exitCode = await host.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(StockAnalyzer.McpServer.CommandLine.McpCommandLine.ExitDegradedRestart, exitCode);
             Assert.Equal(75, exitCode);
-            Assert.Contains("Degraded draining active", logWriter.ToString());
+            string exitLine = "Degraded draining active; exiting for restart. " + StockAnalyzer.McpServer.Execution.ToolExecutor.DegradedRestartHint;
+            Assert.Contains("ERROR " + exitLine + Environment.NewLine, logWriter.ToString());
+            testOutput.WriteLine("Controlled host exit={0}; stderr: {1}", exitCode, logWriter.ToString());
         }
         finally
         {

@@ -7,6 +7,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Headless.XUnit;
@@ -1343,4 +1345,105 @@ public sealed class DslWorkbenchViewModelTests
         Assert.Equal("Scalar", vm.SelectedFunctionReturnKindLabel);
         Assert.Equal("Absolute value of x.", vm.SelectedFunctionSummary);
     }
+
+    [AvaloniaFact]
+    public void CatalogLocaleControlsApplyOnlyToWorkbenchAndInsertCanonicalCode()
+    {
+        var manager = LocalizationManager.Instance;
+        string originalUi = manager.CurrentLanguage;
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        var uiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        manager.Initialize("en");
+        try
+        {
+            using var fixture = StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+            using var scope = fixture.UseAsBaseDirectory();
+            var packs = Directory.CreateDirectory(Path.Combine(fixture.Root, "Resources", "DslCatalog"));
+            File.WriteAllText(Path.Combine(packs.FullName, "fr.json"),
+                """{"DslFunc_Summary_abs":"Valeur absolue.","DslFunc_Example_abs":"presentation-only"}""");
+            File.WriteAllText(Path.Combine(packs.FullName, "de.json"), """{"bad":true}""");
+            using var vm = new DslWorkbenchViewModel(new DslExecutionService(), localizationService: new LocalizationService());
+            var window = new DslWorkbenchWindow { DataContext = vm };
+            window.Show();
+            try
+            {
+                T Find<T>(string suffix) where T : Control => window.GetLogicalDescendants().OfType<T>().Single(
+                    c => AutomationProperties.GetAutomationId(c) == "DslWorkbench_" + suffix);
+                void Render() { global::Avalonia.Threading.Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
+                void Press(Button b)
+                {
+                    ((IInvokeProvider)ControlAutomationPeer.CreatePeerForElement(b)).Invoke();
+                    Render();
+                }
+                var input = Find<TextBox>("CatalogLocaleInput");
+                var apply = Find<Button>("CatalogLocaleApply");
+                var message = Find<TextBlock>("CatalogLocaleMessage");
+                var list = Find<ListBox>("FunctionsList");
+                var summary = Find<TextBlock>("FunctionSummaryText");
+                var example = Find<TextBlock>("FunctionExampleText");
+                var search = Find<TextBox>("FunctionSearchBox");
+                var abs = ExpressionCalculator.Functions.Single(f => f.Name == "abs");
+                void SelectAbs() { list.SetCurrentValue(ListBox.SelectedItemProperty, abs); Render(); }
+                void Apply(string tag) { input.SetCurrentValue(TextBox.TextProperty, tag); Press(apply); }
+
+                Assert.True(input.Focusable && apply.Focusable);
+                Assert.Equal("en", input.Text);
+                Assert.Equal("Catalog language (en / ja / \u2026)", AutomationProperties.GetName(input));
+                SelectAbs();
+                Assert.Equal("Absolute value of x.", summary.Text);
+                input.SetCurrentValue(TextBox.TextProperty, "ja");
+                Assert.Equal("Absolute value of x.", summary.Text); // No reads on keystrokes.
+                Press(apply);
+                Assert.Equal(abs, list.SelectedItem);
+                Assert.Contains("\u7D76\u5BFE\u5024", summary.Text);
+                Assert.NotEqual("abs(-12.5)", example.Text);
+                vm.SelectedExpressionRow!.ExpressionText = string.Empty;
+                Press(Find<Button>("InsertExampleButton"));
+                Assert.Equal("abs(-12.5)", vm.SelectedExpressionRow.ExpressionText);
+                search.SetCurrentValue(TextBox.TextProperty, "\u7D76\u5BFE\u5024");
+                Render();
+                Assert.Contains(abs, list.Items.Cast<CalculatorFunctionInfo>());
+                search.SetCurrentValue(TextBox.TextProperty, "");
+                Apply("en");
+                Assert.Equal("Absolute value of x.", summary.Text);
+                Assert.False(message.IsVisible);
+                Apply("qzz");
+                Assert.Equal("Absolute value of x.", summary.Text);
+                Assert.Equal("abs(-12.5)", example.Text);
+                Assert.Equal($"{ExpressionCalculator.Functions.Count * 2} catalog fields use English fallback.", message.Text);
+                Apply("ja");
+                Assert.Contains("\u7D76\u5BFE\u5024", summary.Text);
+                Apply("fr");
+                Assert.Equal("Valeur absolue.", summary.Text);
+                Assert.Equal("presentation-only", example.Text);
+                Assert.True(message.IsVisible);
+                search.SetCurrentValue(TextBox.TextProperty, "presentation-only");
+                Render();
+                Assert.Equal(abs, Assert.Single(list.Items.Cast<CalculatorFunctionInfo>()));
+                var item = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(0));
+                Assert.Contains(item.GetVisualDescendants().OfType<Grid>(),
+                    g => (ToolTip.GetTip(g) as string) == "Valeur absolue." + Environment.NewLine + "presentation-only");
+                search.SetCurrentValue(TextBox.TextProperty, "");
+                foreach (string bad in new[] { "", "../ja", "de" })
+                {
+                    Apply(bad);
+                    Assert.True(message.IsVisible);
+                    Assert.Equal(bad == "de" ? "The catalog language pack is invalid or cannot be read."
+                        : "Enter a valid catalog language tag.", message.Text);
+                    Assert.Empty(list.Items);
+                    Assert.True(string.IsNullOrEmpty(summary.Text) && string.IsNullOrEmpty(example.Text));
+                }
+                Apply("ja"); SelectAbs();
+                Assert.Contains("\u7D76\u5BFE\u5024", summary.Text);
+                Assert.False(message.IsVisible);
+                Assert.Equal("DSL Workbench", window.Title);
+                Assert.Equal("en", manager.CurrentLanguage);
+                Assert.Equal(culture, System.Globalization.CultureInfo.CurrentCulture);
+                Assert.Equal(uiCulture, System.Globalization.CultureInfo.CurrentUICulture);
+            }
+            finally { window.Close(); }
+        }
+        finally { manager.Initialize(originalUi); }
+    }
+
 }

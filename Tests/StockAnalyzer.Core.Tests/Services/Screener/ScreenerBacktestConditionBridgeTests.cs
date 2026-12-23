@@ -532,6 +532,97 @@ public sealed class ScreenerBacktestConditionBridgeTests
             right: IndicatorSide(IndicatorType.SMA, frame: TimeFrame.W1))).Success);
     }
 
+    private static ScreenerToBacktestConversionResult Parity(IScreenerConditionNode? root, TimeFrame frame = TimeFrame.D1, bool complete = true)
+        => ScreenerBacktestConditionBridge.ConvertForParity(root, frame, BacktestConditionSection.Entry, TradeSide.Long, new BacktestSettings(), complete);
+
+    [Theory]
+    [InlineData(TimeFrame.D1, true)]
+    [InlineData(TimeFrame.D1, false)]
+    [InlineData(TimeFrame.W1, true)]
+    [InlineData(TimeFrame.W1, false)]
+    [InlineData(TimeFrame.MN1, true)]
+    [InlineData(TimeFrame.MN1, false)]
+    public void Parity_PreconditionsAreExplicitAndDoNotReplaceStructuralConversion(TimeFrame frame, bool complete)
+    {
+        var source = Leaf(IndicatorSide(frame: frame));
+        Assert.True(ScreenerBacktestConditionBridge.Convert(source, frame, BacktestConditionSection.Entry, TradeSide.Long, SmallLimits()).Success);
+        var result = Parity(source, frame, complete);
+        if (frame == TimeFrame.D1 && complete) Assert.NotNull(result.Tree);
+        else AssertSingleIssue(result, "EntryLong", ConditionConversionIssueCode.ParityPreconditionNotMet);
+    }
+
+    [Fact]
+    public void Parity_ValidationOrderAndStableLegacyIssueNumbers()
+    {
+        Assert.Throws<ArgumentNullException>(() => ScreenerBacktestConditionBridge.ConvertForParity(null, (TimeFrame)999, (BacktestConditionSection)999, (TradeSide)999, null!, false));
+        Assert.Throws<InvalidOperationException>(() => ScreenerBacktestConditionBridge.ConvertForParity(null, (TimeFrame)999, (BacktestConditionSection)999, (TradeSide)999, SmallLimits(maxDepth: 0), false));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ScreenerBacktestConditionBridge.ConvertForParity(null, (TimeFrame)999, (BacktestConditionSection)999, TradeSide.Long, SmallLimits(), false));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ScreenerBacktestConditionBridge.ConvertForParity(null, (TimeFrame)999, BacktestConditionSection.Entry, (TradeSide)999, SmallLimits(), false));
+        AssertSingleIssue(Parity(null, (TimeFrame)999, false), "EntryLong", ConditionConversionIssueCode.UnsupportedPrimaryFrame);
+        AssertSingleIssue(Parity(null, TimeFrame.W1, false), "EntryLong", ConditionConversionIssueCode.NullInput);
+        string[] legacy = "NullInput UnsupportedCategory UnsupportedTargetMode UnsupportedOperator IneligibleIndicatorNonCausal IneligibleIndicatorSynchronousUnsupported FinerTimeframeThanPrimary UnsupportedTimeframe UnsupportedPrimaryFrame InvalidOffsetNegative OffsetExceedsLimit ParameterBindingFailed TreeLimitExceeded EmptyResultingTree".Split(' ');
+        for (int i = 0; i < legacy.Length; i++) Assert.Equal(legacy[i], ((ConditionConversionIssueCode)i).ToString());
+        Assert.False(typeof(ScreenerBacktestConditionBridge).GetMethod(nameof(ScreenerBacktestConditionBridge.ConvertForParity))!.GetParameters()[5].IsOptional);
+    }
+
+    [Theory]
+    [InlineData(TimeFrame.W1)]
+    [InlineData(TimeFrame.MN1)]
+    public void Parity_SharedScanRules_SeeAcrossBranchesAndKeepPriority(TimeFrame foreign)
+    {
+        static ScreenerIndicatorSideConfig Pair(string? symbol, TimeFrame frame = TimeFrame.D1)
+            => IndicatorSide(IndicatorType.PairRatio, frame, parameters: symbol is null ? null : new() { ["ComparisonSymbol"] = symbol });
+        int limit = StockAnalyzer.Core.Models.Watchlist.WatchlistConstants.MaxRelativePerformanceTargets;
+        var parts = Enumerable.Range(0, limit).Select(i => (IScreenerConditionNode)Group(LogicalOperator.And, null, Leaf(Pair($"P{i}")))).ToList();
+        var within = Group(LogicalOperator.Or, null, parts.ToArray());
+        Assert.True(Parity(within).Success);
+        parts.Add(Leaf(Pair("p0"))); // same symbol; a disabled off-daily side also contributes nothing
+        parts.Add(Leaf(Pair("ignored", foreign), isEnabled: false));
+        Assert.True(Parity(Group(LogicalOperator.Or, null, parts.ToArray())).Success);
+        parts.Add(Leaf(Pair("extra")));
+        AssertSingleIssue(Parity(Group(LogicalOperator.Or, null, parts.ToArray())), "EntryLong", ConditionConversionIssueCode.TooManyComparisonSymbols);
+        parts.Add(Leaf(IndicatorSide(frame: foreign)));
+        AssertSingleIssue(Parity(Group(LogicalOperator.Or, null, parts.ToArray())), "EntryLong", ConditionConversionIssueCode.ComparisonWithOtherFrames);
+        parts.Add(Leaf(IndicatorSide(), targetMode: RightHandTargetMode.Indicator, right: Pair(null)));
+        AssertSingleIssue(Parity(Group(LogicalOperator.Or, null, parts.ToArray())), $"EntryLong.children[{parts.Count - 1}].right", ConditionConversionIssueCode.ComparisonSymbolRequired);
+        parts.Add(Leaf(Pair("off", foreign)));
+        AssertSingleIssue(Parity(Group(LogicalOperator.Or, null, parts.ToArray())), $"EntryLong.children[{parts.Count - 1}].left", ConditionConversionIssueCode.TwoTickerOffDaily);
+        var mixed = Leaf(Pair("SPY"), targetMode: RightHandTargetMode.Indicator, right: IndicatorSide(frame: foreign));
+        AssertSingleIssue(Parity(mixed), "EntryLong", ConditionConversionIssueCode.ComparisonWithOtherFrames);
+        Assert.True(ScreenerBacktestConditionBridge.Convert(mixed, TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, SmallLimits()).Success);
+    }
+
+    [Fact]
+    public void Parity_FiledColumnsAndCriteriaRetainLeftAndRightPathsWithoutSubstitution()
+    {
+        Assert.Equal(39, ScreenerCrossSectionalColumns.Filed.Count);
+        foreach (var (name, category) in ScreenerCrossSectionalColumns.Filed.Select(c => (c.Name, ScreenerItemCategoryType.Column))
+            .Concat(ScreenerFiledColumns.All.Select(c => (c.Name, ScreenerItemCategoryType.Column)))
+            .Append(("Head and Shoulders", ScreenerItemCategoryType.Criteria)))
+        {
+            var unsupported = new ScreenerIndicatorSideConfig { CategoryType = category, CustomDisplayName = name };
+            foreach (bool left in new[] { true, false })
+            {
+                var root = Leaf(left ? unsupported : IndicatorSide(), targetMode: RightHandTargetMode.Indicator, right: left ? IndicatorSide() : unsupported);
+                string path = left ? "EntryLong.children[0].left" : "EntryLong.children[0].right";
+                AssertSingleIssue(Parity(root), path, ConditionConversionIssueCode.UnsupportedCategory);
+                AssertSingleIssue(ScreenerBacktestConditionBridge.Convert(root, TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, SmallLimits()), path, ConditionConversionIssueCode.UnsupportedCategory);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(TimeFrame.W1)]
+    [InlineData(TimeFrame.MN1)]
+    public void Parity_NonDailyAnchoredVwapIsNotEvaluable(TimeFrame frame)
+    {
+        var side = IndicatorSide(IndicatorType.AnchoredVWAP, frame);
+        var root = Leaf(IndicatorSide(), targetMode: RightHandTargetMode.Indicator, right: side);
+        var result = Parity(root);
+        Assert.Null(result.Tree);
+        Assert.Contains(result.Issues, i => i.Code == ConditionConversionIssueCode.SideNotEvaluableInScreener && i.Path == "EntryLong.children[0].right");
+    }
+
     private static void AssertSingleIssue(
         ScreenerToBacktestConversionResult result,
         string expectedPath,

@@ -12,7 +12,7 @@ namespace StockAnalyzer.Core.Services.Analysis;
 /// higher-frame calculation are bound to its own bars and are therefore not carried (<see cref="CustomData"/> and <see cref="SignalProvider"/> are null).
 /// Series labels are read from the calculated result so the legend text is the indicator's own.
 /// </summary>
-public sealed class TimeframeAlignedIndicatorResult : IIndicatorResult, IPrimitiveAwareIndicatorResult
+public sealed class TimeframeAlignedIndicatorResult : IIndicatorResult, IPrimitiveAwareIndicatorResult, IExtremeDisplayEvidence
 {
     private readonly IIndicatorResult _source;
     private readonly IReadOnlyDictionary<string, IReadOnlyList<decimal?>> _series;
@@ -27,6 +27,11 @@ public sealed class TimeframeAlignedIndicatorResult : IIndicatorResult, IPrimiti
         _series = alignedSeries;
         _names = names;
     }
+
+    internal int[]? ExtremeSourceMap { get; init; }
+    ExtremeObservation? IExtremeDisplayEvidence.ReadExtreme(int index, bool upper)
+        => ExtremeSourceMap is { } map && (uint)index < (uint)map.Length && map[index] >= 0
+            && _source is IExtremeDisplayEvidence evidence ? evidence.ReadExtreme(map[index], upper) : null;
 
     public bool IsSuccessful => true;
     public string? ErrorMessage => null;

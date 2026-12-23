@@ -39,8 +39,7 @@ public static class TimeframeAlignment
         var aligned = new decimal?[baseBars.Length];
         for (int i = 0; i < baseBars.Length; i++)
         {
-            int currentPeriodIndex = FindLastIndexAtOrBefore(higherTimeframeBars, baseBars[i].Timestamp);
-            int lastClosedPeriodIndex = currentPeriodIndex - 1;
+            int lastClosedPeriodIndex = LastClosedPeriodIndex(higherTimeframeBars, baseBars[i].Timestamp);
             aligned[i] = lastClosedPeriodIndex >= 0 ? higherTimeframeValues[lastClosedPeriodIndex] : null;
         }
         return aligned.ToImmutableArray();
@@ -159,6 +158,9 @@ public static class TimeframeAlignment
 
         return ImmutableCollectionsMarshal.AsImmutableArray(aligned);
     }
+
+    internal static int LastClosedPeriodIndex(ImmutableArray<CandleData> periods, DateTime at)
+        => FindLastIndexAtOrBefore(periods, at) - 1;
 
     /// <summary>Binary search for the last index whose Timestamp is &lt;= <paramref name="timestamp"/>.
     /// Returns -1 if every row's Timestamp is after it (no containing period found yet).</summary>

@@ -309,6 +309,11 @@ public static class DrawingClipboardService
         var selected = viewModel.ObjectManager.SelectedObjects.ToList();
         if (selected.Count == 0) return;
 
+        var manager=viewModel.ObjectManager;
+        if(manager.RefuseGroupRemoval(selected.Select(o=>o.Id))) return;
+        long revision=manager.Revision;var ctx=manager.CurrentContext;var symbol=viewModel.Symbol;var frame=viewModel.SelectedTimeFrame;
+        bool Current()=>manager.Revision==revision && ctx==manager.CurrentContext && symbol==viewModel.Symbol && frame==viewModel.SelectedTimeFrame &&
+            selected.All(o=>ReferenceEquals(manager.GetObject(o.Id),o));
         await CopyAsync(
             selected,
             viewModel.ObjectManager.CurrentContext,
@@ -317,16 +322,17 @@ public static class DrawingClipboardService
             viewModel.ObjectManager,
             clipboardService);
 
+        if(!Current()) return;
         var toDelete = selected.Where(o => !o.IsLocked && !viewModel.ObjectManager.IsLocked(o.Id)).ToList();
         if (toDelete.Count == 0) return;
 
         void PerformCut()
         {
+            if(!Current() || manager.RefuseGroupRemoval(toDelete.Select(o=>o.Id))) return;
             for (int i = 0; i < toDelete.Count; i++)
             {
                 var id = toDelete[i].Id;
-                viewModel.ObjectManager.RemoveObject(id);
-                viewModel.LayerService?.RemoveObjectFromLayer(id);
+                if(viewModel.ObjectManager.RemoveObject(id)) viewModel.LayerService?.RemoveObjectFromLayer(id);
             }
             viewModel.ObjectManager.DeselectAll();
         }

@@ -83,6 +83,18 @@ public static class ChartSpecValidator
         ValidateAppearance(spec.Appearance, errors);
         ValidateIndicators(spec.Indicators, errors);
         ValidateDrawings(spec.Drawings, errors);
+        if(spec.TransformedGroups is {} groups)
+        {
+            var checkedGraph=StockAnalyzer.Core.Drawing.TransformedGroupValidator.ValidateGraph(groups,spec.PriceScale);
+            if(!checkedGraph.IsValid) errors.Add(new("TransformedGroups","Drawings",InvalidDrawingCode,checkedGraph.Errors[0].Message));
+            else if(spec.Drawings is not null)
+            {
+                var leaves=spec.Drawings.Where(d=>d is not null).GroupBy(d=>d.ObjectId).ToDictionary(g=>g.Key,g=>g.First());
+                if(groups.Any(g=>g.Owner!=DrawingOwnerKind.User || leaves.ContainsKey(g.GroupId) ||
+                    g.Children.Any(c=>!c.IsSubgroup && (!leaves.TryGetValue(c.ChildId,out var leaf) || leaf.Owner!=ChartSpecDrawingOwner.User ||
+                        leaf.CoordinateKind!=(c.Domain==GroupCoordinateDomain.NormalizedScreenOverlay?DrawingCoordinateKind.ViewportNormalized:DrawingCoordinateKind.UtcTime))))) errors.Add(new("TransformedGroups","Drawings",InvalidDrawingCode,"Group child/owner identity differs."));
+            }
+        }
 
         return errors.Count == 0
             ? ChartSpecProjectionResult<ChartSpecV1>.Success(spec)
@@ -457,7 +469,11 @@ public static class ChartSpecValidator
                 continue;
             }
 
-            totalPoints += drawing.Points.Count;
+            if (drawing.Declaration is { } declaration &&
+                (drawing.Points.Count != 0 || drawing.CoordinateKind != declaration.CoordinateKind ||
+                 drawing.TypeName != declaration.TypeName && drawing.TypeName != declaration.TypeName+"Object"))
+                errors.Add(new ChartSpecUnsupportedItem(drawing.ObjectId.ToString(),"Drawings",InvalidDrawingCode,"Incompatible declaration, type or coordinates."));
+            totalPoints += drawing.Declaration?.Controls.Count ?? drawing.Points.Count;
             if (totalPoints > ChartSpecLimits.MaxTotalDrawingPoints)
             {
                 errors.Add(new ChartSpecUnsupportedItem(

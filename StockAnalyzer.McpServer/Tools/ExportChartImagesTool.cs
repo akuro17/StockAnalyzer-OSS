@@ -330,6 +330,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             arguments,
             1 + _limits.MaxComparisonTargets,
             isUserSettings);
+        var savedTarget = ChartImageToolSupport.SavedTarget(arguments, comparisonSeries is not null, includeSavedDrawings);
         if (comparisonSeries is not null)
         {
             if (exportIndicatorsSeparately)
@@ -576,7 +577,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             ExportIndicatorsSeparately: exportIndicatorsSeparately,
             FileNameSuffix: fileNameSuffix,
             ExplicitBackgroundSpec: explicitBackgroundSpec,
-            ComparisonSeries: comparisonSeries);
+            ComparisonSeries: comparisonSeries, SavedDrawingsTargetSymbol: savedTarget);
     }
 
     private static List<TimeFrame> ParseTimeFrames(JsonElement arguments)
@@ -674,7 +675,8 @@ internal sealed record ChartExportBatchRequest(
     bool ExportIndicatorsSeparately = false,
     string? FileNameSuffix = null,
     ChartBackgroundSpec? ExplicitBackgroundSpec = null,
-    IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? ComparisonSeries = null);
+    IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? ComparisonSeries = null,
+    string? SavedDrawingsTargetSymbol = null);
 
 internal sealed record ChartExportFailureSample(
     string Symbol,
@@ -831,7 +833,8 @@ internal sealed class ChartExportBatchEngine
                     SourceSeries: tfRequests[i].SourceSeries,
                     DynamicId: tfRequests[i].DynamicId,
                     Path: tfRequests[i].Path,
-                    StyleHashParameters: styleHashParams[i]));
+                    StyleHashParameters: styleHashParams[i],
+                    TargetSymbol: ChartImageToolSupport.ComparisonTarget(bindItems[i].Item, "targetSymbol", bindItems[i].Path + ".targetSymbol", request.ComparisonSeries is not null)));
             }
 
             indicatorsByTimeFrame[tf] = inputs;
@@ -879,7 +882,7 @@ internal sealed class ChartExportBatchEngine
 
         ChartBatchExportLimits coreLimits = BuildBatchLimits(_limits);
         IReadOnlyList<ChartBatchComparisonSeriesItem>? comparisonSeries = request.ComparisonSeries?
-            .Select(item => new ChartBatchComparisonSeriesItem(item.RawSymbol, item.ChartType))
+            .Select(item => new ChartBatchComparisonSeriesItem(item.RawSymbol, item.ChartType, item.Color, item.Visible))
             .ToArray();
 
         var coreRequest = new ChartBatchExportRequest
@@ -904,6 +907,7 @@ internal sealed class ChartExportBatchEngine
             IncludeVolume = request.IncludeVolume,
             IncludeHistogram = request.IncludeHistogram,
             IncludeSavedDrawings = request.IncludeSavedDrawings,
+            SavedDrawingsTargetSymbol = request.SavedDrawingsTargetSymbol,
             AllowUnregistered = request.AllowUnregistered,
             ConflictPolicy = conflictPolicy,
             ManifestMode = request.ManifestMode,

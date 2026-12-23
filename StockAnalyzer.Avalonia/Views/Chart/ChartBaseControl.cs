@@ -845,6 +845,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
         {
             // Plain StyledProperty mirror: safe to keep in sync even mid-render (no
             // re-entrant coordinator call), only the repaint request needs guarding.
+            InvalidateGroupPanelMap();
             IsSubWindowVisible = ViewModel?.EffectiveIsSubWindowVisible ?? true;
             SafeInvalidateVisual();
         }
@@ -943,8 +944,16 @@ public partial class ChartBaseControl : Control, ICustomHitTest
         }, DispatcherPriority.Render);
     }
 
+    private void InvalidateGroupPanelMap()
+    {
+        if(!_layeredScene.HasBoundLeaves)return;
+        _lastPanelRevision=-1;
+        _layeredScene.InvalidateCache();
+    }
+
     private void OnIndicatorsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
+        InvalidateGroupPanelMap();
         UpdateSnapshot();
         InvalidateImmediate();
     }
@@ -1168,7 +1177,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
             panelRevision,
             layerService.GetAllLayers(),
             _cachedObjectsDict,
-            panelKey => DrawingPanelResolver.IsPanelPresent(panelKey, ViewModel.Indicators, ViewModel.IsSubWindowVisible));
+            panelKey => DrawingPanelResolver.IsPanelPresent(panelKey, ViewModel.Indicators, ViewModel.IsSubWindowVisible),includeGroups:true);
 
         _lastLayerRevision = layerRevision;
         _lastObjectRevision = objectRevision;

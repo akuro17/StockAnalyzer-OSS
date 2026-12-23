@@ -32,6 +32,7 @@ Output: `{"status": "added" | "alreadyExists", "transactionId": string, "revisio
 | `notes` | `string` | No | non-empty, no U+0000 or unpaired surrogates | Optional transaction note text. |
 | `targetPrice` | `number` | No | finite decimal >= `MinNonNegativeAmount` | Optional target price (trades only). |
 | `stopLoss` | `number` | No | finite decimal >= `MinNonNegativeAmount` | Optional stop loss price (trades only). |
+| `includeFailureDetails` | `boolean` | No | Default `false` | Request the typed diagnostics for a classified failure. See [Common Errors](#common-errors). |
 
 An omitted argument or JSON null means "not set"; an empty string or non-JSON number is `INVALID_ARGUMENT`.
 
@@ -53,11 +54,13 @@ An omitted argument or JSON null means "not set"; an empty string or non-JSON nu
 
 ## Common Errors
 
+With `includeFailureDetails: true`, a classified failure adds both `reason` and `retryPolicy` beside the error code, or returns `LIMIT_EXCEEDED` if the diagnostic response cannot fit. See the [Core contract](../../API_SPECIFICATION.md#42-portfolio-external-write-path) for the mapping. This option does not retry, and a timeout remains an unknown outcome.
+
 - `INVALID_ARGUMENT`: invalid field value/type, missing timezone offset, empty string, disallowed cross-type field, currency mismatch, or invalid resulting ledger balance/position (`"The resulting ledger is not valid (not enough shares or cash, or a missing exchange rate)."`).
 - `SYMBOL_NOT_FOUND`: `ticker` is not registered (and is not an open position being exited).
 - `CONFLICT`: `transactionId` was already used with different values, or multiple open spellings match on that side.
 - `EXECUTION_TIMEOUT`: the transaction may or may not have been saved. Repeat with the same `transactionId`; without one check `includeTransactions` first.
-- `DATA_UNAVAILABLE`: `portfolio.protocol.json` is missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or ledger files cannot be read/written.
+- `DATA_UNAVAILABLE`: missing or unsupported protocol marker, malformed marker, or failed ledger access. Check the reason before acting; never initialize on malformed or unreadable data.
 - `SERVER_BUSY`: another process holds `portfolio.lock`.
 
 ## Extended discovery notes

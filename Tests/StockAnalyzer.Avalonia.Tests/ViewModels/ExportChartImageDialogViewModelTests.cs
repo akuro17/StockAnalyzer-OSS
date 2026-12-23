@@ -5,6 +5,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Moq;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Models;
@@ -35,7 +38,9 @@ public class ExportChartImageDialogViewModelTests
         string symbol = "7203",
         string company = DefaultJapaneseCompany,
         string timeframe = "Daily",
-        bool simulateFileExists = false)
+        bool simulateFileExists = false,
+        bool switchable = false,
+        SingleChartExportSource? singleSource = null)
     {
         var candles = new List<CoreCandleData>();
         for (int i = 0; i < 10; i++)
@@ -43,7 +48,7 @@ public class ExportChartImageDialogViewModelTests
             candles.Add(new CoreCandleData(DateTime.Today.AddDays(i), 100m, 110m, 90m, 105m, 1000));
         }
 
-        var snapshot = new ChartDataSnapshot(candles: candles, startIndex: 0, count: 10);
+        var snapshot = singleSource?.Snapshot ?? new ChartDataSnapshot(candles: candles, startIndex: 0, count: 10);
         var bounds = new Rect(0, 0, 800, 600);
         var layout = ChartLayoutService.CreateLayout(bounds, ChartType.Candlestick);
         var transform = new GenericCoordinateTransform(ChartAxisMode.Time, 800, 600);
@@ -113,9 +118,147 @@ public class ExportChartImageDialogViewModelTests
             mockTemplateService.Object,
             symbol,
             company,
-            timeframe);
+            timeframe,
+            chartTypeAlternatives: switchable
+                ? ExportChartTypeContext.CaptureAlternatives(snapshot, layout, transform,
+                    Mock.Of<IChartRenderSettings>(s => s.ChartType == ChartType.Candlestick && s.ThemeManager == themeManager),
+                    105m, null)
+                : null,
+            singleSource: singleSource);
 
         return (vm, mockExportService, mockDialogService, mockTemplateService);
+    }
+
+    [Fact]
+    public async Task FullSelectorMaintainsDefaultAndRefusesOnlyStaleConversions()
+    {
+        using var owner = new StockAnalyzer.Avalonia.ViewModels.ChartViewModel();
+        using var budget = new ResourceBudgetCoordinator();
+        var source = Tests.Services.SingleChartSceneBuilderTests.Create(owner, budget);
+        var (vm, export, _, _) = CreateSut(switchable: true, singleSource: source);
+        using var dialog = vm;
+        Assert.Equal(14, vm.AvailableChartTypes.Count);
+        var original = Assert.Single(vm.AvailableChartTypes.Where(t => t.Value == null));
+        Assert.Same(original, vm.SelectedChartTypeOption);
+        Assert.Equal(Enum.GetValues<ChartType>(), vm.AvailableChartTypes.Skip(1).Select(t => t.Value!.Value));
+        var choice = vm.AvailableChartTypes.Single(t => t.Value == ChartType.HeikinAshi);
+        vm.SelectedChartTypeOption = choice;
+        vm.ExportUsingCurrentChartType = true;
+        Assert.Equal(ChartType.Candlestick, vm.SelectedChartTypeOption!.Value);
+        vm.ExportUsingCurrentChartType = false;
+        Assert.Same(choice, vm.SelectedChartTypeOption);
+        await vm.InitializeAsync();
+        vm.SaveDirectory = Path.GetTempPath();
+        vm.FileName = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(vm.SaveDirectory, vm.FileName + ".png");
+        vm.SelectedFormat = ImageExportFormat.Png;
+        try
+        {
+            await vm.SaveCommand.ExecuteAsync(null);
+            Assert.True(File.Exists(path), vm.StatusMessage);
+            Assert.Equal(ChartType.HeikinAshi, export.Invocations.Last(i => i.Method.Name == "RenderChartImageAsync").Arguments[8]);
+        }
+        finally { File.Delete(path); }
+        owner.Candles = Array.Empty<CoreCandleData>();
+        await vm.SaveCommand.ExecuteAsync(null);
+        Assert.False(File.Exists(path));
+        Assert.NotEmpty(vm.ConversionNotice);
+        vm.SelectedChartTypeOption = original;
+        await vm.SaveCommand.ExecuteAsync(null);
+        Assert.Same(source.Snapshot, export.Invocations.Last(i => i.Method.Name == "RenderChartImageAsync").Arguments[0]);
+        Assert.Null(vm.BatchExport.BatchChartType!.Value);
+    }
+
+    [Theory]
+    [InlineData(ChartType.Candlestick)]
+    [InlineData(ChartType.Line)]
+    [InlineData(ChartType.Area)]
+    [InlineData(ChartType.Dot)]
+    [InlineData(ChartType.OHLCBar)]
+    public async Task SelectedStyleMatchesPreviewAndSaveWithoutChangingBatch(ChartType target)
+    {
+        var (vm, service, _, _) = CreateSut(switchable: true);
+        using var dialog = vm;
+        Assert.True(vm.CanSelectChartType);
+        var choice = vm.AvailableChartTypes.Single(o => o.Value == target);
+        vm.SelectedChartTypeOption = choice;
+        vm.ExportUsingCurrentChartType = true;
+        Assert.False(vm.CanSelectChartType);
+        Assert.Equal(ChartType.Candlestick, vm.SelectedChartTypeOption!.Value);
+        vm.ExportUsingCurrentChartType = false;
+        Assert.Same(choice, vm.SelectedChartTypeOption);
+        await vm.InitializeAsync();
+        vm.SaveDirectory = Path.GetTempPath();
+        vm.FileName = Guid.NewGuid().ToString("N");
+        await vm.SaveCommand.ExecuteAsync(null);
+
+        foreach (var method in new[] { "RenderChartPreviewAsync", "RenderChartImageAsync" })
+        {
+            var args = service.Invocations.Last(i => i.Method.Name == method).Arguments;
+            Assert.Equal(target, Assert.IsType<ChartDataSnapshot>(args[0]).ChartType);
+            Assert.Equal(target, Assert.IsAssignableFrom<IChartRenderConfig>(args[7]).ChartType);
+            Assert.Equal(target, args[8]);
+            var expected = ChartTypeProfileRegistry.Get(target).CreateRenderer();
+            using var owned = expected as IDisposable;
+            Assert.Equal(expected.GetType(), args[6].GetType());
+        }
+        Assert.Null(vm.BatchExport.BatchChartType!.Value);
+        service.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()), Times.Once);
+    }
+
+    [AvaloniaFact]
+    public void SwitchingModesRestoresBoundSelectionsAcrossTabs()
+    {
+        using var vm = CreateSut(switchable: true).Item1;
+        var window = new StockAnalyzer.Avalonia.Views.Dialogs.ExportChartImageView { DataContext = vm };
+        try
+        {
+            window.Show();
+            ComboBox Selector()
+            {
+                window.UpdateLayout();
+                return window.GetVisualDescendants().OfType<ComboBox>()
+                    .Single(c => c.IsEffectivelyVisible && c.ItemsSource is IReadOnlyList<ExportChartTypeOption>);
+            }
+            var line = vm.AvailableChartTypes.Single(o => o.Value == ChartType.Line);
+            Selector().SetCurrentValue(ComboBox.SelectedItemProperty, line);
+            Assert.Same(line, vm.SelectedChartTypeOption);
+            vm.ExportUsingCurrentChartType = true;
+            Assert.False(Selector().IsEnabled);
+            Assert.Equal(ChartType.Candlestick, Assert.IsType<ExportChartTypeOption>(Selector().SelectedItem).Value);
+            vm.ExportUsingCurrentChartType = false;
+            Assert.Same(line, Selector().SelectedItem);
+            vm.ActiveTabIndex = 1;
+            var batch = vm.BatchExport;
+            var renko = batch.BatchChartTypes.Single(o => o.Value == ChartType.Renko);
+            Selector().SetCurrentValue(ComboBox.SelectedItemProperty, renko);
+            Assert.Same(renko, batch.BatchChartType);
+            batch.UseComparisonMode = true;
+            Assert.Equal(7, Selector().ItemCount);
+            Assert.Same(batch.PrimaryChartType, Selector().SelectedItem);
+            batch.UseComparisonMode = false;
+            Assert.Same(renko, Selector().SelectedItem);
+            vm.ActiveTabIndex = 0;
+            Assert.Same(line, Selector().SelectedItem);
+        }
+        finally { window.Close(); }
+    }
+
+    [Fact]
+    public async Task UnavailableOrInvalidStyleCannotBeSubstituted()
+    {
+        using var legacy = CreateSut().Item1;
+        Assert.False(legacy.CanSelectChartType);
+        Assert.Equal(ChartType.Candlestick, Assert.Single(legacy.AvailableChartTypes).Value);
+        var (vm, service, _, _) = CreateSut(switchable: true);
+        using var dialog = vm;
+        vm.SelectedChartTypeOption = new ExportChartTypeOption((ChartType)(-1), "Invalid");
+        vm.SaveDirectory = Path.GetTempPath();
+        vm.FileName = Guid.NewGuid().ToString("N");
+        await vm.SaveCommand.ExecuteAsync(null);
+        Assert.Null(vm.SelectedChartTypeOption);
+        Assert.Null(vm.PreviewImage);
+        service.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()), Times.Never);
     }
 
     [Fact]

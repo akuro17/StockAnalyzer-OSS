@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using StockAnalyzer.Core.Rendering;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using StockAnalyzer.Core.Models.Settings;
@@ -51,11 +54,20 @@ public partial class ChartGeneralSettingsViewModel : BaseChartSettingsViewModel
     [NotifyPropertyChangedFor(nameof(IsModified))]
     private bool _enableExtendedLookbackForIndicators = false;
 
+    public IReadOnlyList<ComparisonMemberEditor> ComparisonMembers { get; private set; } = Array.Empty<ComparisonMemberEditor>();
+
+    private void OnComparisonChanged()
+    {
+        OnPropertyChanged(nameof(ComparisonMembers));
+        OnPropertyChanged(nameof(IsModified));
+    }
+
     public override bool IsModified
     {
         get
         {
-            return CrosshairLabelVisible != Snapshot.CrosshairLabelVisible ||
+            return !ComparisonMembers.Select(m => m.Value).SequenceEqual(Snapshot.ComparisonSeries) ||
+                   CrosshairLabelVisible != Snapshot.CrosshairLabelVisible ||
                    Math.Abs(GhostProjectionFontSize - Snapshot.GhostProjectionFontSize) > 0.01f ||
                    ShowGhostLabelsOnHoverOnly != Snapshot.ShowGhostLabelsOnHoverOnly ||
                    ShowFloatingTooltip != Snapshot.ShowFloatingTooltip ||
@@ -82,6 +94,8 @@ public partial class ChartGeneralSettingsViewModel : BaseChartSettingsViewModel
 
     protected override void LoadFromSettings(GlobalChartSettings settings)
     {
+        ComparisonMembers = settings.ComparisonSeries.Select(item => new ComparisonMemberEditor(item, OnComparisonChanged)).ToArray();
+        OnPropertyChanged(nameof(ComparisonMembers));
         _crosshairLabelVisible = settings.CrosshairLabelVisible;
         _ghostProjectionFontSize = settings.GhostProjectionFontSize;
         _showGhostLabelsOnHoverOnly = settings.ShowGhostLabelsOnHoverOnly;
@@ -108,6 +122,7 @@ public partial class ChartGeneralSettingsViewModel : BaseChartSettingsViewModel
     {
         return Snapshot with
         {
+            ComparisonSeries = ComparisonMembers.Select(m => m.Value).ToList(),
             CrosshairLabelVisible = CrosshairLabelVisible,
             GhostProjectionFontSize = Math.Clamp(GhostProjectionFontSize, ChartSettingsConstants.MinDrawingFontSize, ChartSettingsConstants.MaxDrawingFontSize),
             ShowGhostLabelsOnHoverOnly = ShowGhostLabelsOnHoverOnly,
@@ -118,5 +133,50 @@ public partial class ChartGeneralSettingsViewModel : BaseChartSettingsViewModel
             IsSubWindowVisible = IsSubWindowVisible,
             EnableExtendedLookbackForIndicators = EnableExtendedLookbackForIndicators
         };
+    }
+}
+
+/// <summary>Keeps incomplete color edits in the editor; publishes only valid opaque RGB or the palette default.</summary>
+public sealed class ComparisonMemberEditor : ObservableObject
+{
+    private readonly Action _changed;
+    private string _draft;
+    public ComparisonSeriesSettingItem Value { get; private set; }
+    public string Symbol => Value.Symbol;
+    public bool ColorInvalid { get; private set; }
+    public ComparisonMemberEditor(ComparisonSeriesSettingItem value, Action changed)
+    {
+        Value = value;
+        _draft = value.Color ?? string.Empty;
+        _changed = changed;
+    }
+    public string Color
+    {
+        get => _draft;
+        set
+        {
+            if (!SetProperty(ref _draft, value ?? string.Empty)) return;
+            string? color = null;
+            bool invalid = false;
+            if (_draft.Length != 0)
+            {
+                if (ChartBackgroundSpec.TryParse(_draft, out var rgb) && rgb.IsCustomOpaqueHex) color = rgb.UppercaseHex;
+                else invalid = true;
+            }
+            ColorInvalid = invalid;
+            OnPropertyChanged(nameof(ColorInvalid));
+            if (!invalid && Value.Color != color) { Value = Value with { Color = color }; _changed(); }
+        }
+    }
+    public bool Visible
+    {
+        get => Value.Visible;
+        set
+        {
+            if (value == Value.Visible) return;
+            Value = Value with { Visible = value };
+            OnPropertyChanged();
+            _changed();
+        }
     }
 }

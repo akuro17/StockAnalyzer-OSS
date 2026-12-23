@@ -257,6 +257,8 @@ public sealed class ChartBatchExportService
         bool skipUnchanged)
     {
         bool isComparisonMode = request.ComparisonSeries is { Count: > 0 };
+        if (request.SavedDrawingsTargetSymbol is not null && (!isComparisonMode || !request.IncludeSavedDrawings))
+            throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, "savedDrawingsTargetSymbol requires comparison mode and includeSavedDrawings:true.", "savedDrawingsTargetSymbol");
         if (!isComparisonMode)
         {
             return (false, ChartNormalizationMode.None);
@@ -277,7 +279,7 @@ public sealed class ChartBatchExportService
             throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, "'skipUnchanged' cannot be true with comparison mode.", "skipUnchanged");
         }
 
-        if (request.IncludeSavedDrawings)
+        if (request.IncludeSavedDrawings && request.SavedDrawingsTargetSymbol is null)
         {
             throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, "'includeSavedDrawings' is not supported with comparison mode.", "includeSavedDrawings");
         }
@@ -1036,7 +1038,7 @@ public sealed class ChartBatchExportService
 
             seen[resolved.Symbol] = i;
             ResolvedChartRenderSpec chartSpec = ChartTypeRenderContract.Resolve(raw.ChartType, null, appearanceSnapshot.ChartSettings, isSettingsMissing);
-            resolvedItems.Add(new ComparisonResolvedItem(raw.RawSymbol, resolved.Symbol, raw.ChartType, chartSpec, resolved.IsRegistered));
+            resolvedItems.Add(new ComparisonResolvedItem(raw.RawSymbol, resolved.Symbol, raw.ChartType, chartSpec, resolved.IsRegistered, raw.Color, raw.Visible));
         }
 
         string primarySymbol = resolvedItems[0].CanonicalSymbol;
@@ -1141,7 +1143,7 @@ public sealed class ChartBatchExportService
                 resolvedItems[i].CanonicalSymbol,
                 resolvedItems[i].ChartSpec,
                 currencies[i],
-                rawMemberBars[i]));
+                rawMemberBars[i], resolvedItems[i].Color, resolvedItems[i].Visible));
         }
 
         using PreparedNormalizedComparison comparison = ComparisonRenderContract.Prepare(
@@ -1152,7 +1154,7 @@ public sealed class ChartBatchExportService
             normalization,
             cancellationToken);
 
-        string comparisonStyleKey = BuildComparisonSeriesStyleKey(resolvedItems, normalization);
+        string comparisonStyleKey = ComparisonMemberProjection.WithDrawingTarget(BuildComparisonSeriesStyleKey(resolvedItems, normalization), request.SavedDrawingsTargetSymbol);
         string hash8 = ContentHash.OfText(comparisonStyleKey)[..8];
         string fileName = ChartExportPathValidator.BuildComparisonChartPngFileName(
             primarySymbol,
@@ -1167,6 +1169,22 @@ public sealed class ChartBatchExportService
                 MapComparisonErrorCode(errCode),
                 "Comparison preparation did not produce drawable observations.",
                 externalCode: errCode);
+        }
+
+        ComparisonDrawingAxis? drawingAxis = null;
+        if (request.SavedDrawingsTargetSymbol is { } savedTarget)
+        {
+            int targetIndex;
+            try { targetIndex = ComparisonMemberProjection.MemberIndex(comparison, savedTarget); }
+            catch (ArgumentException ex) { throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, ex.Message, "savedDrawingsTargetSymbol"); }
+            drawingAxis = new ComparisonDrawingAxis(comparison, targetIndex);
+        }
+        // An invalid explicit member is not a successful skip, even when the destination already exists.
+        foreach (var indicatorInput in indicators)
+        {
+            if (indicatorInput.TargetSymbol is null) continue;
+            try { _ = ComparisonMemberProjection.MemberIndex(comparison,indicatorInput.TargetSymbol); }
+            catch (ArgumentException ex) { throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument,ex.Message,indicatorInput.Path+".targetSymbol"); }
         }
 
         if (request.ConflictPolicy != ChartBatchConflictPolicy.Overwrite)
@@ -1219,7 +1237,16 @@ public sealed class ChartBatchExportService
                 timeFrame,
                 request.EndDate,
                 notes,
+                baseWarnings,
                 cancellationToken).ConfigureAwait(false);
+
+        IReadOnlyList<AiChartDrawing>? comparisonDrawings = null;
+        if (drawingAxis is not null)
+        {
+            if (_drawings is null) throw new ChartBatchExportException(ChartBatchErrorCode.DataUnavailable, "Saved drawings are unavailable for this comparison.");
+            comparisonDrawings = await _drawings.LoadDrawingsAsync(drawingAxis.Symbol, timeFrame, drawingAxis, 0,
+                limits.MaxImageSavedDrawings, request.EndDate, baseWarnings, cancellationToken).ConfigureAwait(false);
+        }
 
         CandleData[]? unionVolumeBars = null;
         if (request.IncludeVolume)
@@ -1274,7 +1301,7 @@ public sealed class ChartBatchExportService
             overlays,
             oscillators,
             Array.Empty<AiChartMarker>(),
-            drawings: null,
+            drawings: comparisonDrawings,
             headerMetadata,
             layoutOptions,
             unionVolumeBars,
@@ -1301,7 +1328,7 @@ public sealed class ChartBatchExportService
             request.IncludeHeader,
             request.IncludeVolume,
             request.IncludeHistogram,
-            includeSavedDrawings: false,
+            includeSavedDrawings: drawingAxis is not null,
             request.Width,
             request.Height,
             comparison.Dates.Count,
@@ -2022,6 +2049,19 @@ public sealed class ChartBatchExportService
         return ChartTypeSeriesBuilder.Build(spec, loaded, start, count, _resourceBudget, token, comparison);
     }
 
+    // Single export also owns an already captured primary timeline. Reuse the same
+    // causal secondary loader without starting a batch or reading the primary again.
+    internal static async Task<ComparisonAlignedData> AlignExportComparisonAsync(
+        IResourceBudgetCoordinator budget, IChartBatchCandleLoader loader, string symbol,
+        IReadOnlyList<CandleData> prefix, IReadOnlyList<string> targets, TimeFrame frame, CancellationToken token)
+    {
+        using var lease = AdmitTypedComparison(budget, prefix.Count, targets.Count, token);
+        var source = new CausalComparisonSource(loader, symbol, prefix, prefix.Count,
+            DateOnly.FromDateTime(prefix[^1].Timestamp), false, token);
+        return await new ComparisonDataAligner(source).AlignAsync(symbol, targets, frame, prefix.Count, token)
+            .ConfigureAwait(false);
+    }
+
     private static IDisposable AdmitTypedComparison(
         IResourceBudgetCoordinator budget,
         int causalCount,
@@ -2086,8 +2126,16 @@ public sealed class ChartBatchExportService
             TimeFrame timeFrame,
             DateOnly? endDate,
             List<string> notes,
+            List<string> normalizationWarnings,
             CancellationToken cancellationToken)
     {
+        void ReportOverflow(string id, string output)
+        {
+            var warning = ComparisonMemberProjection.OverflowWarning(id, output);
+            notes.Add(warning);
+            normalizationWarnings.Add(warning);
+        }
+
         var overlays = new List<AiChartOverlay>();
         var oscillators = new List<AiChartOscillator>();
         var drawnSpecs = new List<DrawnIndicatorSpec>();
@@ -2123,44 +2171,46 @@ public sealed class ChartBatchExportService
             return IndicatorOutputUnitCatalog.ClassifyForComparison(upstreamType, upstreamSeries, upstreamIsOverlay, parentUpstream);
         }
 
-        NormalizedComparisonSeries primary = comparison.Series[0];
-        if (primary.Omission is not null || !primary.Basis.HasValue || primary.Authority.IsDefaultOrEmpty)
+        var targets = new int[requests.Count];
+        var blocks = new Dictionary<int, List<CoreIndicatorSettings>>();
+        for (int i = 0; i < requests.Count; i++)
         {
-            throw new ChartBatchExportException(
-                ChartBatchErrorCode.InsufficientMarketData,
-                $"Primary symbol '{primary.CanonicalSymbol}' has no valid comparison basis for indicators.");
+            var req = requests[i];
+            string? explicitTarget = req.TargetSymbol;
+            int target;
+            try { target = ComparisonMemberProjection.MemberIndex(comparison, explicitTarget); }
+            catch (ArgumentException invalid) { throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, invalid.Message, req.Path + ".targetSymbol"); }
+            targets[i] = target;
+            if (!blocks.TryGetValue(target, out var settings)) blocks.Add(target, settings = new());
+            settings.Add(req.Settings);
+        }
+        var byId = requests.Select((req, i) => (req.Id, Target: targets[i])).ToDictionary(x => x.Id, x => x.Target, StringComparer.Ordinal);
+        for (int i = 0; i < requests.Count; i++)
+        {
+            var req = requests[i];
+            if ((req.SourceId is { } src && byId.TryGetValue(src, out int st) && st != targets[i])
+                || (req.DynamicId is { } dyn && byId.TryGetValue(dyn, out int dt) && dt != targets[i]))
+                throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, "Comparison indicator chains require one member.", req.Path);
+        }
+        var calculated = new Dictionary<int, (Dictionary<string, IIndicatorResult> Results, int[] Indices)>();
+        foreach (var (index, settingsList) in blocks)
+        {
+            var member = comparison.Series[index];
+            if (member.Omission is not null || !member.Basis.HasValue || member.Authority.IsDefaultOrEmpty)
+                throw new ChartBatchExportException(ChartBatchErrorCode.InsufficientMarketData, $"Primary symbol '{member.CanonicalSymbol}' has no valid comparison basis for indicators.");
+            var core = ComparisonMemberProjection.SourceCandles(member);
+            var values = await CalculateAsync(core, settingsList, timeFrame, endDate, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            calculated.Add(index, (values, ComparisonMemberProjection.BuildIndices(comparison.Dates, member)));
         }
 
-        ImmutableArray<ComparisonObservation> primaryAuth = primary.Authority;
-        var core = new CoreCandleData[primaryAuth.Length];
-        for (int cIdx = 0; cIdx < primaryAuth.Length; cIdx++)
-        {
-            CandleData candle = primaryAuth[cIdx].Candle;
-            core[cIdx] = new CoreCandleData(candle.Timestamp, candle.Open, candle.High, candle.Low, candle.Close, candle.Volume);
-        }
-
-        Dictionary<string, IIndicatorResult> results = await CalculateAsync(
-            core,
-            requests.Select(r => r.Settings).ToList(),
-            timeFrame,
-            endDate,
-            cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var unionToPrimaryIndex = new int[comparison.Dates.Count];
-        for (int d = 0; d < comparison.Dates.Count; d++)
-        {
-            DateOnly targetDate = comparison.Dates[d];
-            int idx = PriorObservationComparisonBasis.Boundary(primaryAuth, targetDate, afterEqual: false);
-            unionToPrimaryIndex[d] = (idx >= primary.WindowStart && idx < primary.WindowEnd && primaryAuth[idx].SessionDate == targetDate)
-                ? idx
-                : -1;
-        }
-
-        decimal basisClose = primary.Basis.Value.Close;
         for (int i = 0; i < requests.Count; i++)
         {
             ChartBatchIndicatorInput req = requests[i];
+            var primary = comparison.Series[targets[i]];
+            int observationCount = primary.WindowEnd;
+            decimal basisClose = primary.Basis!.Value.Close;
+            var (results, unionToPrimaryIndex) = calculated[targets[i]];
             bool isOverlay = req.IsOverlay && i < overlayCount;
             var type = Enum.Parse<IndicatorType>(req.IndicatorTypeName);
             if (!results.TryGetValue(req.Settings.Id, out IIndicatorResult? result) || !result.IsSuccessful)
@@ -2174,8 +2224,8 @@ public sealed class ChartBatchExportService
             ComparisonIndicatorTransformKind upstreamKind = ResolveUpstreamKind(req, new HashSet<string>(StringComparer.Ordinal));
             bool ichimoku = type == IndicatorType.Ichimoku;
             IReadOnlyList<AiChartSelectedSeries> selected = ichimoku
-                ? AiChartSeriesSelector.SelectNamed(result, AiChartSeriesSelector.IchimokuDrawnSeries, 0, primaryAuth.Length)
-                : AiChartSeriesSelector.Select(type, result, 0, primaryAuth.Length, req.Settings.ParameterObject);
+                ? AiChartSeriesSelector.SelectNamed(result, AiChartSeriesSelector.IchimokuDrawnSeries, 0, observationCount)
+                : AiChartSeriesSelector.Select(type, result, 0, observationCount, req.Settings.ParameterObject);
 
             for (int s = 0; s < selected.Count; s++)
             {
@@ -2197,27 +2247,22 @@ public sealed class ChartBatchExportService
                 continue;
             }
 
-            var mappedSeries = new AiChartLineSeries[selected.Count];
+            var mappedSeries = new List<AiChartLineSeries>(selected.Count);
             bool anyDrawnPoint = false;
             for (int s = 0; s < selected.Count; s++)
             {
-                ComparisonIndicatorTransformKind kind = classifiedSeriesKinds[(req.Id, selected[s].Name)];
-                IReadOnlyList<decimal?> rawValues = selected[s].Values;
-                var scaledValues = new decimal?[comparison.Dates.Count];
-                for (int d = 0; d < comparison.Dates.Count; d++)
+                var output = selected[s];
+                if (!ComparisonMemberProjection.TryScale(output.Values, unionToPrimaryIndex, basisClose, comparison.Unit,
+                    classifiedSeriesKinds[(req.Id, output.Name)], out var values, out bool hasPoint))
                 {
-                    int pIdx = unionToPrimaryIndex[d];
-                    if (pIdx >= 0 && rawValues[pIdx] is { } v)
-                    {
-                        scaledValues[d] = NormalizedComparisonSeries.RebaseIndicatorValue(v, basisClose, comparison.Unit, kind);
-                        anyDrawnPoint = true;
-                    }
+                    ReportOverflow(req.Id, output.Name);
+                    continue;
                 }
-
-                mappedSeries[s] = new AiChartLineSeries(selected[s].Name, scaledValues);
+                mappedSeries.Add(new AiChartLineSeries(output.Name, values));
+                anyDrawnPoint |= hasPoint;
             }
 
-            if (!anyDrawnPoint)
+            if (isOverlay && !anyDrawnPoint)
             {
                 notes.Add($"'{req.Id}' ({req.IndicatorTypeName}) has no value to draw in the drawn window, so it is not drawn.");
                 continue;
@@ -2240,14 +2285,14 @@ public sealed class ChartBatchExportService
                     cloud,
                     colorHexOverride,
                     seriesColorOverrides));
-                drawnSpecs.Add(new DrawnIndicatorSpec(req.Id, req.IndicatorTypeName, "price", req.StyleHashParameters, selected.Select(s => s.Name).ToArray()));
+                drawnSpecs.Add(new DrawnIndicatorSpec(req.Id, req.IndicatorTypeName, "price", req.StyleHashParameters, mappedSeries.Select(s => s.Name).ToArray()));
             }
             else
             {
                 IReadOnlyList<decimal?>? mappedHistogram = null;
                 if (includeHistogram)
                 {
-                    IReadOnlyList<decimal?>? rawHist = AiChartSeriesSelector.SelectHistogram(type, result, 0, primaryAuth.Length, req.Settings.ParameterObject);
+                    IReadOnlyList<decimal?>? rawHist = AiChartSeriesSelector.SelectHistogram(type, result, 0, observationCount, req.Settings.ParameterObject);
                     if (rawHist is not null)
                     {
                         ComparisonIndicatorTransformKind histKind = IndicatorOutputUnitCatalog.ClassifyForComparison(
@@ -2260,18 +2305,21 @@ public sealed class ChartBatchExportService
                                 req.Path);
                         }
 
-                        var histArr = new decimal?[comparison.Dates.Count];
-                        for (int d = 0; d < comparison.Dates.Count; d++)
+                        if (ComparisonMemberProjection.TryScale(rawHist, unionToPrimaryIndex, basisClose,
+                            comparison.Unit, histKind, out var histogram, out bool histogramPoint))
                         {
-                            int pIdx = unionToPrimaryIndex[d];
-                            if (pIdx >= 0 && rawHist[pIdx] is { } hv)
-                            {
-                                histArr[d] = NormalizedComparisonSeries.RebaseIndicatorValue(hv, basisClose, comparison.Unit, histKind);
-                            }
+                            mappedHistogram = histogram;
+                            anyDrawnPoint |= histogramPoint;
                         }
-
-                        mappedHistogram = histArr;
+                        else
+                            ReportOverflow(req.Id, "histogram");
                     }
+                }
+
+                if (!anyDrawnPoint)
+                {
+                    notes.Add($"'{req.Id}' ({req.IndicatorTypeName}) has no value to draw in the drawn window, so it is not drawn.");
+                    continue;
                 }
 
                 oscillators.Add(new AiChartOscillator(
@@ -2284,7 +2332,7 @@ public sealed class ChartBatchExportService
                     isUserSettings ? type : null,
                     colorHexOverride,
                     seriesColorOverrides));
-                drawnSpecs.Add(new DrawnIndicatorSpec(req.Id, req.IndicatorTypeName, req.Id, req.StyleHashParameters, selected.Select(s => s.Name).ToArray()));
+                drawnSpecs.Add(new DrawnIndicatorSpec(req.Id, req.IndicatorTypeName, req.Id, req.StyleHashParameters, mappedSeries.Select(s => s.Name).ToArray()));
             }
         }
 
@@ -2508,7 +2556,8 @@ public sealed class ChartBatchExportService
             pairs[i] = (items[i].CanonicalSymbol, items[i].ChartType);
         }
 
-        return ChartStyleHashBuilder.BuildComparisonSeriesStyleKey(pairs, normalization);
+        return ComparisonMemberProjection.StyleKey(ChartStyleHashBuilder.BuildComparisonSeriesStyleKey(pairs, normalization),
+            items.Select(m => (m.Color, m.Visible)));
     }
 
     private static void ValidatePlannedFileNameCollisions(
@@ -2862,7 +2911,9 @@ public sealed class ChartBatchExportService
         string CanonicalSymbol,
         ChartType ChartType,
         ResolvedChartRenderSpec ChartSpec,
-        bool IsRegistered);
+        bool IsRegistered,
+        string? Color,
+        bool Visible);
 
     private sealed record DrawnIndicatorSpec(
         string Id,

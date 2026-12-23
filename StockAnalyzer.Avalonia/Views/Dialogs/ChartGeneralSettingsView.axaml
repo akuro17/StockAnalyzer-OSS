@@ -12,6 +12,22 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
+            <StackPanel Spacing="6">
+                <TextBlock Text="{l:Localize Chart_Comparison_MemberStyles}" FontWeight="Bold"/>
+                <ItemsControl ItemsSource="{Binding ComparisonMembers}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ComparisonMemberEditor">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{Binding Symbol}" VerticalAlignment="Center"/>
+                                <TextBox Text="{Binding Color, Mode=TwoWay}" Watermark="#RRGGBB" Width="110"/>
+                                <CheckBox IsChecked="{Binding Visible, Mode=TwoWay}" Content="{l:Localize Chart_Comparison_MemberVisible}"/>
+                                <TextBlock IsVisible="{Binding ColorInvalid}" Text="{l:Localize Chart_Comparison_ColorError}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
             <!-- Section: Crosshair Settings -->
             <Border Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"

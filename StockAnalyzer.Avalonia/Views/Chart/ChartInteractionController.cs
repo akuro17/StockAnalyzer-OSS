@@ -137,6 +137,8 @@ public class ChartInteractionController
     private KeyModifiers _rubberBandModifiers;
 
     // Freehand/Highlighter AABB handle drag anchor bounds
+    private Core.Models.Drawing.DrawingStoredPoint[]? _normalizedGesture;
+    private double _normalizedWidth,_normalizedHeight;
     private DateTime _freehandAnchorMinTime;
     private DateTime _freehandAnchorMaxTime;
     private decimal _freehandAnchorMinPrice;
@@ -648,18 +650,17 @@ public class ChartInteractionController
                 bool isLayerLocked = layer?.IsEditLocked ?? false;
                 if (!viewModel.ObjectManager.IsLocked(hitObject.Id) && !isLayerLocked)
                 {
+                    if(viewModel.ObjectManager.RefuseGroupRemoval(hitObject.Id)) return true;
                     if (viewModel.DrawingEditCoordinator != null)
                     {
                         viewModel.DrawingEditCoordinator.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.Delete, () =>
                         {
-                            viewModel.ObjectManager.RemoveObject(hitObject.Id);
-                            viewModel.LayerService.RemoveObjectFromLayer(hitObject.Id);
+                            if(viewModel.ObjectManager.RemoveObject(hitObject.Id)) viewModel.LayerService.RemoveObjectFromLayer(hitObject.Id);
                         });
                     }
                     else
                     {
-                        viewModel.ObjectManager.RemoveObject(hitObject.Id);
-                        viewModel.LayerService.RemoveObjectFromLayer(hitObject.Id);
+                        if(viewModel.ObjectManager.RemoveObject(hitObject.Id)) viewModel.LayerService.RemoveObjectFromLayer(hitObject.Id);
                     }
                     return true;
                 }
@@ -915,6 +916,7 @@ public class ChartInteractionController
             _dragPointerMoved = false;
 
             _candleDataCache.Invalidate();
+            _normalizedGesture=null;
             DraggedObject = null;
             DraggedHandleIndex = -1;
             _activeSmartGuideLines.Clear();
@@ -1057,6 +1059,7 @@ public class ChartInteractionController
             if (result == DrawingSettingsResult.Deleted)
             {
                 var targetId = editTarget.Id;
+                if(viewModel.ObjectManager.RefuseGroupRemoval(targetId)) return;
                 if (viewModel.DrawingEditCoordinator != null)
                 {
                     if (viewModel.DrawingEditCoordinator.TryResolveCurrentRuntimeId(editTarget.Id, out var resolvedId))
@@ -1065,14 +1068,12 @@ public class ChartInteractionController
                     }
                     viewModel.DrawingEditCoordinator.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.Delete, () =>
                     {
-                        viewModel.ObjectManager.RemoveObject(targetId);
-                        viewModel.LayerService.RemoveObjectFromLayer(targetId);
+                        if(viewModel.ObjectManager.RemoveObject(targetId)) viewModel.LayerService.RemoveObjectFromLayer(targetId);
                     });
                 }
                 else
                 {
-                    viewModel.ObjectManager.RemoveObject(targetId);
-                    viewModel.LayerService.RemoveObjectFromLayer(targetId);
+                    if(viewModel.ObjectManager.RemoveObject(targetId)) viewModel.LayerService.RemoveObjectFromLayer(targetId);
                 }
             }
             else if (result == DrawingSettingsResult.Changed)
@@ -1176,7 +1177,7 @@ public class ChartInteractionController
             var hitId = LayeredScene.HitTest(panelKey, chartPosition, transform);
             if (hitId.HasValue)
             {
-                return viewModel.ObjectManager.GetObject(hitId.Value);
+                return viewModel.ObjectManager.GetObject(LayeredScene.RuntimeId(panelKey,hitId.Value));
             }
             return null;
         }
@@ -1196,7 +1197,7 @@ public class ChartInteractionController
 
             if (LayeredScene.HandleEraserAt(panelKey, chartPosition, transform, out var targetId, out _))
             {
-                targetIdToRemove = targetId;
+                targetIdToRemove = targetId is {} persistent ? LayeredScene.RuntimeId(panelKey,persistent) : null;
             }
         }
         else
@@ -1211,19 +1212,18 @@ public class ChartInteractionController
         if (targetIdToRemove.HasValue)
         {
             var id = targetIdToRemove.Value;
+            if(viewModel.ObjectManager.RefuseGroupRemoval(id)) return false;
 
             if (viewModel.DrawingEditCoordinator != null)
             {
                 viewModel.DrawingEditCoordinator.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.Delete, () =>
                 {
-                    viewModel.ObjectManager.RemoveObject(id);
-                    viewModel.LayerService.RemoveObjectFromLayer(id);
+                    if(viewModel.ObjectManager.RemoveObject(id)) viewModel.LayerService.RemoveObjectFromLayer(id);
                 });
             }
             else
             {
-                viewModel.ObjectManager.RemoveObject(id);
-                viewModel.LayerService.RemoveObjectFromLayer(id);
+                if(viewModel.ObjectManager.RemoveObject(id)) viewModel.LayerService.RemoveObjectFromLayer(id);
             }
             return true;
         }
@@ -1656,6 +1656,7 @@ public class ChartInteractionController
         var dragged = DraggedObject;
         if (dragged == null) return false;
 
+        if (!_dragPointerMoved) _normalizedGesture=null;
         _dragPointerMoved = true;
         var chartRelativePos = new global::Avalonia.Point(mousePos.X - chartMarginHorizontal, mousePos.Y - chartMarginTop);
 
@@ -1667,6 +1668,56 @@ public class ChartInteractionController
         var activeMoveMode = (_activeObjectManager != null && _activeObjectManager.HasExplicitMoveAxisMode(dragged.Id))
             ? _activeObjectManager.GetMoveAxisMode(dragged.Id)
             : MoveAxisMode;
+
+        if (dragged is FreehandObject { DeclarationViewport:not null, OriginalControls:{} } ||
+            dragged is TextObject { DeclarationViewport:not null, OriginalControls:{} })
+        {
+            // A normalized gesture has no market time/price, magnet points or cross-domain smart guides.
+            // Capture the same panel-local units once; recompute each frame from original decimal controls.
+            var controls=dragged is FreehandObject f ? f.OriginalControls! : ((TextObject)dragged).OriginalControls!;
+            if (_normalizedGesture is null)
+            {
+                _normalizedWidth=transform.CanvasWidth;_normalizedHeight=transform.CanvasHeight;
+                _normalizedGesture=new Core.Models.Drawing.DrawingStoredPoint[dragged.Points.Count];
+                for(int i=0;i<_normalizedGesture.Length;i++) _normalizedGesture[i]=controls.Read(dragged.Points[i],i);
+            }
+            var points=_normalizedGesture;
+            if(points.Length==0 || _normalizedWidth<=0 || _normalizedHeight<=0) return false;
+            decimal minX=1,maxX=0,minY=1,maxY=0;
+            foreach(var p in points) {var x=p.XValue!.Value;minX=Math.Min(minX,x);maxX=Math.Max(maxX,x);minY=Math.Min(minY,p.YValue);maxY=Math.Max(maxY,p.YValue);}
+            decimal left=minX,right=maxX,top=minY,bottom=maxY;
+            if(isHandleDrag && dragged is FreehandObject)
+            {
+                decimal x=Math.Clamp((decimal)chartRelativePos.X/(decimal)_normalizedWidth,0m,1m);
+                decimal y=Math.Clamp((decimal)chartRelativePos.Y/(decimal)_normalizedHeight,0m,1m);
+                if(activeMoveMode!=DrawingMoveAxisMode.Y)
+                {
+                    if(DraggedHandleIndex is 0 or 6 or 7)left=x;
+                    if(DraggedHandleIndex is 2 or 3 or 4)right=x;
+                }
+                if(activeMoveMode!=DrawingMoveAxisMode.X)
+                {
+                    if(DraggedHandleIndex is 0 or 1 or 2)top=y;
+                    if(DraggedHandleIndex is 4 or 5 or 6)bottom=y;
+                }
+            }
+            else
+            {
+                var dx=activeMoveMode==DrawingMoveAxisMode.Y ? 0m : Math.Clamp((decimal)(mousePos.X-LastDragPoint.X)/(decimal)_normalizedWidth,-minX,1-maxX);
+                var dy=activeMoveMode==DrawingMoveAxisMode.X ? 0m : Math.Clamp((decimal)(mousePos.Y-LastDragPoint.Y)/(decimal)_normalizedHeight,-minY,1-maxY);
+                left+=dx;right+=dx;top+=dy;bottom+=dy;
+            }
+            for(int i=0;i<points.Length;i++)
+            {
+                var p=points[i];var x=p.XValue!.Value;var y=p.YValue;
+                static decimal Map(decimal v,decimal a,decimal b,decimal c,decimal d) =>
+                    d-c==b-a ? v+(c-a) : v==b ? d : v==a ? c : c+(v-a)/(b-a)*(d-c);
+                controls.SetNormalized(dragged,i,Map(x,minX,maxX,left,right),Map(y,minY,maxY,top,bottom));
+            }
+            if(dragged is FreehandObject stroke)stroke.InvalidateDeclaredGeometry();
+            _activeSmartGuideLines.Clear();LastSnapChartPoint=null;
+            return true;
+        }
 
         bool isAltBypass = modifiers.HasFlag(KeyModifiers.Alt);
         bool isSmartGuidesActive = DrawingThemeContext.SmartGuidesEnabled && !isAltBypass;
@@ -3156,6 +3207,10 @@ public class ChartInteractionController
         IDrawingEditCoordinator? coordinator = null,
         ICoordinateTransform? coordinateTransform = null)
     {
+        if(e.Key==global::Avalonia.Input.Key.Delete && e.Source is not global::Avalonia.Controls.TextBox &&
+            !(e.Source is global::Avalonia.Visual v && v.FindAncestorOfType<global::Avalonia.Controls.TextBox>(includeSelf:true)!=null) &&
+            viewModel?.ObjectManager is {} deletionOwner && deletionOwner.RefuseGroupRemoval(deletionOwner.SelectedIds))
+        {e.Handled=true;return true;}
         if (e.KeyModifiers.HasFlag(global::Avalonia.Input.KeyModifiers.Control) && !e.KeyModifiers.HasFlag(global::Avalonia.Input.KeyModifiers.Alt))
         {
             bool isInsideTextBox = e.Source is global::Avalonia.Controls.TextBox ||

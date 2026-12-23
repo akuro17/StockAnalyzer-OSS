@@ -72,6 +72,47 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
     }
 
     [Fact]
+    public void RepoSeedTarget_OnlyCopiesMissingSourceAppSettings()
+    {
+        XElement seed = FindTarget("EnsureFreshInstallRepoSeedFiles");
+        Assert.Equal("PrepareForBuild", (string?)seed.Attribute("BeforeTargets"));
+        Assert.Equal("'$(IsFreshInstallRepoRootOwner)' == 'true'", (string?)seed.Attribute("Condition"));
+
+        // Assert the entire write surface: a second task could provision the source Data tree.
+        XElement copy = Assert.Single(seed.Elements());
+        Assert.Equal("Copy", copy.Name.LocalName);
+        const string example = "$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.example.json";
+        const string destination = "$(_FreshInstallRepoRoot)/StockAnalyzer.Avalonia/appsettings.json";
+        Assert.Equal(example, (string?)copy.Attribute("SourceFiles"));
+        Assert.Equal(destination, (string?)copy.Attribute("DestinationFiles"));
+        Assert.Equal($"Exists('{example}') And !Exists('{destination}')", (string?)copy.Attribute("Condition"));
+    }
+
+    [Theory]
+    [InlineData("EnsureFreshInstallBuildOutput", "Build", "$(TargetDir)")]
+    [InlineData("EnsureFreshInstallPublishOutput", "Publish", "$(PublishDir)")]
+    public void OutputTarget_ProvisionsSharedLayoutAndOnlyCopiesMissingSettings(
+        string name, string afterTarget, string output)
+    {
+        XElement target = FindTarget(name);
+        Assert.Equal(afterTarget, (string?)target.Attribute("AfterTargets"));
+        Assert.Equal($"'$(IsFreshInstallAppHost)' == 'true' And '{output}' != ''", (string?)target.Attribute("Condition"));
+
+        string[] directories = target.Elements("MakeDir").Select(e => (string)e.Attribute("Directories")!).ToArray();
+        Assert.Equal(new[] { $"@(_StockAnalyzerDataDirectory->'{output}Data/%(Identity)')", $"{output}StockAnalyzer.Python" }
+            .Order(StringComparer.Ordinal), directories.Order(StringComparer.Ordinal));
+        XElement copy = Assert.Single(target.Elements("Copy"));
+        const string source = "$(_FreshInstallAppSettingsSource)";
+        Assert.Equal(source, (string?)copy.Attribute("SourceFiles"));
+        Assert.Equal($"{output}appsettings.json", (string?)copy.Attribute("DestinationFiles"));
+        Assert.Equal($"Exists('{source}') And !Exists('{output}appsettings.json')", (string?)copy.Attribute("Condition"));
+    }
+
+    private static XElement FindTarget(string name) =>
+        XDocument.Load(Path.Combine(RepoRoot.Value, "StockAnalyzer.Core", "FreshInstallLayout.targets"))
+            .Root!.Elements("Target").Single(element => (string?)element.Attribute("Name") == name);
+
+    [Fact]
     public void FreshInstallLayoutTargets_ExcludesTickersJsonAndDoesNotSeedOrCopyIt()
     {
         string targetsPath = Path.Combine(RepoRoot.Value, "StockAnalyzer.Core", "FreshInstallLayout.targets");

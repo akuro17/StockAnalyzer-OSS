@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
+using Moq;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.Services.Drawing;
@@ -190,6 +191,113 @@ public class ChartImageExportServiceTests
         // Assert
         Assert.NotNull(preview);
         Assert.True(preview.Length > 0);
+    }
+
+    private static IChartRenderSettings StyleSettings(ChartType type, IThemeManager theme)
+    {
+        var settings = new Mock<IChartRenderSettings>();
+        settings.SetupGet(s => s.ThemeManager).Returns(theme);
+        settings.SetupGet(s => s.ChartType).Returns(type);
+        settings.SetupGet(s => s.LineChartColor).Returns(new HsvData(1, 210, 1, 1));
+        settings.SetupGet(s => s.AreaChartColor).Returns(new HsvData(1, 60, 1, 1));
+        settings.SetupGet(s => s.OhlcBullishColor).Returns(new HsvData(1, 120, 1, 1));
+        settings.SetupGet(s => s.OhlcBearishColor).Returns(new HsvData(1, 0, 1, 1));
+        settings.SetupGet(s => s.DotUpColor).Returns(new HsvData(1, 180, 1, 1));
+        settings.SetupGet(s => s.DotDownColor).Returns(new HsvData(1, 240, 1, 1));
+        return settings.Object;
+    }
+
+    [Fact]
+    public void ZeroBarsDisableSwitchingAndOneBarIsPreservedWithoutSyntheticData()
+    {
+        var (original, layout, transform, _) = CreateTestContext();
+        var settings = StyleSettings(ChartType.Candlestick, new ThemeManager());
+        Assert.Null(ExportChartTypeContext.CaptureAlternatives(ChartDataSnapshot.Empty, layout, transform, settings, 105m, null));
+        var single = new ChartDataSnapshot(candles: new[] { original.Candles[0] }, startIndex: 0, count: 1);
+        Assert.False(ExportChartTypeContext.CanSwitch(single, ChartType.Area));
+        var alternatives = ExportChartTypeContext.CaptureAlternatives(single, layout, transform, settings, 105m, null);
+        Assert.NotNull(alternatives);
+        Assert.All(alternatives.Values, c => Assert.Equal(original.Candles[0], Assert.Single(c.Snapshot.Candles)));
+    }
+
+    [Fact]
+    public void RawStyleMatrixKeepsTheViewportAndMatchesDirectProfileSettings()
+    {
+        var (snapshot, layout, transform, _) = CreateTestContext();
+        var theme = new ThemeManager();
+        Assert.Equal(5, ExportChartTypeContext.RawStyles.Count);
+        foreach (var source in Enum.GetValues<ChartType>())
+        {
+            var original = new ChartDataSnapshot(snapshot, source);
+            var settings = StyleSettings(source, theme);
+            var contexts = ExportChartTypeContext.CaptureAlternatives(original, layout, transform, settings, 105m, null);
+            if (!ExportChartTypeContext.RawStyles.Contains(source))
+            {
+                Assert.Null(contexts);
+                continue;
+            }
+            Assert.NotNull(contexts);
+            Assert.Equal(4, contexts.Count);
+            Assert.False(contexts.ContainsKey(source));
+            foreach (var (target, context) in contexts)
+            {
+                Assert.Equal(source, original.ChartType);
+                Assert.Equal(source, settings.ChartType);
+                Assert.Equal(target, context.Snapshot.ChartType);
+                Assert.Same(original.Candles, context.Snapshot.Candles);
+                Assert.Equal(original.StartIndex, context.Snapshot.StartIndex);
+                Assert.Equal(original.MinPrice, context.Snapshot.MinPrice);
+                Assert.Equal(original.MaxPrice, context.Snapshot.MaxPrice);
+                Assert.Same(transform, context.Transform);
+                var direct = StyleSettings(target, theme);
+                var expected = ChartTypeProfileRegistry.Get(target).CreateRenderConfig(direct, 105m,
+                    original.StartIndex, original.VisibleCandleCount, default, transform, 1.0);
+                Assert.Equal(expected.GetType(), context.Config.GetType());
+                Assert.Equal(expected.ChartType, context.Config.ChartType);
+                Assert.Equal(expected.ReversalLabelColor.Color, context.Config.ReversalLabelColor.Color);
+                Assert.Equal(expected.PriceLabelColor.Color, context.Config.PriceLabelColor.Color);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(ChartType.Line, ImageExportFormat.Png)]
+    [InlineData(ChartType.Area, ImageExportFormat.Jpeg)]
+    [InlineData(ChartType.OHLCBar, ImageExportFormat.Webp)]
+    [InlineData(ChartType.Dot, ImageExportFormat.Png)]
+    public async Task AlternativeMatchesDirectLayeredRenderForPreviewAndSave(ChartType target, ImageExportFormat format)
+    {
+        var f = CreateLayeredFixture();
+        var scene = BuildScene(f);
+        var theme = new ThemeManager();
+        var source = StyleSettings(ChartType.Candlestick, theme);
+        var direct = StyleSettings(target, theme);
+        var alternative = ExportChartTypeContext.CaptureAlternatives(f.Snapshot, f.Layout, f.Transform, source, 105m, null)![target];
+        var profile = ChartTypeProfileRegistry.Get(target);
+        var config = profile.CreateRenderConfig(direct, 105m, f.Snapshot.StartIndex,
+            f.Snapshot.VisibleCandleCount, default, f.Transform, 1.0);
+        var options = DeterministicOptions with { Format = format };
+        var service = new ChartImageExportService();
+        var metadata = new ChartImageMetadata { Symbol = "TEST" };
+        foreach (bool preview in new[] { true, false })
+        {
+            async Task<byte[]> Render(ChartDataSnapshot data, IChartRenderConfig style, IChartRenderer renderer)
+            {
+                using var owned = renderer as IDisposable;
+                return preview
+                    ? await service.RenderLayeredChartPreviewAsync(data, f.Layout, f.Transform, options, theme,
+                        f.Manager, renderer, style, target, new RulerRenderer(), metadata, scene, 480)
+                    : await service.RenderLayeredChartImageAsync(data, f.Layout, f.Transform, options, theme,
+                        f.Manager, renderer, style, target, new RulerRenderer(), metadata, scene);
+            }
+            using var expected = global::SkiaSharp.SKBitmap.Decode(await Render(new ChartDataSnapshot(f.Snapshot, target), config, profile.CreateRenderer()));
+            using var actual = global::SkiaSharp.SKBitmap.Decode(await Render(alternative.Snapshot, alternative.Config, alternative.CreateRenderer()));
+            Assert.NotNull(expected);
+            Assert.NotNull(actual);
+            Assert.Equal(expected.Width, actual.Width);
+            Assert.Equal(expected.Height, actual.Height);
+            Assert.True(expected.GetPixelSpan().SequenceEqual(actual.GetPixelSpan()));
+        }
     }
 
     private static readonly ChartImageExportOptions DeterministicOptions = new()

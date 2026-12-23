@@ -36,13 +36,24 @@ public sealed record RelationGraphQueryRequest(
     /// <summary>Optional authoritative canonical registration set for outgoing reached symbols.</summary>
     public IReadOnlySet<string>? RegisteredSymbols { get; init; }
 
+    /// <summary>Verified live tickers for display only. Null disables reached-entity evidence.</summary>
+    public IReadOnlySet<string>? DetailRegistration { get; init; }
+
     /// <summary>Optional intersection that restricts start nodes only. Empty deliberately means no search.</summary>
     public IReadOnlySet<string>? AllowedSeedSymbols { get; init; }
 }
 
 public sealed record RelationGraphHit(
     RelationEdge Edge,
-    int HopDepth);
+    int HopDepth)
+{
+    // These identify actual traversal endpoints, not both ends of every accepted edge.
+    public bool ReachedFrom { get; init; }
+    public bool ReachedTo { get; init; }
+}
+
+public sealed record RelationReachedEntity(string EntityId, string? ResolvedSymbol, bool? DictionaryIsRegistered,
+    bool? IsLiveRegistered, string? UnresolvedReason);
 
 public sealed record RelationTraversalStats(
     int VisitedNodeCount,
@@ -56,6 +67,8 @@ public sealed record RelationGraphQueryResult(
     IReadOnlyList<RelationGraphHit> Items,
     RelationTraversalStats Stats)
 {
+    public IReadOnlyDictionary<string, RelationReachedEntity>? ReachedEntities { get; init; }
+
     public IReadOnlyList<string> ReachedCanonicalSymbols { get; init; } = Array.Empty<string>();
 }
 

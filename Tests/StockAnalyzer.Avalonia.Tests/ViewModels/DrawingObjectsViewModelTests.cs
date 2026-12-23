@@ -12,6 +12,47 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
 public class DrawingObjectsViewModelTests
 {
+    [global::Avalonia.Headless.XUnit.AvaloniaTheory]
+    [InlineData("readOnly")] [InlineData("tab")] [InlineData("context")] [InlineData("revision")] [InlineData("late")]
+    public async System.Threading.Tasks.Task CandidateScope_RequiresFreshExplicitRead(string mode)
+    {
+        using var tab=new ChartViewModel(); using var other=new ChartViewModel();
+        tab.Symbol="MSFT";other.Symbol="MSFT";
+        var key=new Core.Models.Drawing.DrawingDocumentKey("MSFT",tab.SelectedTimeFrame);var id=Guid.NewGuid();
+        var now=DateTime.UtcNow;var ev=new Core.Models.Drawing.AiEvidenceMetadata("test","candidate",Array.Empty<string>(),null,false,now,now);
+        Core.Models.Drawing.AiDrawingRecord Record(Core.Models.Drawing.DrawingOwnerKind owner,Core.Models.Drawing.AiDrawingAdoptionStatus status)=>
+            new(status==Core.Models.Drawing.AiDrawingAdoptionStatus.Pending && owner==Core.Models.Drawing.DrawingOwnerKind.Ai?id:Guid.NewGuid(),
+                owner,"InformationObject",Core.Models.Drawing.PanelKey.Main,Core.Models.Drawing.DrawingCoordinateKind.UtcTime,
+                new[]{Core.Models.Drawing.DrawingStoredPoint.CreateUtc(now,2m)},null,ev,status);
+        var candidates=new[]{Record(Core.Models.Drawing.DrawingOwnerKind.Ai,Core.Models.Drawing.AiDrawingAdoptionStatus.Pending),
+            Record(Core.Models.Drawing.DrawingOwnerKind.User,Core.Models.Drawing.AiDrawingAdoptionStatus.Pending),
+            Record(Core.Models.Drawing.DrawingOwnerKind.Ai,Core.Models.Drawing.AiDrawingAdoptionStatus.Rejected)};
+        long revision=3;int calls=0;var wait=new System.Threading.Tasks.TaskCompletionSource(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        var source=new Moq.Mock<Core.Interfaces.IAiDrawingWriteService>(Moq.MockBehavior.Strict);
+        source.Setup(x=>x.ReadDocumentAsync("MSFT",tab.SelectedTimeFrame.ToCoreTimeFrame(),Moq.It.IsAny<Core.Services.SymbolLookupSnapshot?>(),
+            Moq.It.IsAny<System.Threading.CancellationToken>())).Returns(async()=>
+            {calls++;if(mode=="late")await wait.Task;return new Core.Models.Drawing.AiDrawingDocumentState(1,key,revision,
+                new[]{new Core.Models.Drawing.AiDrawingContextState("Standard",candidates),new Core.Models.Drawing.AiDrawingContextState("ReverseWatch",candidates)});});
+        var ui=new StockAnalyzer.Avalonia.Services.DispatcherService();
+        var state=new Core.Common.DataStorageState(new(mode!="readOnly",mode=="readOnly"?Core.Common.DataStorageReadOnlyReason.DataRootNotWritable:Core.Common.DataStorageReadOnlyReason.None,"fixture",null));
+        using var list=new DrawingObjectsViewModel(ui,aiSource:source.Object,aiAdoption:new(source.Object,ui),storage:state);list.SetChartViewModel(tab);
+        Assert.Equal(0,calls);Assert.False(list.AdoptCandidateCommand.CanExecute(null));
+        var pending=list.ReadCandidatesCommand.ExecuteAsync(null);
+        if(mode=="late"){list.SetChartViewModel(other);wait.SetResult();await pending;Assert.Empty(list.AiCandidates);Assert.Equal(1,calls);return;}
+        await pending;var selected=Assert.Single(list.AiCandidates);Assert.Equal(id,selected.ObjectId);Assert.Empty(list.Items);
+        list.SelectedAiCandidate=selected;
+        if(mode=="readOnly"){Assert.False(list.AdoptCandidateCommand.CanExecute(null));await list.AdoptCandidateCommand.ExecuteAsync(null);}
+        else
+        {
+            Assert.True(list.AdoptCandidateCommand.CanExecute(null));
+            if(mode=="tab")list.SetChartViewModel(other);
+            if(mode=="context"){tab.ChartType=Core.Models.ChartType.Line;Assert.Equal(ChartDrawingContextType.Linear,tab.ObjectManager.CurrentContext);}
+            if(mode=="revision"){revision++;await list.AdoptCandidateCommand.ExecuteAsync(null);}
+        }
+        Assert.False(list.AdoptCandidateCommand.CanExecute(null));Assert.Empty(list.AiCandidates);Assert.Empty(tab.ObjectManager.Objects);Assert.Empty(other.ObjectManager.Objects);
+        Assert.Equal(mode=="revision"?2:1,calls);
+    }
+
     private class TestDrawingObject : IChartObject
     {
         public Guid Id { get; set; } = Guid.NewGuid();

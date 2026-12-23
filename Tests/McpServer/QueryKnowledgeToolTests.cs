@@ -470,6 +470,143 @@ public sealed class QueryKnowledgeToolTests : IDisposable
         _output.WriteLine("Exact edge order/membership/count/decimal and four fixture files unchanged; tolerance=0.");
     }
 
+    [Fact]
+    public async Task ReachedDetails_SameTraversalKeepsBothAcceptedEndpointsButPrunesReturnBranches()
+    {
+        using var provider = Fixture();
+        var source = new RegisteredGateway("AAA", "BBB");
+        var handles = new McpResultHandleStore();
+        string id = handles.Store("test", new[] { "AAA", "BBB" }).ResultId;
+        var tool = CreateTool(provider, source, handles);
+        using var both = JsonDocument.Parse(await Invoke(tool, JsonSerializer.Serialize(new {
+            mode = "relations", symbolsFromResultId = id, direction = "both", storeResult = true,
+            includeReachedEntityDetails = true, limit = 1, minConfidence = 0.8m, valueUnit = "ratio"
+        })));
+        var root = both.RootElement;
+        Assert.Equal("entity:a", root.GetProperty("items")[0].GetProperty("fromEntityId").GetString());
+        Assert.Equal(new[] { "entity:a", "entity:b" }, root.GetProperty("reachedEntities").EnumerateArray()
+            .Select(e => e.GetProperty("entityId").GetString()));
+        Assert.Equal(3, root.GetProperty("reachedEntityCount").GetInt32());
+        Assert.Equal(1, root.GetProperty("unregisteredEntityCount").GetInt32());
+        Assert.Equal(new[] { "AAA", "BBB" }, handles.ResolveSymbols(ResultId(both), 0, 10));
+        Assert.Equal(1, provider.ReadCount);
+        Assert.Equal(1, source.ReadCount);
+        using var single = JsonDocument.Parse(await Invoke(tool,
+            """{"mode":"relations","entityId":"entity:a","direction":"both","maxHops":2,"relationTypes":["supplies"],"includeReachedEntityDetails":true}"""));
+        Assert.DoesNotContain(single.RootElement.GetProperty("reachedEntities").EnumerateArray(),
+            r => r.GetProperty("entityId").GetString() == "entity:a");
+        Assert.True(single.RootElement.GetProperty("traversalStats").GetProperty("cyclePrunedCount").GetInt32() > 0);
+    }
+
+    [Theory]
+    [InlineData("entity:b", "BBB", true, false)]
+    [InlineData("entity:b", "BBB", false, true)]
+    [InlineData("entity:b", "CCC", true, true)]
+    [InlineData("entity:b", "A/B", true, true)]
+    [InlineData("entity:a", "CCC", false, false)]
+    public async Task ReachedDetails_LocalizesNormalizedDuplicateEvidenceEvenOffPage(string id, string key, bool bit, bool fails)
+    {
+        using var fixture = Fixture(); var snap = await fixture.GetSnapshotAsync();
+        var extra = snap.Entities[1] with { EntityId = id, CanonicalSymbol = key, IsRegistered = bit };
+        using var p = new StubProvider(snap with { Entities = snap.Entities.Add(extra) });
+        var h = new McpResultHandleStore(); var t = CreateTool(p, new RegisteredGateway("BBB"), h);
+        const string args = """{"mode":"relations","entityId":"entity:a","direction":"out","offset":99,"storeResult":true,"includeReachedEntityDetails":true}""";
+        if (fails)
+        {
+            Assert.Equal(ToolErrorCodes.DataUnavailable, (await Assert.ThrowsAsync<ToolException>(() => Invoke(t, args))).Code);
+            Assert.Empty(h.SnapshotMostRecentFirst());
+        }
+        else
+        {
+            using var r = JsonDocument.Parse(await Invoke(t, args));
+            Assert.Empty(r.RootElement.GetProperty("reachedEntities").EnumerateArray());
+            Assert.Equal(4, r.RootElement.GetProperty("reachedEntityCount").GetInt32());
+            Assert.Equal(new[] { "BBB" }, h.ResolveSymbols(ResultId(r), 0, 10));
+        }
+    }
+
+    [Fact]
+    public async Task ReachedDetails_EmptyMasterIsKnownFalse_MissingAndInvalidRowsRemainUnknown()
+    {
+        using var fixture = Fixture(); var s = await fixture.GetSnapshotAsync();
+        var rows = s.Entities.SetItem(1, s.Entities[1] with { CanonicalSymbol = "X/Y" });
+        using var p = new StubProvider(s with { Entities = rows.Add(rows[1] with { CanonicalSymbol = null }) });
+        var h = new McpResultHandleStore(); var t = CreateTool(p, new RegisteredGateway(), h);
+        using var r = JsonDocument.Parse(await Invoke(t,"""{"mode":"relations","entityId":"entity:a","direction":"out","storeResult":true,"includeReachedEntityDetails":true}"""));
+        var root = r.RootElement;
+        Assert.Equal(4, root.GetProperty("reachedEntityCount").GetInt32());
+        Assert.Equal(2, root.GetProperty("unregisteredEntityCount").GetInt32());
+        Assert.Equal(2, root.GetProperty("unresolvedEntityCount").GetInt32());
+        var detail = root.GetProperty("reachedEntities").EnumerateArray().ToDictionary(e => e.GetProperty("entityId").GetString()!);
+        Assert.True(detail["entity:b"].GetProperty("dictionaryIsRegistered").GetBoolean());
+        Assert.Equal("no_valid_canonical_symbol", detail["entity:b"].GetProperty("unresolvedReason").GetString());
+        Assert.Equal(JsonValueKind.Null, detail["entity:b"].GetProperty("resolvedSymbol").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detail["entity:b"].GetProperty("isLiveRegistered").ValueKind);
+        Assert.Equal("dictionary_entry_missing", detail["OPAQUE"].GetProperty("unresolvedReason").GetString());
+        Assert.Equal(JsonValueKind.Null, detail["OPAQUE"].GetProperty("dictionaryIsRegistered").ValueKind);
+        Assert.Empty(h.ResolveSymbols(ResultId(r), 0, 10));
+    }
+
+    [Theory]
+    [InlineData(KnowledgeStoreStatus.Missing)]
+    [InlineData(KnowledgeStoreStatus.Corrupt)]
+    [InlineData(KnowledgeStoreStatus.UnsupportedVersion)]
+    public async Task ReachedDetails_RequireEvidenceBeforeReturningMissingRelations(KnowledgeStoreStatus status)
+    {
+        using var fixture = Fixture(status); var s = await fixture.GetSnapshotAsync();
+        using var p = new StubProvider(s with { Relations = s.Relations with { EffectiveStatus = KnowledgeStoreStatus.Missing } });
+        var h = new McpResultHandleStore(); var t = CreateTool(p, new RegisteredGateway(), h);
+        const string args = """{"mode":"relations","entityId":"Q","includeReachedEntityDetails":true}""";
+        Assert.Equal(ToolErrorCodes.DataUnavailable, (await Assert.ThrowsAsync<ToolException>(() => Invoke(t,args))).Code);
+        using var healthy = new StubProvider(s with { EntitiesStatus = KnowledgeStoreStatus.Ok,
+            Relations = s.Relations with { EffectiveStatus = KnowledgeStoreStatus.Missing } });
+        using var ok = JsonDocument.Parse(await Invoke(CreateTool(healthy, new RegisteredGateway(), h),args));
+        Assert.Equal("missing", ok.RootElement.GetProperty("storeStatus").GetString());
+        Assert.Equal(0, ok.RootElement.GetProperty("reachedEntityCount").GetInt32());
+        var broken = new RegisteredGateway(){ MasterUnavailable = true };
+        Assert.Equal(ToolErrorCodes.DataUnavailable, (await Assert.ThrowsAsync<ToolException>(
+            () => Invoke(CreateTool(healthy, broken, h),args))).Code);
+        Assert.Empty(h.SnapshotMostRecentFirst());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReachedDetails_EmptySeedDoesNotReadKnowledge(bool emptySlice)
+    {
+        using var p = Fixture(KnowledgeStoreStatus.Corrupt);
+        var source = new RegisteredGateway();
+        var h = new McpResultHandleStore();
+        string seed = h.Store("fixture", emptySlice ? Array.Empty<string>() : new[] { "OFF" }).ResultId;
+        using var r = JsonDocument.Parse(await Invoke(CreateTool(p, source, h), JsonSerializer.Serialize(new {
+            mode = "relations", symbolsFromResultId = seed, includeReachedEntityDetails = true
+        })));
+        var root = r.RootElement;
+        Assert.Equal("not_checked", root.GetProperty("storeStatus").GetString());
+        Assert.Empty(root.GetProperty("reachedEntities").EnumerateArray());
+        foreach (string k in new[] { "reachedEntityCount", "unregisteredEntityCount", "unresolvedEntityCount" })
+            Assert.Equal(0, root.GetProperty(k).GetInt32());
+        Assert.Equal(0, p.ReadCount); Assert.Equal(emptySlice ? 0 : 1, source.ReadCount);
+    }
+
+    [Fact]
+    public async Task ReachedDetails_RejectOrCancelPreventsPublication()
+    {
+        using var p = Fixture(); var h = new McpResultHandleStore();
+        var t = CreateTool(p, new RegisteredGateway("BBB"), h);
+        using var a = JsonDocument.Parse("""{"mode":"relations","entityId":"entity:a","storeResult":true,"includeReachedEntityDetails":true}""");
+        var first = await t.PrepareResultAsync(a.RootElement, default);
+        Assert.Equal("rejected", first.ForResponseOwner().Complete!(raw =>
+        {
+            Assert.Contains("reachedEntities", raw); return ("rejected", false);
+        }, default));
+        Assert.Empty(h.SnapshotMostRecentFirst());
+        var next = await t.PrepareResultAsync(a.RootElement, default);
+        using var cts = new CancellationTokenSource(); cts.Cancel();
+        var error = Assert.ThrowsAny<OperationCanceledException>(() => next.CompleteDirectCall(cts.Token));
+        Assert.Equal(cts.Token, error.CancellationToken); Assert.Empty(h.SnapshotMostRecentFirst());
+    }
+
     private QueryKnowledgeTool CreateTool(IKnowledgeSnapshotProvider provider, RegisteredGateway gateway, McpResultHandleStore handles) =>
         new(gateway, provider, new RelationGraphQueryService(provider), new StructuredTagQueryService(provider),
             new FileReadOnlyTemplateSource(_tempDir), new EmbeddedRelationPresetCatalog(), handles, new McpLimits());

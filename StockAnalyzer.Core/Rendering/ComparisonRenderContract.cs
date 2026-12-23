@@ -13,7 +13,9 @@ internal sealed record ComparisonRenderSource(
     string CanonicalSymbol,
     ResolvedChartRenderSpec Chart,
     string NativeCurrency,
-    ImmutableArray<ComparisonObservation> Observations);
+    ImmutableArray<ComparisonObservation> Observations,
+    string? Color = null,
+    bool Visible = true);
 
 /// <summary>One shared date/price domain, with original primary/member order and explicit absence per series.</summary>
 internal sealed class PreparedNormalizedComparison(
@@ -26,6 +28,19 @@ internal sealed class PreparedNormalizedComparison(
     internal ChartNormalizationMode Unit { get; } = unit;
     internal IReadOnlyList<DateOnly> Dates { get; } = Array.AsReadOnly(dates);
     internal IReadOnlyList<NormalizedComparisonSeries> Series { get; } = Array.AsReadOnly(series);
+    private readonly Dictionary<int, NormalizedComparisonSeries> _heikinAshi = new();
+    internal NormalizedComparisonSeries DisplayMember(int index)
+    {
+        var raw = Series[index];
+        if (raw.Omission is not null || raw.Chart.ChartType != ChartType.HeikinAshi) return raw;
+        lock (_heikinAshi)
+        {
+            if (!_heikinAshi.TryGetValue(index, out var cached))
+                _heikinAshi[index] = cached = raw with { Authority = NormalizedComparisonSeries.BuildHeikinAshiAuthority(raw.Authority, raw.WindowEnd) };
+            return cached;
+        }
+    }
+
     internal string PrimarySymbol => Series[0].CanonicalSymbol;
     internal string? ErrorCode { get; } = errorCode;
     internal int? GapCount(int memberIndex) => Series[memberIndex].Omission.HasValue
@@ -108,6 +123,9 @@ internal static class ComparisonRenderContract
         // Raw immutable histories are borrowed rather than cloned; future prices are not materialized.
         long payload = checked((long)orderedSources.Length * Unsafe.SizeOf<NormalizedComparisonSeries>()
             + maxVisible * 2L * Unsafe.SizeOf<DateOnly>());
+        foreach (var source in orderedSources)
+            if (source.Chart.ChartType == ChartType.HeikinAshi)
+                payload = checked(payload + source.Observations.Length * (long)Unsafe.SizeOf<ComparisonObservation>());
         if (maxVisible > Array.MaxLength || !budget.TryAcquire(payload, out IDisposable? lease) || lease is null)
             throw new AiChartRenderException(ChartTypeSeriesBuilder.LimitExceededCode, "Shared memory budget refused comparison preparation.");
 
@@ -146,7 +164,14 @@ internal static class ComparisonRenderContract
                     }
                 }
 
-                members[i] = new(source.CanonicalSymbol, source.Chart, source.NativeCurrency, basis, omission, first, last, observations, mode);
+                IndicatorColor? customColor = null;
+                if (source.Color is not null)
+                {
+                    if (!ChartBackgroundSpec.TryParse(source.Color, out var parsed) || !parsed.IsCustomOpaqueHex)
+                        throw new ArgumentException("Comparison member color must be #RRGGBB.", nameof(orderedSources));
+                    customColor = parsed.CustomColor;
+                }
+                members[i] = new(source.CanonicalSymbol, source.Chart, source.NativeCurrency, basis, omission, first, last, observations, mode, customColor, source.Visible);
                 if (omission is null)
                 {
                     for (int j = first; j < last; j++)

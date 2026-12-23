@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using StockAnalyzer.Core.Drawing;
+using StockAnalyzer.Core.Models.Drawing;
 using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services.Drawing;
@@ -51,6 +54,33 @@ public class ChartDrawingRepositoryRevisionTests : IDisposable
 
     private static int PersistedCount(ChartDrawingRepository repo) =>
         repo.LoadPayload(TestTicker, Timeframe)?.Objects.GetValueOrDefault(ChartDrawingContextType.Standard)?.Count ?? 0;
+
+    [Theory][InlineData("user-content")][InlineData("ai-revision")][InlineData("cancel")][InlineData("local-revision")]
+    public async Task GroupQueue_FailedBasesLeaveThreeImagesAndRevisionUntouched(string fault)
+    {
+        string symbol="XG"+Guid.NewGuid().ToString("N")[..10].ToUpperInvariant();
+        var repo=new ChartDrawingRepository();Assert.True(repo.TryResolveDocumentPath(symbol,Timeframe,out var u));
+        string root=Environment.GetEnvironmentVariable(PathDiscovery.UiTestDataRootEnvironmentVariable)??throw new InvalidOperationException("Isolated root required.");
+        Assert.StartsWith(Path.GetFullPath(root)+Path.DirectorySeparatorChar,Path.GetFullPath(u),StringComparison.OrdinalIgnoreCase);
+        var key=new DrawingDocumentKey(symbol,Timeframe);
+        var aiDir=Path.Combine(Path.GetDirectoryName(u)!,"AI");
+        using var ai=new Core.Services.Drawing.AiDrawingWriteService(aiDir);
+        var leaf=Guid.NewGuid();var group=Guid.NewGuid();var epoch=DateTime.UtcNow;
+        var txt=DrawingDeclaration.CaptureText(DrawingStoredPoint.CreateViewportNormalized(.3m,.5m),"fixture",new());
+        var decl=new DrawingDeclaration("group",System.Text.Json.JsonSerializer.SerializeToElement(new {name="G",domain="NormalizedScreenOverlay",
+            transform=new{pivotX=0,pivotY=0,translateX=0,translateY=0,rotationDeg=0,scaleX=1,scaleY=1},children=new[]{new {childId=leaf,isSubgroup=false,domain="NormalizedScreenOverlay"}}}));
+        AiDrawingWriteOperation Op(Guid id,DrawingDeclaration dec)=>new(AiDrawingOperationKind.Create,id,TypeName:dec.TypeName,Evidence:new("fixture","queue",Array.Empty<string>(),null,false,epoch,epoch),Declaration:dec);
+        Assert.Equal(AiDrawingWriteStatus.Succeeded,(await ai.ApplyBatchAsync(symbol,TimeFrame.D1,"Standard",0,"Mcp",new[]{Op(leaf,txt),Op(group,decl)})).Status);
+        var doc=await ai.ReadDocumentAsync(symbol,TimeFrame.D1);var draft=AiDrawingGroupGraph.Draft(doc!,"Standard",group,Array.Empty<Guid>(),epoch);
+        if(fault=="ai-revision")Assert.Equal(AiDrawingWriteStatus.Succeeded,(await ai.ApplyBatchAsync(symbol,TimeFrame.D1,"Standard",1,"Mcp",new[]{Op(Guid.NewGuid(),txt)})).Status);
+        if(fault=="user-content")File.WriteAllText(u,"external bytes");
+        var paths=new[]{u,Path.Combine(aiDir,symbol+".Daily.ai.json"),Path.Combine(aiDir,"audit",symbol+".Daily.audit.jsonl")};
+        string?[] Before()=>paths.Select(p=>File.Exists(p)?Convert.ToBase64String(File.ReadAllBytes(p)):null).ToArray();
+        var before=Before();
+        await Assert.ThrowsAnyAsync<Exception>(async()=>await repo.CommitGroup(key,fault=="local-revision"?1:0,
+            Task.FromResult(GroupAdoptionFileTransaction.Image.Missing),new(2,key,1,null),draft,ai,null,new System.Threading.CancellationToken(fault=="cancel")));
+        Assert.Equal(before,Before());Assert.Equal(0,repo.GetRevision(symbol,Timeframe));Assert.False(File.Exists(u+".group-adopt.swap"));
+    }
 
     [Fact]
     public async Task SavePayloadIfCurrent_MatchingRevision_IsAcceptedAndAdvancesRevision()

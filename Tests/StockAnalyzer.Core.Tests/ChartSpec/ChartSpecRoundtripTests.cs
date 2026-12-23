@@ -213,6 +213,36 @@ public sealed class ChartSpecRoundtripTests
         Assert.Equal(110m, preview.Value.Request.Drawings[0].Points[0].Price);
     }
 
+    [Theory]
+    [InlineData("path")] [InlineData("freehand")] [InlineData("text")]
+    public void DeclarationProjection_RoundtripStrictImageAndNoImplicitWorkspaceDrawings(string key)
+    {
+        var pt=DrawingStoredPoint.CreateViewportNormalized(0.25m,0.75m);
+        var typed=key switch {
+            "path"=>DrawingDeclaration.CapturePath(new(){Commands=new[]{VectorPathCommand.MoveTo(VectorPathPoint.Viewport(.1,.2)),VectorPathCommand.LineTo(VectorPathPoint.Viewport(.8,.9))}}),
+            "freehand"=>DrawingDeclaration.CaptureFreehand(new[]{pt,DrawingStoredPoint.CreateViewportNormalized(.5m,.25m)},StrokeSmoothingSettings.Default),
+            _=>DrawingDeclaration.CaptureText(pt,"研究",new())
+        };
+        var record=new DrawingObjectRecord(Guid.NewGuid(),typed.TypeName+"Object",PanelKey.Main,typed.CoordinateKind,null,null,typed);
+        var doc=new DrawingDocumentState(2,new("MSFT",TimeframeType.Daily),1,new[]{new DrawingContextState(DrawingContextNames.Standard,null,new[]{record})});
+        var w=new WorkspaceSettings{Name="Typed",SelectedTicker="MSFT",SelectedTimeframe="Daily",MaxCandleCount=30,ChartType="Candlestick"};
+        var snap=WorkspaceChartSpecAdapter.CreateDefaultAppearanceSnapshot();
+        var opts=new ChartSpecWorkspaceProjectionOptions(WidthPx:400,HeightPx:240,IncludeSavedDrawings:true);
+        var spec=WorkspaceChartSpecAdapter.FromWorkspace(w,snap,drawings:doc,options:opts).Value!;
+        var ref1=Assert.Single(spec.Drawings);Assert.Equal(typed.Source.GetRawText(),ref1.Declaration!.Source.GetRawText());
+        var j=JsonSerializer.Serialize(spec); var reread=JsonSerializer.Deserialize<ChartSpecV1>(j)!;
+        var image=ChartSpecImageProjector.Project(reread,CreateCandles(30),snap);
+        Assert.True(image.IsSuccess); var draw=Assert.Single(image.Value!.Request.Drawings!);
+        Assert.Equal(AiChartDrawingKind.Declaration,draw.Kind);Assert.Equal(typed.Controls.Count,draw.Points.Count);
+        var rendered=AiChartImageRenderer.Render(image.Value.Request);Assert.True(rendered.Png.Length>0);
+        var strict=WorkspaceChartSpecAdapter.ToWorkspaceSettings(reread,w);Assert.False(strict.IsSuccess);
+        Assert.Equal(WorkspaceChartSpecAdapter.DrawingsNotPersistedReason,Assert.Single(strict.OmittedItems).ReasonCode);
+        var back=WorkspaceChartSpecAdapter.ToWorkspaceSettings(reread,w,ChartSpecProjectionMode.PreviewOmit);Assert.True(back.IsSuccess);
+        Assert.DoesNotContain("declaration",JsonSerializer.Serialize(back.Value,StockAnalyzer.Core.Services.WorkspaceSerializationService.SharedJsonOptions),StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(WorkspaceChartSpecAdapter.FromWorkspace(w,snap,options:opts).Value!.Drawings);
+        Assert.DoesNotContain("declaration",JsonSerializer.Serialize(ref1 with {Declaration=null}),StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void ImageProjector_SameSnapshotProducesDeterministicStyleHash()
     {

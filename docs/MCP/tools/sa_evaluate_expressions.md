@@ -349,6 +349,8 @@ Evaluates a batch of named arithmetic expressions sequentially with optional nam
 
 ## Common Errors
 
+- Only `mat_mul` distinguishes the standard per-axis limit: after both matrix arguments are arrays and all four dimensions are positive Int32 integers, any axis above 16 returns a per-expression `DOMAIN_ERROR` naming that limit, before shape or length checks. It does not fail the whole MCP call. Axes within the limit still require matching inner dimensions, lengths and budgets. Other matrix functions keep their own guards and error reasons; unifying those reasons is a future consideration, not part of this change.
+
 - `INVALID_ARGUMENT`: Missing required argument, wrong type/shape, invalid/duplicate name, or reserved function name used without `allowFunctionNameVariables: true`.
 - `LIMIT_EXCEEDED`: Tool-level request/response cap exceeded (`isError: true`: expression, variable, array, arena, character, count, window, symbol list, or estimated response token bounds); distinct from per-expression `BUDGET_EXCEEDED` (`isError: false`).
 

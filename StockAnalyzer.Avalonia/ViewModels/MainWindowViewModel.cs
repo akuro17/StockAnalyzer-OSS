@@ -204,23 +204,63 @@ public partial class MainWindowViewModel : ViewModelBase,
     private string? _orphanedAttachmentNoticeText;
 
     private string? _selectedTicker;
+    private long _tickerRequest, _timeframeRequest;
+    private TickerSelectedMessage? _ownReplayBroadcast;
+    private bool _applyingDeferredNavigation;
+    private bool NavigationAlive => !_isDisposed && !_isExiting;
+
+    // Parent and child receive the same messenger event independently. Only this lease owns
+    // replay. An earlier child-only request is superseded; any later delivery is idempotent
+    // after the complete parent's operation. Distinct parent slots preserve independent axes.
+    private bool DeferNavigation(ChartObjectManager.AdoptionLease? lease,string slot,
+        long? ticker,long? frame,Action replay)
+    {
+        if(lease is null) return false;
+        if(!IsLatest(ticker,frame)) return true; // an older dispatcher hop must not replace the live request
+        if(ticker.HasValue) lease.Defer(nameof(ChartViewModel.Symbol),static ()=>{},false);
+        if(frame.HasValue) lease.Defer(nameof(ChartViewModel.SelectedTimeFrame),static ()=>{},false);
+        lease.Defer(slot,()=>
+        {
+            if(!NavigationAlive || lease.Closing || !IsLatest(ticker,frame)) return;
+            var wasReplaying=_applyingDeferredNavigation;
+            _applyingDeferredNavigation=true;
+            try { replay(); } finally { _applyingDeferredNavigation=wasReplaying; }
+        },false);
+        return true;
+    }
+    private bool IsLatest(long? ticker,long? frame) =>
+        (!ticker.HasValue || ticker.Value==Volatile.Read(ref _tickerRequest)) &&
+        (!frame.HasValue || frame.Value==Volatile.Read(ref _timeframeRequest));
+
     public string? SelectedTicker
     {
         get => _selectedTicker;
         set
         {
-            if (SetProperty(ref _selectedTicker, value) && value != null)
+            long request=Interlocked.Increment(ref _tickerRequest);
+            if(ChartViewModel.ObjectManager.Adoption is { } lease)
             {
-                ChartViewModel.Symbol = value;
-                _ = ChartViewModel.LoadDataCommand.ExecuteAsync(null);
-                if (!_isApplyingSettings)
-                {
-                    _logger.LogInformation("UI Interaction: Selected ticker changed to {Ticker}.", value);
-                    WeakReferenceMessenger.Default.Send(new TickerSelectedMessage(value));
-                }
-                _layoutSaveScheduler.RequestSave(LayoutChangeReason.SelectionChanged);
+                var selected=value;
+                DeferNavigation(lease,"main-ticker",request,null,()=>SetSelectedTicker(selected,true));return;
             }
+            SetSelectedTicker(value,false);
         }
+    }
+
+    private void SetSelectedTicker(string? value,bool replay)
+    {
+        if (!SetProperty(ref _selectedTicker,value,nameof(SelectedTicker)) || value is null) return;
+        ChartViewModel.Symbol=value;
+        _=ChartViewModel.LoadDataCommand.ExecuteAsync(null);
+        if(!_isApplyingSettings)
+        {
+            _logger.LogInformation("UI Interaction: Selected ticker changed to {Ticker}.",value);
+            var message=new TickerSelectedMessage(value);
+            if(replay) _ownReplayBroadcast=message;
+            try{WeakReferenceMessenger.Default.Send(message);}
+            finally{if(replay) _ownReplayBroadcast=null;}
+        }
+        _layoutSaveScheduler.RequestSave(LayoutChangeReason.SelectionChanged);
     }
 
     public MainWindowViewModel(
@@ -1108,6 +1148,15 @@ public partial class MainWindowViewModel : ViewModelBase,
 
     public void SetTimeframe(TimeframeType timeframe)
     {
+        long request=Interlocked.Increment(ref _timeframeRequest);
+        if(ChartViewModel.ObjectManager.Adoption is { } lease)
+        {
+            var selected=timeframe;DeferNavigation(lease,"main-frame",null,request,()=>ApplyTimeframe(selected));return;
+        }
+        ApplyTimeframe(timeframe);
+    }
+    private void ApplyTimeframe(TimeframeType timeframe)
+    {
         SelectedTimeframe = timeframe;
         ChartViewModel.SelectedTimeFrame = timeframe;
         _layoutSaveScheduler.RequestSave(LayoutChangeReason.SelectionChanged);
@@ -1551,17 +1600,23 @@ public partial class MainWindowViewModel : ViewModelBase,
 
     public void Receive(TickerSelectedMessage message)
     {
-        if (_isApplyingSettings) return; // Guard during startup/reloading
-
-        _dispatcherService.Post(() =>
+        if (_isApplyingSettings || ReferenceEquals(message,_ownReplayBroadcast)) return;
+        long request=Interlocked.Increment(ref _tickerRequest);
+        var atReceipt=ChartViewModel.ObjectManager.Adoption;
+        void Apply()
         {
-            // Sync the local property so CaptureWorkspaceSettings picks it up
-            _selectedTicker = message.Value;
+            _selectedTicker=message.Value;
             OnPropertyChanged(nameof(SelectedTicker));
-
-            ChartViewModel.Symbol = message.Value;
-            _ = ChartViewModel.LoadDataCommand.ExecuteAsync(null);
-            _ = SaveLayoutAsync();
+            ChartViewModel.Symbol=message.Value;
+            _=ChartViewModel.LoadDataCommand.ExecuteAsync(null);
+            _=SaveLayoutAsync();
+        }
+        if(atReceipt is not null && _dispatcherService.CheckAccess() &&
+            DeferNavigation(atReceipt,"main-ticker",request,null,Apply))return;
+        _dispatcherService.Post(()=>
+        {
+            if(!NavigationAlive || (atReceipt is not null && (atReceipt.Closing || !IsLatest(request,null))))return;
+            if(!DeferNavigation(ChartViewModel.ObjectManager.Adoption,"main-ticker",request,null,Apply)) Apply();
         });
     }
 
@@ -1605,23 +1660,33 @@ public partial class MainWindowViewModel : ViewModelBase,
 
     public void Receive(NoteChartJumpRequestedMessage message)
     {
-        if (_isApplyingSettings) return;
-
-        _dispatcherService.Post(() =>
+        if(_isApplyingSettings)return;
+        long ticker=Interlocked.Increment(ref _tickerRequest),frame=Interlocked.Increment(ref _timeframeRequest);
+        var atReceipt=ChartViewModel.ObjectManager.Adoption;
+        void Apply()
         {
-            _selectedTicker = message.Ticker;
+            _selectedTicker=message.Ticker;
             OnPropertyChanged(nameof(SelectedTicker));
-
-            ChartViewModel.Symbol = message.Ticker;
-            ChartViewModel.SelectedTimeFrame = message.Timeframe.ToTimeframeType();
-
-            _ = ChartViewModel.LoadDataCommand.ExecuteAsync(null).ContinueWith(_ =>
+            ChartViewModel.Symbol=message.Ticker;
+            var targetFrame=message.Timeframe.ToTimeframeType();
+            ChartViewModel.SelectedTimeFrame=targetFrame;
+            var load=ChartViewModel.LoadDataCommand.ExecuteAsync(null);
+            _=load.ContinueWith(done=>_dispatcherService.Post(()=>
             {
-                // A second dispatcher hop guarantees this runs after LoadDataInternalAsync's own
-                // internal dispatcher.Post that writes the freshly-fetched Candles (spec section
-                // Section 6.2 "Handling unloaded periods": jump only once loading has actually finished).
-                _dispatcherService.Post(() => ChartViewModel.JumpToAnchorDate(message.AnchorDate, message.Timeframe));
-            }, TaskScheduler.Default);
+                if(!done.IsCompletedSuccessfully || !NavigationAlive || !IsLatest(ticker,frame) ||
+                    (atReceipt is not null && (atReceipt.Closing || ChartViewModel.DrawingEditCoordinator is null)) ||
+                    !ReferenceEquals(ChartViewModel.LoadDataCommand.ExecutionTask,load) ||
+                    !string.Equals(ChartViewModel.Symbol,message.Ticker,StringComparison.OrdinalIgnoreCase) ||
+                    ChartViewModel.SelectedTimeFrame!=targetFrame) return;
+                ChartViewModel.JumpToAnchorDate(message.AnchorDate,message.Timeframe);
+            }),TaskScheduler.Default);
+        }
+        if(atReceipt is not null && _dispatcherService.CheckAccess() &&
+            DeferNavigation(atReceipt,"main-note",ticker,frame,Apply)) return;
+        _dispatcherService.Post(()=>
+        {
+            if(!NavigationAlive || (atReceipt is not null && (atReceipt.Closing || !IsLatest(ticker,frame))))return;
+            if(!DeferNavigation(ChartViewModel.ObjectManager.Adoption,"main-note",ticker,frame,Apply))Apply();
         });
     }
 
@@ -2094,17 +2159,33 @@ public partial class MainWindowViewModel : ViewModelBase,
 
     public void Receive(ChartTimeframeChangedMessage message)
     {
-        if (message.Sender == null || _isExiting) return;
-        if (message.Sender is ChartViewModel senderVm && !senderVm.IsSyncEnabled) return;
-
-        _dispatcherService.Post(() =>
+        if(message.Sender==null || _isExiting || message.Sender is ChartViewModel senderVm && !senderVm.IsSyncEnabled)return;
+        // A main chart echo only mirrors the parent's operation; it must not retire its Note anchor.
+        bool own=ReferenceEquals(message.Sender,ChartViewModel);
+        long request=own?Volatile.Read(ref _timeframeRequest):Interlocked.Increment(ref _timeframeRequest);
+        var atReceipt=ChartViewModel.ObjectManager.Adoption;
+        bool fromReplay=_applyingDeferredNavigation;
+        void Mirror()
         {
-            if (_isExiting) return;
-            if (SelectedTimeframe != message.Value)
+            if(SelectedTimeframe!=message.Value)
             {
-                SelectedTimeframe = message.Value;
+                SelectedTimeframe=message.Value;
                 _layoutSaveScheduler.RequestSave(LayoutChangeReason.SelectionChanged);
             }
+        }
+        void Replay()
+        {
+            if(message.Sender is ChartViewModel sender && !sender.IsSyncEnabled)return;
+            if(!own) ChartViewModel.Receive(message);
+            Mirror();
+        }
+        if(atReceipt is not null && _dispatcherService.CheckAccess() &&
+            DeferNavigation(atReceipt,"main-frame",null,request,Replay))return;
+        _dispatcherService.Post(()=>
+        {
+            if(!NavigationAlive || (fromReplay && !IsLatest(null,request)) ||
+                (atReceipt is not null && (atReceipt.Closing || !IsLatest(null,request))))return;
+            if(!DeferNavigation(ChartViewModel.ObjectManager.Adoption,"main-frame",null,request,Replay))Mirror();
         });
     }
 

@@ -2,6 +2,9 @@ using StockAnalyzer.Core.Services.Export;
 
 namespace StockAnalyzer.McpServer.Tools;
 
+/// <summary>Closed portfolio failure classifications; no user-provided text determines wire values.</summary>
+internal enum PortfolioFailureDetail { LedgerInvalid, NotReady, Busy, Unavailable }
+
 /// <summary>A failure a tool reports to the client as an isError result: a catalogue code, a message, and optionally the argument and a hint.</summary>
 internal sealed class ToolException : Exception
 {
@@ -11,13 +14,15 @@ internal sealed class ToolException : Exception
         string? parameter = null,
         string? hint = null,
         ChartDerivedFromEvidence? derivedFrom = null,
-        string? missingReason = null) : base(message)
+        string? missingReason = null,
+        PortfolioFailureDetail? portfolioFailure = null) : base(message)
     {
         Code = code;
         Parameter = parameter;
         Hint = hint;
         DerivedFrom = derivedFrom;
         MissingReason = missingReason;
+        PortfolioFailure = portfolioFailure;
     }
 
     public string Code { get; }
@@ -29,4 +34,6 @@ internal sealed class ToolException : Exception
     public ChartDerivedFromEvidence? DerivedFrom { get; }
 
     public string? MissingReason { get; }
+
+    public PortfolioFailureDetail? PortfolioFailure { get; }
 }

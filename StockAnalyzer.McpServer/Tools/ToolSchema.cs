@@ -175,6 +175,10 @@ internal sealed class ToolSchema
             writer.WriteBoolean("additionalProperties", true);
         });
 
+    /// <summary>A closed object, or explicit JSON null when the caller selects the default policy.</summary>
+    public ToolSchema NullableObject(string name, ToolSchema inner)
+        => Add(name, false, writer => inner.WriteMembers(writer, nullable: true));
+
     public string Build()
     {
         using var stream = new MemoryStream();
@@ -194,9 +198,13 @@ internal sealed class ToolSchema
     }
 
     /// <summary>The members of the schema object (type, properties, required, additionalProperties) without the surrounding braces.</summary>
-    private void WriteMembers(Utf8JsonWriter writer)
+    private void WriteMembers(Utf8JsonWriter writer, bool nullable = false)
     {
-        writer.WriteString("type", "object");
+        if (nullable)
+        {
+            writer.WriteStartArray("type"); writer.WriteStringValue("object"); writer.WriteStringValue("null"); writer.WriteEndArray();
+        }
+        else writer.WriteString("type", "object");
         if (_properties.Count > 0 || !_additionalProperties)
         {
             writer.WriteStartObject("properties");

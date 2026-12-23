@@ -502,6 +502,10 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
         IScreenerEvaluationContext? evaluationContext = null)
         => ExtractCore(config, candlesOfSideFrame, metadata, secondary, sideFrameBars: true, symbol: symbol, evaluationContext: evaluationContext);
 
+    // Weekly/monthly bar timestamps do not define an AnchoredVWAP anchor date.
+    internal static bool HasUndefinedSideFrameAnchor(ScreenerIndicatorSideConfig config)
+        => config.TimeFrame != TimeFrame.D1 && config.IndicatorType == IndicatorType.AnchoredVWAP;
+
     private decimal? ExtractCore(
         ScreenerIndicatorSideConfig? config,
         IReadOnlyList<CoreCandleData> candles,
@@ -721,7 +725,7 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             return null;
         }
 
-        if (config.TimeFrame != TimeFrame.D1 && config.IndicatorType == IndicatorType.AnchoredVWAP)
+        if (HasUndefinedSideFrameAnchor(config))
         {
             Faults.Warn(ScreenerFaultLog.SiteIndicatorCalculate, $"AnchoredVWAP has no definition on the '{config.TimeFrame}' bars of a side. Failing closed.");
             return null;

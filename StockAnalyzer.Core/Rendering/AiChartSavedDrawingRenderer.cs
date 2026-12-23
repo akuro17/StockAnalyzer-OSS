@@ -13,7 +13,7 @@ internal static class AiChartSavedDrawingRenderer
 {
     private const double MinSegmentLength = 1e-9;
 
-    private readonly record struct Stroke(double X1, double Y1, double X2, double Y2, bool Dashed);
+    internal readonly record struct Stroke(double X1, double Y1, double X2, double Y2, bool Dashed);
 
     private readonly record struct Geometry(IReadOnlyList<AiChartPixelPoint> ControlPoints, IReadOnlyList<Stroke> Strokes);
 
@@ -23,7 +23,9 @@ internal static class AiChartSavedDrawingRenderer
         AiChartPlotTransform transform,
         IReadOnlyList<AiChartDrawing> drawings,
         SKColor drawingColor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<Models.CandleData>? candles = null,
+        Models.PriceScaleType priceScale = Models.PriceScaleType.Linear)
     {
         if (drawings.Count == 0)
         {
@@ -64,6 +66,12 @@ internal static class AiChartSavedDrawingRenderer
             for (int i = 0; i < drawings.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (drawings[i].Declaration is { } declared)
+                {
+                    placements.Add(DrawingDeclarationRenderer.Draw(i,canvas,declared,drawings[i].Points,transform,
+                        new SKRect((float)left,(float)top,(float)right,(float)bottom),candles,priceScale,cancellationToken,drawings[i].UserPaint));
+                    continue;
+                }
                 Geometry geometry = Build(drawings[i], transform, left, right, top, bottom, reach);
                 bool visible = false;
                 for (int s = 0; s < geometry.Strokes.Count; s++)
@@ -227,9 +235,127 @@ internal static class AiChartSavedDrawingRenderer
             controls[i] = new AiChartPixelPoint(AiChartPlotTransform.Snap(x), AiChartPlotTransform.Snap(y));
         }
 
-        var strokes = new List<Stroke>(drawing.Kind == AiChartDrawingKind.ParallelChannel ? 5 : 1);
+        return Build(drawing.Kind,drawing.Extend,drawing.ChannelMode,p,controls,left,right,top,bottom,reach);
+    }
 
-        switch (drawing.Kind)
+    // A cold, detached edge set. GUI hit testing and painting share these same transformed endpoints.
+    internal sealed class GroupEdges
+    {
+        private readonly Stroke[] _edges;
+        internal readonly AiChartPixelPoint[] Controls;
+        internal readonly bool Visible;
+        internal GroupEdges(Stroke[] edges,AiChartPixelPoint[] controls,SKRect clip)
+        {
+            _edges=edges;Controls=controls;
+            foreach(var e in edges) if(Intersects(clip.Left,clip.Top,clip.Right,clip.Bottom,e.X1,e.Y1,e.X2,e.Y2)){Visible=true;break;}
+        }
+        internal bool Hit(double x,double y,double tolerance)
+        {
+            double limit=tolerance*tolerance;
+            foreach(var e in _edges)
+            {
+                double dx=e.X2-e.X1,dy=e.Y2-e.Y1,den=dx*dx+dy*dy;
+                double t=den==0?0:Math.Clamp(((x-e.X1)*dx+(y-e.Y1)*dy)/den,0,1);
+                double px=e.X1+t*dx-x,py=e.Y1+t*dy-y;
+                if(px*px+py*py<=limit)return true;
+            }
+            return false;
+        }
+        internal void Paint(SKCanvas canvas, SKPaint solid,SKPaint centre)
+        {
+            foreach(var s in _edges)
+                canvas.DrawLine((float)s.X1,(float)s.Y1,(float)s.X2,(float)s.Y2,s.Dashed?centre:solid);
+        }
+        internal void FillChannel(SKCanvas canvas,SKPaint fill,SKPath polygon)
+        {
+            if(_edges.Length!=5)return;
+            polygon.Rewind();polygon.MoveTo((float)_edges[0].X1,(float)_edges[0].Y1);
+            for(int i=0;i<3;i++)polygon.LineTo((float)_edges[i].X2,(float)_edges[i].Y2);
+            polygon.Close();canvas.DrawPath(polygon,fill);
+        }
+    }
+
+    internal static GroupEdges BuildGroup(AiChartDrawingKind kind,LineExtendMode extend,ChannelMode mode,ReadOnlySpan<(double X,double Y)> points,SKMatrix matrix,SKRect clip)
+    {
+        int needed=kind switch{AiChartDrawingKind.HorizontalLine or AiChartDrawingKind.VerticalLine=>1,AiChartDrawingKind.ParallelChannel=>3,_=>2};
+        if(points.Length!=needed || !matrix.TryInvert(out var inverse)) throw new ArgumentException("Invalid group geometry or drawing controls.");
+        // The original infinite horizontal/vertical or extended geometry must cover the inverse panel,
+        // not be shortened at the old panel before its rotation.
+        var bounds=inverse.MapRect(clip);
+        return BuildGroupCore(kind,extend,mode,points,bounds,clip,(x,y)=>matrix.MapPoint((float)x,(float)y));
+    }
+
+    // On a log axis no pixel-affine matrix represents price translation. Build the original five
+    // primitives in bar/-price coordinates, clip transformed segments in price units and only then project.
+    internal static GroupEdges BuildLog(AiChartDrawingKind kind,LineExtendMode extend,ChannelMode mode,ReadOnlySpan<(double X,double Y)> local,Models.Drawing.DrawingGroupWorld world,
+        SKRect clip,double first,double last,double minPrice,double maxPrice,Func<double,double> xPx,Func<decimal,double> yPx)
+    {
+        if(!world.Matrix.TryInvert(out var inverse)||!(minPrice>0 && maxPrice>minPrice))throw new ArgumentException("Invalid logarithmic group axis.");
+        var a=inverse.TransformPoint(first,minPrice);var b=inverse.TransformPoint(last,maxPrice);
+        var bounds=new SKRect((float)Math.Min(a.X,b.X),(float)Math.Min(-a.Y,-b.Y),(float)Math.Max(a.X,b.X),(float)Math.Max(-a.Y,-b.Y));
+        SKPoint Project(double x,double y){var pt=world.Matrix.TransformPoint(x,-y);return new((float)xPx(pt.X),(float)yPx((decimal)pt.Y));}
+        Stroke? Segment(Stroke edge)
+        {
+            var p=world.Matrix.TransformPoint(edge.X1,-edge.Y1);var q=world.Matrix.TransformPoint(edge.X2,-edge.Y2);
+            double dx=q.X-p.X,dy=q.Y-p.Y,lo=0,hi=1;
+            if(!ClipEdge(-dx,p.X-first,ref lo,ref hi)||!ClipEdge(dx,last-p.X,ref lo,ref hi)||!ClipEdge(-dy,p.Y-minPrice,ref lo,ref hi)||!ClipEdge(dy,maxPrice-p.Y,ref lo,ref hi))return null;
+            return new(xPx(p.X+lo*dx),yPx((decimal)(p.Y+lo*dy)),xPx(p.X+hi*dx),yPx((decimal)(p.Y+hi*dy)),edge.Dashed);
+        }
+        return BuildGroupCore(kind,extend,mode,local,bounds,clip,Project,Segment);
+    }
+
+    private static GroupEdges BuildGroupCore(AiChartDrawingKind kind,LineExtendMode extend,ChannelMode mode,ReadOnlySpan<(double X,double Y)> points,
+        SKRect bounds,SKRect clip,Func<double,double,SKPoint> project,Func<Stroke,Stroke?>? projectSegment=null)
+    {
+        double reach=AiChartImageStyle.SavedDrawingReachFactor*(bounds.Width+bounds.Height);
+        foreach(var p in points)
+        {
+            if(!double.IsFinite(p.X+p.Y))throw new ArgumentException("Invalid group control.");
+            reach=Math.Max(reach,2*double.Hypot(Math.Max(Math.Abs(p.X-bounds.Left),Math.Abs(p.X-bounds.Right)),Math.Max(Math.Abs(p.Y-bounds.Top),Math.Abs(p.Y-bounds.Bottom))));
+        }
+        var controls=new AiChartPixelPoint[points.Length];
+        for(int i=0;i<points.Length;i++){var p=project(points[i].X,points[i].Y);controls[i]=new(AiChartPlotTransform.Snap(p.X),AiChartPlotTransform.Snap(p.Y));}
+        var geometry=Build(kind,extend,mode,points,controls,bounds.Left,bounds.Right,bounds.Top,bounds.Bottom,reach);
+        var edges=new List<Stroke>(geometry.Strokes.Count);
+        for(int i=0;i<geometry.Strokes.Count;i++)
+        {
+            var s=geometry.Strokes[i];
+            if(projectSegment is not null){if(projectSegment(s) is {} visible)edges.Add(visible);continue;}
+            var a=project(s.X1,s.Y1);var b=project(s.X2,s.Y2);
+            if(!float.IsFinite(a.X+a.Y+b.X+b.Y))throw new ArgumentException("Invalid transformed group geometry.");
+            edges.Add(new(a.X,a.Y,b.X,b.Y,s.Dashed));
+        }
+        return new(edges.ToArray(),controls,clip);
+    }
+
+    internal static AiChartDrawingPlacement DrawGroup(int index,SKCanvas canvas,AiChartPlotTransform tf,SKRect clip,AiChartDrawing item,SKColor color,CancellationToken token,Models.PriceScaleType scale)
+    {
+        token.ThrowIfCancellationRequested();var w=item.GroupWorld!;bool normalized=w.Domain==Models.Drawing.GroupCoordinateDomain.NormalizedScreenOverlay;
+        bool log=!normalized && scale==Models.PriceScaleType.Log;
+        var matrix=normalized?w.ForViewport(clip.Left,clip.Top,clip.Width,clip.Height):log?SKMatrix.Identity:w.ForAxes(tf.CenterXPx((double)-w.WindowStart),tf.YPx(0),tf.BarSpacingPx,tf.YPx(1)-tf.YPx(0));
+        Span<(double X,double Y)> local=stackalloc (double,double)[3];if(item.Points.Count>3)throw new ArgumentException("Invalid group control count.");
+        for(int i=0;i<item.Points.Count;i++)
+        {
+            var p=item.Points[i];
+            if(!normalized && !w.TryData(w.FullTimeMap,p.BarIndex+w.WindowStart,p.Price,out _,out _))throw new ArgumentException("Group exceeds time axis.");
+            local[i]=normalized?(clip.Left+p.BarIndex*clip.Width,clip.Top+(double)p.Price*clip.Height):log?(p.BarIndex+w.WindowStart,-(double)p.Price):(tf.CenterXPx(p.BarIndex),tf.YPx(p.Price));
+        }
+        double start=w.WindowStart-.5;
+        var edges=log?BuildLog(item.Kind,item.Extend,item.ChannelMode,local[..item.Points.Count],w,clip,start,start+clip.Width/tf.BarSpacingPx,(double)tf.ValueAt(clip.Bottom),(double)tf.ValueAt(clip.Top),x=>tf.CenterXPx(x-w.WindowStart),tf.YPx)
+            :BuildGroup(item.Kind,item.Extend,item.ChannelMode,local[..item.Points.Count],matrix,clip);
+        using var solid=new SKPaint{Style=SKPaintStyle.Stroke,IsAntialias=true,Color=item.UserPaint is {} style?new SKColor(style.StrokeArgb):color,
+            StrokeWidth=(float)(item.UserPaint?.StrokeWidthPx??AiChartImageStyle.SavedDrawingWidthPx),StrokeCap=SKStrokeCap.Butt,StrokeJoin=SKStrokeJoin.Round};
+        using var effect=AiChartImageRenderer.DashEffect(AiChartLineStyle.Dash);
+        using var centre=new SKPaint{Style=SKPaintStyle.Stroke,IsAntialias=true,Color=solid.Color,StrokeWidth=solid.StrokeWidth,StrokeCap=SKStrokeCap.Butt,PathEffect=effect};
+        if(edges.Visible)edges.Paint(canvas,solid,centre);
+        return new(index,edges.Controls,edges.Visible);
+    }
+
+    private static Geometry Build(AiChartDrawingKind kind,LineExtendMode extend,ChannelMode mode,ReadOnlySpan<(double X,double Y)> p,AiChartPixelPoint[] controls,double left,double right,double top,double bottom,double reach)
+    {
+        var strokes = new List<Stroke>(kind == AiChartDrawingKind.ParallelChannel ? 5 : 1);
+
+        switch (kind)
         {
             case AiChartDrawingKind.HorizontalLine:
                 strokes.Add(new Stroke(left, p[0].Y, right, p[0].Y, false));
@@ -238,16 +364,16 @@ internal static class AiChartSavedDrawingRenderer
                 strokes.Add(new Stroke(p[0].X, top, p[0].X, bottom, false));
                 break;
             case AiChartDrawingKind.TrendLine:
-                strokes.Add(TrendLine(p[0], p[1], drawing.Extend, reach));
+                strokes.Add(TrendLine(p[0], p[1], extend, reach));
                 break;
             case AiChartDrawingKind.Ray:
                 strokes.Add(Ray(p[0], p[1], reach));
                 break;
             case AiChartDrawingKind.ParallelChannel:
-                Channel(strokes, p[0], p[1], p[2], drawing.ChannelMode);
+                Channel(strokes, p[0], p[1], p[2], mode);
                 break;
             default:
-                throw new ArgumentOutOfRangeException(nameof(drawing), drawing.Kind, "Unknown drawing kind.");
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown drawing kind.");
         }
 
         return new Geometry(controls, strokes);

@@ -34,13 +34,14 @@ internal sealed class DeletePortfolioTransactionTool : IPortfolioWriteTool
     public string? ExampleArgumentsJson =>
         "{\"transactionId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"expectedRevision\":\"0123456789abcdef\"}";
 
-    public string InputSchemaJson => PortfolioWriteToolSupport.AddTransactionRevisionIdentity(ToolSchema.Object()).Build();
+    public string InputSchemaJson => PortfolioWriteToolSupport.AddTransactionRevisionIdentity(ToolSchema.Object()).WithFailureDetails().Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        bool details = PortfolioWriteToolSupport.WantsFailureDetails(arguments);
         Guid id = PortfolioWriteToolSupport.RequiredTransactionId(arguments);
         string expectedRevision = PortfolioWriteToolSupport.RequiredRevision(arguments);
         PortfolioWriteResult result = await _writer.DeleteAsync(id, expectedRevision, _identity.Label, cancellationToken).ConfigureAwait(false);
-        return PortfolioWriteToolSupport.Answer(result);
+        return PortfolioWriteToolSupport.Answer(result, details);
     }
 }

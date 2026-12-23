@@ -207,7 +207,7 @@ public partial class DrawingLayerItemViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDelete))]
     public async System.Threading.Tasks.Task DeleteAsync()
     {
-        if (IsEditLocked) return;
+        if (IsEditLocked || _layerService is DrawingLayerService layers && layers.RefuseGroupLayer(LayerId)) return;
 
         if (_deleteConfirmCallback != null)
         {

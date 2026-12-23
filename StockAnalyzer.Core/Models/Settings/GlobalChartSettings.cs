@@ -11,7 +11,7 @@ using StockAnalyzer.Core.Services.Export;
 namespace StockAnalyzer.Core.Models.Settings;
 
 /// <summary>One ordered member of the opt-in same-axis multi-symbol comparison.</summary>
-public sealed record ComparisonSeriesSettingItem(string Symbol, ChartType ChartType = ChartType.Line);
+public sealed record ComparisonSeriesSettingItem(string Symbol, ChartType ChartType = ChartType.Line, string? Color = null, bool Visible = true);
 
 /// <summary>
 /// Represents global chart configuration settings.
@@ -584,7 +584,8 @@ public sealed record GlobalChartSettings
                 ? item.ChartType
                 : ChartType.Line;
 
-            result.Add(new ComparisonSeriesSettingItem(normalizedSymbol, chartType));
+            string? color = item.Color is not null && StockAnalyzer.Core.Rendering.ChartBackgroundSpec.TryParse(item.Color, out var spec) && spec.IsCustomOpaqueHex ? spec.UppercaseHex : null;
+            result.Add(new ComparisonSeriesSettingItem(normalizedSymbol, chartType, color, item.Visible));
         }
 
         return result;

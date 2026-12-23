@@ -85,6 +85,12 @@ internal static class ImageSavedDrawings
         List<string> notes,
         List<string> warnings)
     {
+        if (barTimes is ComparisonDrawingAxis axis)
+        {
+            var placements=axis.Select(read,endDate,maxDrawings,notes,warnings,out int after);
+            if(after>0) warnings.Add(DrawingAsOfRule.ExcludedWarning(after));
+            return new(placements.Select(p=>new ImageSavedDrawing(p.ObjectId,p.Drawing.Kind.ToString(),p.Drawing,p.Anchors)).ToArray(),after);
+        }
         var chosen = new List<ImageSavedDrawing>();
         if (read.Status == DrawingDocumentReadStatus.NotFound)
         {
@@ -193,15 +199,15 @@ internal static class ImageSavedDrawings
     }
 
     /// <summary>The drawing of a saved object: its control points in bar units of the drawn window (the time map is every loaded bar), with the saved extend and channel modes.</summary>
-    private static ImageSavedDrawing Place(DrawingObjectRecord record, AiChartDrawingKind kind, IReadOnlyList<DateTime> barTimes, int firstDrawnIndex)
+    private static ImageSavedDrawing Place(DrawingObjectRecord record, AiChartDrawingKind kind, IReadOnlyList<DateTime> barTimes, int firstDrawnIndex, List<AiChartDrawingPoint>? projected = null)
     {
         var anchors = new List<(DateTime Time, decimal Price)>(record.Points.Count);
-        var points = new List<AiChartDrawingPoint>(record.Points.Count);
+        var points = projected ?? new List<AiChartDrawingPoint>(record.Points.Count);
         foreach (DrawingStoredPoint point in record.Points)
         {
             DateTime time = DateTime.SpecifyKind(point.UtcTime!.Value, DateTimeKind.Unspecified);
             anchors.Add((time, point.YValue));
-            points.Add(new AiChartDrawingPoint(AiChartTimeAxis.BarPosition(barTimes, time) - firstDrawnIndex, point.YValue));
+            if (projected is null) points.Add(new AiChartDrawingPoint(AiChartTimeAxis.BarPosition(barTimes, time) - firstDrawnIndex, point.YValue));
         }
 
         return new ImageSavedDrawing(
@@ -216,25 +222,5 @@ internal static class ImageSavedDrawings
     }
 
     /// <summary>The kind of drawing a saved object is, or null when the image does not draw it (another type, the panel of an indicator, a non-time axis, a wrong number of points).</summary>
-    private static AiChartDrawingKind? KindOf(DrawingObjectRecord record)
-    {
-        if (record.Panel.Kind != PanelKind.Main
-            || record.CoordinateKind != DrawingCoordinateKind.UtcTime
-            || !DrawingValueCatalog.TryGetStored(record.TypeName, null, out DrawingValueDescriptor descriptor)
-            || record.Points.Count != descriptor.PointCount
-            || record.Points.Any(point => point.Kind != DrawingCoordinateKind.UtcTime || point.UtcTime is null))
-        {
-            return null;
-        }
-
-        return descriptor.Name switch
-        {
-            DrawingValueCatalog.HorizontalLineName => AiChartDrawingKind.HorizontalLine,
-            DrawingValueCatalog.VerticalLineName => AiChartDrawingKind.VerticalLine,
-            DrawingValueCatalog.TrendLineName => AiChartDrawingKind.TrendLine,
-            DrawingValueCatalog.RayName => AiChartDrawingKind.Ray,
-            DrawingValueCatalog.ParallelChannelName => AiChartDrawingKind.ParallelChannel,
-            _ => null,
-        };
-    }
+    private static AiChartDrawingKind? KindOf(DrawingObjectRecord record) => ComparisonDrawingAxis.StoredKind(record);
 }

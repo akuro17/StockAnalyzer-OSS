@@ -10,6 +10,116 @@ namespace StockAnalyzer.Core.Tests.Calculator;
 
 public class DslDualPathExpansionTests
 {
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public DslDualPathExpansionTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+
+    [Theory]
+    [InlineData(false, 511, 16, 16)]
+    [InlineData(false, 512, 16, 16)]
+    [InlineData(true, 1, 1, 1)]
+    [InlineData(true, 250000, 250000, 500)]
+    [InlineData(true, 251000, 251000, 500)]
+    [InlineData(true, 251001, 251001, 501)]
+    [InlineData(true, int.MaxValue, int.MaxValue, 46340)]
+    public void GeneralShape_Query_UsesEffectiveBoundsAndExactIntegerBoundary(bool expanded, int length, int axis, int square)
+    {
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(expanded, length, Math.Max(4096, length)));
+        var actual = limits.GetGeneralMatrixShapeLimits();
+        Assert.Equal(limits.ExpansionMode, actual.ExpansionMode);
+        Assert.Equal(length, actual.EffectiveMaxArrayLength);
+        Assert.Equal(axis, actual.MaxAxisLength);
+        Assert.Equal(square, actual.MaxSquareDimension);
+        long s = actual.MaxSquareDimension;
+        long lower = s * s, upper = (s + 1L) * (s + 1L);
+        Assert.True(lower <= length && (s == axis || length < upper));
+        Assert.Equal(square, Math.Min(axis, (int)Math.Floor(Math.Sqrt(length))));
+        _output.WriteLine($"mode={actual.ExpansionMode}; L={length}; G={axis}; S={s}; lower={lower}; upper={upper}; expectedS={square}; delta={s-square}");
+    }
+
+    [Fact]
+    public void GeneralShape_Query_PropagatesWholeConfigurationValidationBeforeGeometry()
+    {
+        var invalid = CalculatorLimits.Default with { MaxTokens = 0, MaxArrayLength = 0 };
+        var original = Assert.Throws<ArgumentOutOfRangeException>(() => invalid.Validate());
+        var actual = Assert.Throws<ArgumentOutOfRangeException>(() => invalid.GetGeneralMatrixShapeLimits());
+        Assert.Equal(original.ParamName, actual.ParamName);
+        Assert.Equal(original.ActualValue, actual.ActualValue);
+        Assert.Equal(original.Message, actual.Message);
+        _output.WriteLine($"validationParam={actual.ParamName}; actualValue={actual.ActualValue}; delta=0");
+    }
+
+    [Theory]
+    [InlineData(false, 511, 16, 16)]
+    [InlineData(false, 512, 16, 16)]
+    [InlineData(true, 1, 1, 1)]
+    [InlineData(true, 250000, 500, 500)]
+    [InlineData(true, 251000, 500, 502)]
+    [InlineData(true, 251001, 501, 501)]
+    public void GeneralShape_TransposeRunsAtReportedBoundary(bool expanded, int length, int rows, int cols)
+    {
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(expanded, length, Math.Max(4096, 3 * length), 10_000_000));
+        var input = new decimal[rows * cols];
+        for (int i = 0; i < input.Length; i++) input[i] = i;
+        var expr = $"mat_transpose(matrix,{rows},{cols})";
+        var actual = Assert.Single(ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(),
+            new Dictionary<string, IReadOnlyList<decimal>> { ["matrix"] = input },
+            new[] { new ExpressionCalculator.CalculatorBatchItem("t", expr) }, limits));
+        Assert.True(actual.IsOk, actual.Error?.Message);
+        Assert.Equal(input.Length, actual.ArrayValues!.Count);
+        int mismatches = 0;
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+                if (actual.ArrayValues[c * rows + r] != input[r * cols + c]) mismatches++;
+        Assert.Equal(0, mismatches);
+        _output.WriteLine($"expr={expr}; source=0..{input.Length - 1}; returnCount={actual.ArrayValues.Count}; first={actual.ArrayValues[0]}; last={actual.ArrayValues[^1]}; mismatches={mismatches}");
+    }
+
+    [Theory]
+    [InlineData(false, 512, "mat_transpose([1],1,17)", CalculatorErrorCode.DomainError)]
+    [InlineData(true, 20, "mat_transpose([1],1,21)", CalculatorErrorCode.DomainError)]
+    [InlineData(true, 251000, "mat_transpose([1],501,501)", CalculatorErrorCode.DimensionMismatch)]
+    [InlineData(true, 251001, "mat_transpose([1],501,501)", CalculatorErrorCode.DimensionMismatch)]
+    [InlineData(true, 20, "mat_mul([1],5,5,[2],5,1)", CalculatorErrorCode.DimensionMismatch)]
+    [InlineData(true, 20, "mat_mul([1],1,5,[2],5,5)", CalculatorErrorCode.DimensionMismatch)]
+    [InlineData(true, 20, "mat_mul(arr_ones(5),5,1,arr_ones(5),1,5)", CalculatorErrorCode.DimensionMismatch)]
+    [InlineData(true, 2000, "opt_qp(arr_ones(289),v,17,v,v)", CalculatorErrorCode.DomainError)]
+    [InlineData(true, 2000, "opt_lp(v,v,[0],v,v)", CalculatorErrorCode.DimensionMismatch)]
+    [InlineData(true, 2000, "opt_qp_eq(arr_ones(289),v,v,[0],v,v)", CalculatorErrorCode.DimensionMismatch)]
+    public void GeneralShape_ActualFunctionsPreserveShapeAndSolverErrors(bool expanded, int length, string expr, CalculatorErrorCode expected)
+    {
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(expanded, length, Math.Max(4096, length)));
+        var vars = new Dictionary<string, IReadOnlyList<decimal>> { ["v"] = new decimal[17] };
+        var result = Assert.Single(ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(), vars,
+            new[] { new ExpressionCalculator.CalculatorBatchItem("r", expr) }, limits));
+        Assert.Equal(expected, result.Error?.Code);
+        _output.WriteLine($"expr={expr}; L={length}; expected={expected}; actual={result.Error}; delta=0");
+    }
+
+    [Fact]
+    public void GeneralShape_DedicatedExceptionsAndMultiplicationBudgetRemainIndependent()
+    {
+        var items = new[] { new ExpressionCalculator.CalculatorBatchItem("trace", "mat_trace(arange(0,484),22)"),
+            new ExpressionCalculator.CalculatorBatchItem("kron", "mat_kron(arange(0,17),1,17,[2],1,1)"),
+            new ExpressionCalculator.CalculatorBatchItem("multiply", "mat_mul([1,2,3,4],2,2,[5,6,7,8],2,2)") };
+        var results = ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(), new Dictionary<string, IReadOnlyList<decimal>>(), items, CalculatorLimits.Default);
+        Assert.All(results, r => Assert.True(r.IsOk, r.Error?.Message));
+        Assert.Equal(5313m, results[0].ScalarValue); // sum diag = 23*(0+...+21)
+        var kron = results[1].ArrayValues!;
+        Assert.Equal(17, kron.Count);
+        for (int i = 0; i < kron.Count; i++) Assert.Equal(2m * i, kron[i]);
+        Assert.Equal(new decimal[] { 19, 22, 43, 50 }, results[2].ArrayValues);
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(true, 1024, 8192, 32));
+        Assert.Equal(32, limits.GetGeneralMatrixShapeLimits().MaxSquareDimension);
+        var big = new decimal[1024];
+        var expr = "mat_mul(a,32,32,a,32,32)";
+        var result = Assert.Single(ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(),
+            new Dictionary<string, IReadOnlyList<decimal>> { ["a"] = big },
+            new[] { new ExpressionCalculator.CalculatorBatchItem("m", expr) }, limits));
+        Assert.Equal(CalculatorErrorCode.BudgetExceeded, result.Error?.Code);
+        _output.WriteLine($"trace={results[0].ScalarValue}; kron=[{string.Join(",",kron)}]; multiply=[{string.Join(",",results[2].ArrayValues!)}]; expectedMultiply=[19,22,43,50]; delta=0");
+        _output.WriteLine($"expr={expr}; S=32; perArray=1024; doubleScratch=3*1024=3072 (not peak); executionOps=32; actual={result.Error}");
+    }
+
     private static ResolvedPerformanceResources CreateDslBudget(
         bool expandedDslEnabled,
         int dslMaxArrayLength = 2_000,

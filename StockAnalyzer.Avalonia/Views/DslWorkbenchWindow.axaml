@@ -130,7 +130,7 @@
             <Grid Grid.Row="1" ColumnDefinitions="400,*" Margin="16,12">
 
                 <!-- Left Panel: Scrollable Inputs (Row 0) + Fixed-Budget Function Browser (Row 1) -->
-                <Grid Grid.Column="0" RowDefinitions="*,290" Margin="0,0,12,0">
+                <Grid Grid.Column="0" RowDefinitions="*,330" Margin="0,0,12,0">
 
                     <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Margin="0,0,0,10">
                         <StackPanel Spacing="10" Margin="0,0,6,0">
@@ -441,7 +441,7 @@
                             BorderThickness="1"
                             CornerRadius="4"
                             Padding="10">
-                        <Grid RowDefinitions="Auto,Auto,*,Auto">
+                        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
                             <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
                                     <TextBlock Text="{l:Localize DslWorkbench_Functions_Header}"
@@ -462,7 +462,23 @@
                                         Height="28" Padding="10,0"
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                             </Grid>
-                            <Grid Grid.Row="1" ColumnDefinitions="140,*" Margin="0,0,0,6">
+                            <StackPanel Grid.Row="1" Margin="0,0,0,6" Spacing="2">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <TextBlock Grid.Column="0" VerticalAlignment="Center" Margin="0,0,6,0"
+                                               Text="{l:Localize DslWorkbench_CatalogLocaleLabel}"/>
+                                    <TextBox Grid.Column="1" Margin="0,0,6,0"
+                                             AutomationProperties.AutomationId="DslWorkbench_CatalogLocaleInput"
+                                             AutomationProperties.Name="{l:Localize DslWorkbench_CatalogLocaleLabel}"
+                                             Text="{Binding CatalogLocaleInput, Mode=TwoWay}"/>
+                                    <Button Grid.Column="2" Theme="{StaticResource SecondaryButtonStyle}"
+                                            AutomationProperties.AutomationId="DslWorkbench_CatalogLocaleApply"
+                                            Command="{Binding ApplyCatalogLocaleCommand}" Content="{l:Localize Btn_Apply}"/>
+                                </Grid>
+                                <TextBlock AutomationProperties.AutomationId="DslWorkbench_CatalogLocaleMessage"
+                                           IsVisible="{Binding HasCatalogLocaleMessage}" Text="{Binding CatalogLocaleMessage}"
+                                           FontSize="{DynamicResource HelperFontSize}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Grid Grid.Row="2" ColumnDefinitions="140,*" Margin="0,0,0,6">
                                 <ComboBox Grid.Column="0"
                                           ItemsSource="{Binding AvailableFunctionCategories}"
                                           SelectedItem="{Binding SelectedFunctionCategoryOption}"
@@ -474,8 +490,8 @@
                                          AutomationProperties.AutomationId="DslWorkbench_FunctionSearchBox"
                                          Watermark="{l:Localize DslWorkbench_Functions_SearchWatermark}"/>
                             </Grid>
-                            <ListBox Grid.Row="2"
-                                     MinHeight="90"
+                            <ListBox Grid.Row="3"
+                                     MinHeight="75"
                                      Background="{DynamicResource Brush.Background.Primary}"
                                      BorderBrush="{DynamicResource Brush.Border.Primary}"
                                      BorderThickness="1"
@@ -486,6 +502,12 @@
                                 <ListBox.ItemTemplate>
                                     <DataTemplate DataType="calc:CalculatorFunctionInfo">
                                         <Grid ColumnDefinitions="*,Auto">
+                                            <ToolTip.Tip>
+                                                <MultiBinding Converter="{x:Static vm:DslCatalogRowTipConverter.Instance}">
+                                                    <Binding Path="."/>
+                                                    <Binding Path="$parent[Window].((vm:DslWorkbenchViewModel)DataContext).DisplayCatalog"/>
+                                                </MultiBinding>
+                                            </ToolTip.Tip>
                                             <TextBlock Grid.Column="0"
                                                        Text="{Binding Signature}"
                                                        FontSize="{DynamicResource DetailFontSize}"
@@ -507,7 +529,7 @@
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
-                            <Border Grid.Row="3"
+                            <Border Grid.Row="4"
                                     MinHeight="78"
                                     Margin="0,6,0,0"
                                     Background="{DynamicResource Brush.Background.Tertiary}"

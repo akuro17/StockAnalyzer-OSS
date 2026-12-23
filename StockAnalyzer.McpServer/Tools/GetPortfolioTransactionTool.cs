@@ -35,16 +35,17 @@ internal sealed class GetPortfolioTransactionTool : IPortfolioWriteTool
     public string InputSchemaJson => ToolSchema.Object()
         .String(PortfolioWriteToolSupport.TransactionIdArgument, "Id of the transaction (UUID), for example from sa_get_portfolio_summary.", required: true)
         .Boolean(IncludeAnnotationStatusArgument, "Include annotation visibility status. Default false.")
-        .Build();
+        .WithFailureDetails().Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        bool details = PortfolioWriteToolSupport.WantsFailureDetails(arguments);
         Guid id = PortfolioWriteToolSupport.RequiredTransactionId(arguments);
         bool includeAnnotationStatus = ToolArgs.Boolean(arguments, IncludeAnnotationStatusArgument) ?? false;
         PortfolioGetResult result = await _writer.GetAsync(id, cancellationToken).ConfigureAwait(false);
         if (result.Status != PortfolioWriteStatus.Found || result.Item is null)
         {
-            throw PortfolioWriteToolSupport.GetFailure(result.Status);
+            throw PortfolioWriteToolSupport.GetFailure(result.Status, details);
         }
 
         PortfolioReadItem item = result.Item;

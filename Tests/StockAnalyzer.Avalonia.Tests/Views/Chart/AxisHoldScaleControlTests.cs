@@ -1,5 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Avalonia.VisualTree;
+using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Avalonia.Services.Export;
+using StockAnalyzer.Core.Models.Export;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -222,7 +227,11 @@ public class AxisHoldScaleControlTests
         rig.Render();
     }
 
-    private static bool IsHoldActive(ChartBaseControl chart) => chart.IsAxisHoldActive;
+    private static bool IsHoldActive(ChartBaseControl chart)
+    {
+        Assert.Equal(chart.IsAxisHoldActive, !string.IsNullOrEmpty(chart.AxisHoldHint));
+        return chart.IsAxisHoldActive;
+    }
 
     private static bool IsHoldActive(ChartRig rig) => IsHoldActive(rig.Chart);
 
@@ -567,4 +576,174 @@ public class AxisHoldScaleControlTests
     }
 
     #endregion
+}
+
+[Collection("LocalizationSharedState")]
+public class AxisHoldHintHostTests : IDisposable
+{
+    private readonly Xunit.Abstractions.ITestOutputHelper _out;
+    private readonly string _previousLanguage;
+    public AxisHoldHintHostTests(Xunit.Abstractions.ITestOutputHelper output)
+    {
+        _out = output;
+        _previousLanguage = LocalizationManager.Instance.CurrentLanguage;
+        LocalizationManager.Instance.Initialize("en");
+    }
+
+    public void Dispose() => LocalizationManager.Instance.Initialize(_previousLanguage);
+
+    private static void Pump()
+    {
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static byte[] Export(ChartBaseControl chart)
+    {
+        var vm = chart.ViewModel!;
+        var layout = chart.CurrentLayout!.Value;
+        var snapshot = chart.DataCoordinator.CurrentSnapshot;
+        var transform = ChartExportTransformHelper.CreateExportTransform(layout, snapshot, vm.ChartType, vm.Candles,
+            vm.EffectiveIsSubWindowVisible, vm.IsMainWindowVisible, vm.PriceScale, vm.CurrentReverseWatchData);
+        var profile = ChartTypeProfileRegistry.Get(vm.ChartType);
+        var config = profile.CreateRenderConfig(vm, vm.CurrentPrice, snapshot.StartIndex, snapshot.VisibleCandleCount,
+            new StockAnalyzer.Core.Models.Point(0, 0), transform, 1, vm.CurrentReverseWatchData, vm.ComparisonData);
+        return new ChartImageExportService().RenderChartImageAsync(snapshot, layout, transform,
+            new ChartImageExportOptions { Format = ImageExportFormat.Png, IncludeVisualHeader = true, EmbedFileMetadata = true, IncludeCrosshair = false },
+            new StockAnalyzer.Core.Theme.ThemeManager(), new StockAnalyzer.Avalonia.Drawing.ChartObjectManager(),
+            profile.CreateRenderer(), config, vm.ChartType, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = vm.Symbol, GeneratedAt = new DateTime(2026, 12, 22, 1, 2, 3, DateTimeKind.Utc) }).GetAwaiter().GetResult();
+    }
+
+    [AvaloniaFact]
+    public void UnrelatedTextboxAndSecondWindowDoNotStartHold_DetachEndsCurrentSession()
+    {
+        var vm = new ChartViewModel { Candles = AxisScaleInteractionTests.CreateCandles(150) };
+        var chart = new ChartBaseControl { ViewModel = vm };
+        var editor = new TextBox();
+        var root = new DockPanel();
+        DockPanel.SetDock(editor, Dock.Top); root.Children.Add(editor); root.Children.Add(chart);
+        var first = new Window { Width = 600, Height = 400, Content = root };
+        var otherEditor = new TextBox();
+        var other = new Window { Width = 300, Height = 200, Content = otherEditor };
+        try
+        {
+            first.Show(); Pump(); other.Show(); Pump();
+            void TryDigit(Window w, TextBox e)
+            {
+                e.Focus();
+                w.KeyPressQwerty(PhysicalKey.AltLeft, RawInputModifiers.Alt);
+                w.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
+                Assert.Equal(string.Empty, chart.AxisHoldHint);
+                w.KeyReleaseQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt);
+                w.KeyReleaseQwerty(PhysicalKey.AltLeft, RawInputModifiers.None);
+            }
+            TryDigit(other, otherEditor);
+            first.Activate(); TryDigit(first, editor);
+            Assert.True(chart.Focus());
+            first.KeyPressQwerty(PhysicalKey.AltLeft, RawInputModifiers.Alt);
+            first.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
+            Assert.NotEmpty(chart.AxisHoldHint);
+            root.Children.Remove(chart); Pump();
+            Assert.Empty(chart.AxisHoldHint);
+        }
+        finally { other.Close(); first.Close(); Pump(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, "ja")]
+    [InlineData(false, "en")]
+    [InlineData(true, "ja")]
+    [InlineData(true, "en")]
+    public void BothHosts_LocalizeLiveSessionWithoutInputLayoutOrPngChanges(bool main, string lang)
+    {
+        var loc = LocalizationManager.Instance;
+        var previous = loc.CurrentLanguage;
+        loc.Initialize(lang);
+        Window? window = null;
+        try
+        {
+            // No application lifetime or MainWindowViewModel is used; only the real host XAML and synthetic candles.
+            var vm = new ChartViewModel { Candles = AxisScaleInteractionTests.CreateCandles(150) };
+            Control host;
+            if (main) { window = new StockAnalyzer.Avalonia.Views.MainWindow(); host = window; }
+            else { host = new ChartView { DataContext = vm }; window = new Window { Content = host }; }
+            var chart = host.FindControl<ChartBaseControl>("ChartControl")!;
+            chart.ViewModel = vm;
+            window.Width = 1160; window.Height = 760; window.Show(); Pump(); Pump();
+            var overlay = host.FindControl<ContentControl>("AxisHoldHintOverlay")!;
+            var toggle = host.GetVisualDescendants().OfType<global::Avalonia.Controls.Primitives.ToggleButton>()
+                .Single(c => global::Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "Chart_AutoFitToggleButton");
+            var tip = Assert.IsType<string>(ToolTip.GetTip(toggle));
+            Assert.Equal(loc.Get("PriceScale_AutoFitTooltip"), tip);
+            foreach (var digit in new[] { "Alt+1", "Alt+2", "Alt+3" }) Assert.Contains(digit, tip);
+            Assert.False(overlay.IsVisible);
+            Assert.False(overlay.IsHitTestVisible);
+            Assert.False(overlay.Focusable);
+            var oldBounds = chart.Bounds;
+            var oldPlot = chart.CurrentLayout!.Value.ChartArea;
+            Assert.True(oldPlot.Width > 0);
+            Assert.True(chart.Focus());
+            window.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Control); Pump();
+            Assert.False(overlay.IsVisible);
+            // Setting Symbol would start an asynchronous load in the design-time MockDataService. Keep the
+            // default symbol so the explicit OHLC input is the only source throughout this pixel comparison.
+            var beforeSnapshot = chart.DataCoordinator.CurrentSnapshot;
+            var byDate = vm.Candles.ToDictionary(c => c.Timestamp);
+            Assert.Equal(150, byDate.Count);
+            Assert.NotEmpty(beforeSnapshot.Candles);
+            foreach (var c in beforeSnapshot.Candles) Assert.Equal(byDate[c.Timestamp], c);
+            Assert.Equal(100m, vm.Candles[0].Open);
+            _out.WriteLine($"before: index={beforeSnapshot.StartIndex}, count={beforeSnapshot.VisibleCandleCount}, min={beforeSnapshot.MinPrice}, max={beforeSnapshot.MaxPrice}");
+            var pngBefore = Export(chart);
+            window.KeyPressQwerty(PhysicalKey.AltLeft, RawInputModifiers.Alt);
+            window.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
+            var label = overlay.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "AxisHoldHintText");
+            void Check(string key)
+            {
+                Assert.True(overlay.IsVisible);
+                Assert.Equal(loc.Get(key), label.Text);
+                Assert.True(chart.IsFocused);
+                Assert.Equal(oldBounds, chart.Bounds);
+                Assert.Equal(oldPlot, chart.CurrentLayout!.Value.ChartArea);
+                Assert.Equal(global::Avalonia.Media.TextWrapping.Wrap, label.TextWrapping);
+                Assert.True(label.Bounds.Width <= overlay.Bounds.Width);
+            }
+            Check("AxisHold_HintX");
+            var duringSnapshot = chart.DataCoordinator.CurrentSnapshot;
+            _out.WriteLine($"armed: index={duringSnapshot.StartIndex}, count={duringSnapshot.VisibleCandleCount}, min={duringSnapshot.MinPrice}, max={duringSnapshot.MaxPrice}");
+            Assert.Equal(beforeSnapshot.StartIndex, duringSnapshot.StartIndex);
+            Assert.Equal(beforeSnapshot.VisibleCandleCount, duringSnapshot.VisibleCandleCount);
+            Assert.Equal(beforeSnapshot.MinPrice, duringSnapshot.MinPrice);
+            Assert.Equal(beforeSnapshot.MaxPrice, duringSnapshot.MaxPrice);
+            var pngDuring = Export(chart);
+            using var first = SkiaSharp.SKBitmap.Decode(pngBefore);
+            using var second = SkiaSharp.SKBitmap.Decode(pngDuring);
+            Assert.Equal(first.Width, second.Width); Assert.Equal(first.Height, second.Height);
+            Assert.True(first.Width > 0 && first.Height > 0);
+            var oldPixels = first.Pixels; var newPixels = second.Pixels;
+            Assert.Equal(oldPixels.Length, newPixels.Length);
+            int delta = 0, firstDiff = -1;
+            for (int i = 0; i < oldPixels.Length; i++) if (oldPixels[i] != newPixels[i]) { if (delta++ == 0) firstDiff = i; }
+            Assert.True(delta == 0, $"Pixel differences={delta}; first index={firstDiff}, width={first.Width}.");
+            Assert.True(first.Pixels.Any(p => p != first.GetPixel(0, 0)));
+            window.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintX");
+            window.KeyPressQwerty(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
+            loc.Initialize(lang == "ja" ? "en" : "ja"); Pump(); Check("AxisHold_HintY");
+            window.KeyPressQwerty(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            // Real chart pointer goes through the visible overlay; no delta changes the view in this display-only test.
+            var pos = chart.TranslatePoint(new Point(oldPlot.Center.X, oldPlot.Center.Y), window)!.Value;
+            window.MouseDown(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            window.MouseUp(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            window.KeyReleaseQwerty(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump();
+            Assert.False(overlay.IsVisible);
+            window.KeyPressQwerty(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
+            vm.PriceScale = PriceScaleType.Log; Pump();
+            Assert.False(overlay.IsVisible);
+            chart.OnAxisHoldWindowDeactivated(window, EventArgs.Empty);
+            Assert.False(overlay.IsVisible);
+            _out.WriteLine($"host={host.GetType().Name} initialLocale={lang}; tip={tip}; states=Idle,X,X-repeat,Y,Y-locale-switch,XY,Dragging,Armed,Idle,Y,invalid-context/Idle; chartBounds={oldBounds}; raster={first.Width}x{first.Height}; decodedByteDifferences=0; pngMetadataClock=2026-12-22T01:02:03Z");
+        }
+        finally { window?.Close(); Pump(); loc.Initialize(previous); }
+    }
 }

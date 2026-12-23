@@ -72,6 +72,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     // Repository revision of the drawings file this instance last loaded or saved for the current owner key.
     // A different repository revision means another tab persisted in the meantime (this instance is stale).
     private long _drawingsBaseRevision;
+    private Task<Core.Drawing.GroupAdoptionFileTransaction.Image> _groupBaseImage=Task.FromResult(Core.Drawing.GroupAdoptionFileTransaction.Image.Missing);
+    private Services.Drawing.DrawingDocumentSession? _activeDrawingSession;
     private Services.Drawing.DrawingDocumentSession? _syntheticDrawingSession;
     private bool _hasLeftSyntheticOwner;
     private Core.Services.SymbolLookupSnapshot? _currentLookupSnapshot;
@@ -106,17 +108,62 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     [ObservableProperty]
     private Core.Theme.IThemeManager _themeManager = default!;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TabHeaderText))]
     private string _symbol = StockAnalyzer.Core.ChartConstants.DefaultSymbol;
+    public string Symbol
+    {
+        get=>_symbol;
+        set
+        {
+            if (ObjectManager.Adoption is { } pending)
+            {
+                var requested=value;pending.Defer(nameof(Symbol),()=>{if(!_isDisposed) Symbol=requested;},false);
+                return;
+            }
+            if(_symbol==value) return;
+            OnPropertyChanging(nameof(Symbol));_symbol=value;OnSymbolChanged(value);
+            OnPropertyChanged(nameof(Symbol));OnPropertyChanged(nameof(TabHeaderText));
+        }
+    }
 
-
-    [ObservableProperty]
     private TimeframeType _selectedTimeFrame = TimeframeType.Daily;
+    public TimeframeType SelectedTimeFrame
+    {
+        get=>_selectedTimeFrame;
+        set
+        {
+            if (ObjectManager.Adoption is { } pending)
+            {
+                var requested=value;bool fromSync=_isReceivingTimeframeSync;
+                pending.Defer(nameof(SelectedTimeFrame),()=>{
+                    if(_isDisposed || (fromSync && !IsSyncEnabled)) return;
+                    bool wasSync=_isReceivingTimeframeSync;_isReceivingTimeframeSync=fromSync;
+                    try { SelectedTimeFrame=requested; } finally { _isReceivingTimeframeSync=wasSync; }
+                },false);
+                return;
+            }
+            if(_selectedTimeFrame==value) return;
+            OnPropertyChanging(nameof(SelectedTimeFrame));_selectedTimeFrame=value;OnSelectedTimeFrameChanged(value);
+            OnPropertyChanged(nameof(SelectedTimeFrame));
+        }
+    }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TabHeaderText))]
     private ChartType _chartType = ChartType.Candlestick;
+    public ChartType ChartType
+    {
+        get=>_chartType;
+        set
+        {
+            if (ObjectManager.Adoption is { } pending)
+            {
+                var requested=value;pending.Defer(nameof(ChartType),()=>{if(!_isDisposed) ChartType=requested;},false);
+                return;
+            }
+            if(_chartType==value) return;
+            OnChartTypeChanging(_chartType,value);
+            OnPropertyChanging(nameof(ChartType));_chartType=value;OnChartTypeChanged(value);
+            OnPropertyChanged(nameof(ChartType));OnPropertyChanged(nameof(TabHeaderText));
+        }
+    }
 
     public string TabHeaderText => ComputeTabHeaderLabel();
 
@@ -205,6 +252,13 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// sa_analysis_report_VolumeProfile_PostImplementation_StrictReview_20260914.md).
     /// </summary>
     public long DataRevision { get; private set; }
+
+    internal Services.Export.ExportViewport ExportViewport { get; set; }
+    internal IReadOnlyList<CoreCandleData>? ExportLookback => _extendedCalculationCandles;
+    internal int ExportLookbackCount => _extendedLookbackBarCount;
+    internal string? ExportUniverseGroup => _clickedUniverseGroupId;
+    internal static List<string> ExportComparisonSymbols(IEnumerable<CoreIndicatorSettings> settings)
+        => ExtractComparisonSymbols(settings);
 
     [ObservableProperty]
     private IReadOnlyList<CoreCandleData>? _convertedKagiCandles;
@@ -526,6 +580,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public void Receive(TickerSelectedMessage message)
     {
+        if(ObjectManager.Adoption is { } pending && IsSyncEnabled)
+        { var request=message; pending.Defer(nameof(Symbol),()=>{if(!_isDisposed) Receive(request);},false);return; }
         if (IsSyncEnabled && !string.IsNullOrEmpty(message.Value) && !string.Equals(Symbol, message.Value, StringComparison.OrdinalIgnoreCase))
         {
             Symbol = message.Value;
@@ -588,6 +644,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public void Receive(ChartTimeframeChangedMessage message)
     {
+        if(ObjectManager.Adoption is { } pending && !ReferenceEquals(message.Sender,this) && IsSyncEnabled)
+        { var request=message; pending.Defer(nameof(SelectedTimeFrame),()=>{if(!_isDisposed) Receive(request);},false);return; }
         if (ReferenceEquals(message.Sender, this)) return;
         if (!IsSyncEnabled) return;
         if (message.Sender is ChartViewModel senderVm && !senderVm.IsSyncEnabled) return;
@@ -839,6 +897,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public void Dispose()
     {
+        if(ObjectManager.Adoption is { } pending) { pending.RequestClose(Dispose);return; }
         // Repeat-safe: only the first caller runs the teardown below; later calls touch no resource.
         if (Interlocked.Exchange(ref _disposeClaimed, 1) != 0) return;
 
@@ -957,7 +1016,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// Triggered by CommunityToolkit.Mvvm when the Symbol property changes.
     /// Ensures that the new base symbol is not present in the comparison targets.
     /// </summary>
-    partial void OnSymbolChanged(string value)
+    private void OnSymbolChanged(string value)
     {
         ClearIndicatorSoftWarning();
         ResetMainYScale();
@@ -1545,7 +1604,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     {
                         if (_analysisPipelineService is Core.Services.Analysis.AnalysisPipelineService diagPipeline)
                         {
-                            var diagRun = await diagPipeline.CalculateIndicatorsWithDiagnosticsAsync(
+                            var diagRun = await diagPipeline.CalculateChartIndicatorsWithDiagnosticsAsync(
                                 targetCandles,
                                 pipelineSettings,
                                 secondaryCandlesBySymbol,
@@ -1863,6 +1922,176 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     private int _comparisonCalcId = 0;
     private int _sameAxisComparisonCalcId = 0;
+    // The editor lives on this tab only; target selections are never written to indicator/global/workspace settings.
+    private readonly Dictionary<string,string> _comparisonIndicatorTargets = new(StringComparer.Ordinal);
+    [ObservableProperty] private CoreIndicatorSettings? _comparisonEditIndicator;
+    [ObservableProperty] private Core.Models.Settings.ComparisonSeriesSettingItem? _comparisonEditMember;
+    private int _comparisonOutputGeneration;
+    private static readonly IReadOnlyDictionary<string,IIndicatorResult> EmptyComparisonOutputs = new Dictionary<string,IIndicatorResult>();
+    internal IReadOnlyDictionary<string,IIndicatorResult> ComparisonOutputs { get; private set; } = EmptyComparisonOutputs;
+
+    [RelayCommand]
+    private void ApplyComparisonIndicatorTarget()
+    {
+        if (ComparisonEditIndicator is not { } setting) return;
+        SetComparisonIndicatorTarget(setting.Id, ComparisonEditMember?.Symbol);
+    }
+
+    internal void SetComparisonIndicatorTarget(string id, string? requested)
+    {
+        if (!IsSameAxisComparisonEnabled || _sameAxisComparisonPrepared is not { } cmp) return;
+        if (requested is null) _comparisonIndicatorTargets.Remove(id);
+        else
+        {
+            try { _ = Core.Rendering.ComparisonMemberProjection.MemberIndex(cmp,requested); }
+            catch (ArgumentException ex) { IndicatorSoftWarningText = ex.Message; HasIndicatorSoftWarning = true; return; }
+            _comparisonIndicatorTargets[id] = requested;
+        }
+        _ = RefreshComparisonOutputsAsync();
+    }
+
+    partial void OnIndicatorResultsChanged(IReadOnlyDictionary<string,IIndicatorResult>? value)
+    {
+        if (IsSameAxisComparisonEnabled) _ = RefreshComparisonOutputsAsync();
+    }
+
+    [ObservableProperty] private bool _comparisonIncludeSavedDrawings;
+    [ObservableProperty] private Core.Models.Settings.ComparisonSeriesSettingItem? _comparisonDrawingMember;
+    private string? _comparisonDrawingRequest;
+    private int _comparisonDrawingGeneration;
+    internal Core.ReadOnly.IReadOnlyDrawingDocumentSource? ComparisonDrawingSource { get; set; }
+    internal IReadOnlyList<Core.Rendering.ComparisonDrawingAxis.Placed> ComparisonSavedDrawings { get; private set; } = Array.Empty<Core.Rendering.ComparisonDrawingAxis.Placed>();
+
+    [RelayCommand]
+    private Task ApplyComparisonDrawingTargetAsync() => SetComparisonDrawingRequestAsync(ComparisonIncludeSavedDrawings,ComparisonDrawingMember?.Symbol);
+
+    internal Task SetComparisonDrawingRequestAsync(bool include,string? target)
+    {
+        if ((!IsSameAxisComparisonEnabled && target is not null) || (!include && target is not null) || (include && IsSameAxisComparisonEnabled && target is null))
+        {
+            IndicatorSoftWarningText="Comparison saved drawings require enabled inclusion and one explicit comparison target.";HasIndicatorSoftWarning=true;
+            return Task.CompletedTask;
+        }
+        if (target is not null && _sameAxisComparisonPrepared is { } current)
+        {
+            try { _=Core.Rendering.ComparisonMemberProjection.MemberIndex(current,target); }
+            catch(ArgumentException ex){IndicatorSoftWarningText=ex.Message;HasIndicatorSoftWarning=true;return Task.CompletedTask;}
+        }
+        _comparisonDrawingRequest=target;
+        return RefreshComparisonDrawingsAsync();
+    }
+
+    private Task RefreshComparisonDrawingsAsync()
+    {
+        int generation=Interlocked.Increment(ref _comparisonDrawingGeneration);
+        ComparisonSavedDrawings=Array.Empty<Core.Rendering.ComparisonDrawingAxis.Placed>();
+        if (_isDisposed || !IsSameAxisComparisonEnabled || _sameAxisComparisonPrepared is not {ErrorCode:null} cmp || _comparisonDrawingRequest is not {} target || cmp.Dates.Count==0)
+            return Task.CompletedTask;
+        int index;
+        try{index=Core.Rendering.ComparisonMemberProjection.MemberIndex(cmp,target);}
+        catch(ArgumentException ex){IndicatorSoftWarningText=ex.Message;HasIndicatorSoftWarning=true;return Task.CompletedTask;}
+        var owner=cmp.Series[index].CanonicalSymbol; var tf=SelectedTimeFrame.ToCoreTimeFrame(); var cut=cmp.Dates[^1];
+        return LoadAsync();
+        async Task LoadAsync()
+        {
+            var notes=new List<string>();var warnings=new List<string>();IReadOnlyList<Core.Rendering.ComparisonDrawingAxis.Placed> result=Array.Empty<Core.Rendering.ComparisonDrawingAxis.Placed>();
+            try
+            {
+                var source=ComparisonDrawingSource ?? Core.ReadOnly.FileReadOnlyDrawingDocumentSource.ForApplicationData();
+                var doc=await source.ReadAsync(owner,tf).ConfigureAwait(false);
+                var axis=new Core.Rendering.ComparisonDrawingAxis(cmp,index);
+                result=axis.Select(doc,cut,Core.Services.Export.ChartBatchExportLimits.GuiDefaults.MaxImageSavedDrawings,notes,warnings,out int after);
+                if(after>0)warnings.Add(FormattableString.Invariant($"{after} saved drawings omitted after endDate."));
+            }
+            catch(Exception ex) when(ex is not OperationCanceledException){warnings.Add(ex.Message);}
+            _dispatcherService.Post(() =>
+            {
+                if(_isDisposed || generation!=_comparisonDrawingGeneration || !ReferenceEquals(cmp,_sameAxisComparisonPrepared))return;
+                ComparisonSavedDrawings=result;
+                if(notes.Count+warnings.Count>0){IndicatorSoftWarningText=string.Join(" ",notes.Concat(warnings));HasIndicatorSoftWarning=true;}
+                RequestRender(RenderReason.DataChanged);
+            });
+        }
+    }
+
+    internal Task RefreshComparisonOutputsAsync()
+    {
+        int generation = Interlocked.Increment(ref _comparisonOutputGeneration);
+        ComparisonOutputs = EmptyComparisonOutputs;
+        if (_isDisposed || _sameAxisComparisonPrepared is not { ErrorCode:null } cmp || !IsSameAxisComparisonEnabled)
+            return Task.CompletedTask;
+        var settings = Indicators.Where(s=>s.IsEnabled).Select(s=>s.Snapshot()).ToArray();
+        if (settings.Length == 0) return Task.CompletedTask;
+        var targets = new Dictionary<string,string>(_comparisonIndicatorTargets,StringComparer.Ordinal);
+        var frame = SelectedTimeFrame.ToCoreTimeFrame();
+        var pipeline = _analysisPipelineService;
+        var dispatcher = _dispatcherService;
+        return Task.Run(async () =>
+        {
+            var output = new Dictionary<string,IIndicatorResult>(StringComparer.Ordinal);
+            var warnings = new List<string>();
+            try
+            {
+                var owners = settings.ToDictionary(s=>s.Id,s=>Core.Rendering.ComparisonMemberProjection.MemberIndex(cmp,targets.GetValueOrDefault(s.Id)),StringComparer.Ordinal);
+                var byId = settings.ToDictionary(s=>s.Id,StringComparer.Ordinal);
+                foreach (var s in settings)
+                {
+                    foreach (string? source in new[]{s.SourceIndicatorId,s.DynamicPeriodIndicatorId})
+                        if (!string.IsNullOrEmpty(source) && owners.TryGetValue(source,out int owner) && owner != owners[s.Id])
+                            throw new ArgumentException("Comparison indicator chains require one member.");
+                }
+                Core.Models.Indicators.ComparisonIndicatorTransformKind Upstream(CoreIndicatorSettings s, HashSet<string> seen)
+                {
+                    if (string.IsNullOrWhiteSpace(s.SourceIndicatorId)) return Core.Models.Indicators.ComparisonIndicatorTransformKind.PriceLevel;
+                    if (!seen.Add(s.Id) || !byId.TryGetValue(s.SourceIndicatorId,out var source) || source.TypeEnum is not { } type)
+                        return Core.Models.Indicators.ComparisonIndicatorTransformKind.Unknown;
+                    return Core.Models.Indicators.IndicatorOutputUnitCatalog.ClassifyForComparison(type,
+                        string.IsNullOrWhiteSpace(s.SourceOutputSeriesName) ? Core.Models.Indicators.IndicatorResult.MainSeriesName : s.SourceOutputSeriesName,
+                        source.IsOverlay,Upstream(source,seen));
+                }
+                foreach (var group in settings.GroupBy(s=>owners[s.Id]))
+                {
+                    if (generation != Volatile.Read(ref _comparisonOutputGeneration)) return;
+                    var member=cmp.Series[group.Key];
+                    if (member.Omission is not null || member.Basis is not { } basis) { warnings.Add($"Comparison member '{member.CanonicalSymbol}' has no valid basis.");continue; }
+                    var bars=Core.Rendering.ComparisonMemberProjection.SourceCandles(member);
+                    var idx=Core.Rendering.ComparisonMemberProjection.BuildIndices(cmp.Dates,member);
+                    var raw=pipeline is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tf
+                        ? await tf.CalculateIndicatorsAsync(bars,group,null,frame,cmp.Dates.Count==0 ? null : cmp.Dates[^1],CancellationToken.None).ConfigureAwait(false)
+                        : await pipeline.CalculateIndicatorsAsync(bars,group).ConfigureAwait(false);
+                    foreach (var s in group)
+                    {
+                        if (s.TypeEnum is not { } type || !raw.TryGetValue(s.Id,out var result) || !result.IsSuccessful)
+                        { warnings.Add($"Comparison indicator '{s.Id}' has no successful result.");continue; }
+                        var series = new Dictionary<string,IReadOnlyList<decimal?>>(StringComparer.OrdinalIgnoreCase);
+                        var upstream = Upstream(s,new HashSet<string>(StringComparer.Ordinal));
+                        foreach (string name in result.SeriesNames)
+                        {
+                            var kind = Core.Models.Indicators.IndicatorOutputUnitCatalog.ClassifyForComparison(type,name,s.IsOverlay,upstream);
+                            if (kind == Core.Models.Indicators.ComparisonIndicatorTransformKind.Unknown)
+                                throw new ArgumentException($"Indicator '{s.Id}' output '{name}' has an unsupported same-axis unit.");
+                            if (result.GetSeries(name) is not { } source) continue;
+                            if (Core.Rendering.ComparisonMemberProjection.TryScale(source,idx,basis.Close,cmp.Unit,kind,out var values,out _)) series[name]=values;
+                            else warnings.Add(Core.Rendering.ComparisonMemberProjection.OverflowWarning(s.Id,name));
+                        }
+                        if (series.Count==0) continue;
+                        var projected=Core.Models.Indicators.IndicatorResult.Success(series);
+                        projected.ApplyMetadata(s.DisplayName??s.Id); output[s.Id]=projected;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { output.Clear();warnings.Add(ex.Message); }
+            dispatcher.Post(() =>
+            {
+                if (_isDisposed || generation!=_comparisonOutputGeneration || !ReferenceEquals(cmp,_sameAxisComparisonPrepared)) return;
+                ComparisonOutputs=output;
+                if(warnings.Count>0){IndicatorSoftWarningText=string.Join(" ",warnings);HasIndicatorSoftWarning=true;}
+                RequestRender(RenderReason.DataChanged);
+            });
+        });
+    }
+
     private bool _isSyncingSameAxisSeries = false;
     private Core.Rendering.PreparedNormalizedComparison? _sameAxisComparisonPrepared;
 
@@ -1966,7 +2195,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     {
                         SameAxisComparisonSeries.Add(new Core.Models.Settings.ComparisonSeriesSettingItem(
                             item.Symbol.Trim().ToUpperInvariant(),
-                            item.ChartType));
+                            item.ChartType, item.Color, item.Visible));
                     }
                 }
             }
@@ -1993,6 +2222,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         if (!ReferenceEquals(previous, prepared))
         {
             previous?.Dispose();
+            _ = RefreshComparisonOutputsAsync();
+            _ = RefreshComparisonDrawingsAsync();
         }
     }
 
@@ -2015,8 +2246,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 return;
             }
 
-            ChartType preservedPrimaryType = SameAxisComparisonSeries[0].ChartType;
-            SameAxisComparisonSeries[0] = new Core.Models.Settings.ComparisonSeriesSettingItem(canonical, preservedPrimaryType);
+            SameAxisComparisonSeries[0] = SameAxisComparisonSeries[0] with { Symbol = canonical };
             for (int i = SameAxisComparisonSeries.Count - 1; i >= 1; i--)
             {
                 if (string.Equals(SameAxisComparisonSeries[i].Symbol, canonical, StringComparison.OrdinalIgnoreCase))
@@ -2095,7 +2325,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             }
 
             string currency = currencies != null && currencies.TryGetValue(entry.Symbol, out var cur) ? cur : string.Empty;
-            sources.Add(new Core.Rendering.ComparisonRenderSource(entry.Symbol, spec, currency, obsBuilder.MoveToImmutable()));
+            sources.Add(new Core.Rendering.ComparisonRenderSource(entry.Symbol, spec, currency, obsBuilder.MoveToImmutable(), entry.Color, entry.Visible));
         }
 
         using var fallbackBudget = budgetCoordinator == null ? new Core.Services.ResourceBudgetCoordinator() : null;
@@ -3065,6 +3295,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public void UpdateDrawingCoordinator()
     {
+        if(ObjectManager.Adoption is { } pending) { pending.Defer("coordinator",UpdateDrawingCoordinator);return; }
         _drawingEditCoordinator?.Dispose();
         _drawingEditCoordinator = null;
 
@@ -3087,6 +3318,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             session = _sessionStore?.GetOrCreate(key) ?? new Services.Drawing.DrawingDocumentSession(key);
         }
 
+        _activeDrawingSession=session;
         var history = session.GetOrCreateHistory(_currentContextType);
 
         _drawingEditCoordinator = new Services.Drawing.DrawingEditCoordinator(
@@ -3112,6 +3344,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     public void PersistCurrentDrawings()
     {
+        if(ObjectManager.Adoption is { } pending)
+        {
+            pending.Defer("save",()=>{if(pending.PersistedAtRevision!=ObjectManager.Revision) PersistCurrentDrawings();});return;
+        }
         if (_drawingRepository == null || _drawingsOwnerSymbol == null) return;
         if (_drawingsOwnerIsSynthetic) return;
         var snapshot = ObjectManager.GetSnapshot();
@@ -3133,11 +3369,103 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// <returns>True when the drawings were reloaded.</returns>
     public bool RefreshDrawingsIfStale()
     {
+        if(ObjectManager.Adoption is { } pending) { pending.Defer("refresh",()=>RefreshDrawingsIfStale());return false; }
         if (_drawingsOwnerSymbol == null || !IsDrawingsStale()) return false;
         if (_drawingEditCoordinator?.IsEditing == true) return false; // never replace objects under an open transaction
 
         ReloadDrawingsFromRepository(_drawingsOwnerSymbol, _drawingsOwnerTimeFrame);
         return true;
+    }
+
+    // Entry used by the existing GUI adoption service through this tab's real manager.
+    private ChartObjectManager.AdoptionHost? ReserveDrawingAdoption(DrawingDocumentKey key)=>ReserveDrawingAdoption(key,false);
+    private ChartObjectManager.AdoptionHost? ReserveDrawingAdoption(DrawingDocumentKey key,bool grouping)
+    {
+        var coordinator=_drawingEditCoordinator;
+        bool Current()=>!_isDisposed && coordinator is not null && ReferenceEquals(_drawingEditCoordinator,coordinator) &&
+            coordinator.Key==key && _drawingsOwnerSymbol is not null && !_drawingsOwnerIsSynthetic &&
+            new DrawingDocumentKey(_drawingsOwnerSymbol,_drawingsOwnerTimeFrame)==key &&
+            new DrawingDocumentKey(Symbol,SelectedTimeFrame)==key;
+        if(!Current() || Volatile.Read(ref _activeDrawingLoads)!=0 || IsDrawingsStale() || _drawingRepository is null) return null;
+        var session=_activeDrawingSession; Guid groupOwner=Guid.Empty;
+        Action? release;
+        if(grouping)
+        {
+            if(session is null || session.Key!=key || coordinator!.IsEditing || !session.TryAcquireEdit(out groupOwner)) return null;
+            release=()=>session.ReleaseEdit(groupOwner);
+        }
+        else release=coordinator!.TryReserveAdoption();
+        if(release is null) return null;
+        Task PersistAccepted()
+        {
+            if(!Current() || IsDrawingsStale()) throw new InvalidOperationException("The adopted copy's user document changed.");
+            var result=SaveDrawingsIfCurrent(key.Ticker,key.Timeframe,BuildDrawingsPayload(ObjectManager.GetSnapshot()));
+            if(!result.IsAccepted) throw new InvalidOperationException("The adopted copy could not be saved at the expected user revision.");
+            _drawingsHasEverBeenNonEmptyForOwner=true;
+            ObjectManager.Adoption!.PersistedAtRevision=ObjectManager.Revision;
+            return result.Completion;
+        }
+        ChartObjectManager.GroupHost? group=null;
+        if(grouping && _drawingRepository is Services.Drawing.ChartDrawingRepository repository)
+        {
+            DrawingDocumentState Capture()
+            {
+                if(!Current() || IsDrawingsStale()) throw new InvalidOperationException("The user base changed.");
+                _contextLayersStore[_currentContextType]=LayerService.GetAllLayers().ToList();
+                return Drawing.Serialization.DrawingDocumentCodec.CaptureAdopted(ObjectManager,ObjectManager.GetSnapshot(),key,
+                    checked(Math.Max(_drawingsBaseRevision,session!.Revision)+1),_contextLayersStore,true)!.Value;
+            }
+            group=new(Capture,(doc,draft,ai,snapshot,ct)=>repository.CommitGroup(key,_drawingsBaseRevision,_groupBaseImage,doc,draft,ai,snapshot,ct),
+                (doc,staged,commit)=>
+                {
+                    if(!Current() || repository.GetRevision(key.Ticker,key.Timeframe)!=commit.Revision) throw new InvalidOperationException("Committed user drawing tab or file generation changed.");
+                    _drawingsBaseRevision=commit.Revision;
+                    _groupBaseImage=Task.FromResult(commit.Image);
+                    ObjectManager.PublishGroup(ObjectManager.Adoption!,staged,()=>
+                    {
+                        _contextLayersStore.Clear();
+                        foreach(var (ctx,layers) in staged.Layers) _contextLayersStore[ctx]=new(layers);
+                        LayerService.InitializeLayers(_contextLayersStore.GetValueOrDefault(_currentContextType));
+                        _drawingsHasEverBeenNonEmptyForOwner=true;
+                        ObjectManager.Adoption!.PersistedAtRevision=ObjectManager.Revision;
+                        session!.PublishAdoptedGraph(doc,groupOwner,staged.RuntimeToPersistentIds);
+                    });
+                });
+        }
+        return new ChartObjectManager.AdoptionHost(Current,release,PersistAccepted,group);
+    }
+
+    internal bool IsRecoveryTab(DrawingDocumentKey key) => !_isDisposed && ObjectManager.Adoption is null &&
+        _drawingEditCoordinator?.IsEditing!=true && !IsSymbolSynthetic(Symbol) && new DrawingDocumentKey(Symbol,SelectedTimeFrame)==key;
+    internal bool HasPendingGroup(DrawingDocumentKey key,Core.Services.Drawing.AiDrawingWriteService ai) =>
+        IsRecoveryTab(key) && _drawingRepository is Services.Drawing.ChartDrawingRepository repo && repo.HasPendingGroup(key,ai);
+    internal async Task RecoverGroupAsync(DrawingDocumentKey key,Core.Services.Drawing.AiDrawingWriteService ai,
+        Func<bool> writable,CancellationToken ct)
+    {
+        if(!IsRecoveryTab(key) || !writable() || _drawingRepository is not Services.Drawing.ChartDrawingRepository repo)
+            throw new InvalidOperationException("No active writable drawing tab.");
+        var generation=_drawingEditCoordinator;
+        var session=_sessionStore?.GetOrCreate(key) ?? _activeDrawingSession;
+        if(session is null || session.Key!=key || !session.TryAcquireEdit(out var owner))
+            throw new InvalidOperationException("Drawing session busy.");
+        try
+        {
+            await repo.RecoverGroup(key,ai,writable,ct);
+            ct.ThrowIfCancellationRequested();
+            if(!IsRecoveryTab(key) || !ReferenceEquals(_drawingEditCoordinator,generation)) throw new OperationCanceledException();
+            ReloadDrawingsFromRepository(key.Ticker,key.Timeframe);
+            _drawingsOwnerSymbol=key.Ticker;_drawingsOwnerTimeFrame=key.Timeframe;_drawingsOwnerIsSynthetic=false;
+            if(_activeDrawingSession!=session) UpdateDrawingCoordinator();
+            if(_activeDrawingSession!=session) throw new InvalidOperationException("Recovered drawing session changed.");
+            _contextLayersStore[_currentContextType]=LayerService.GetAllLayers().ToList();
+            var snapshot=ObjectManager.GetSnapshot();
+            var doc=Drawing.Serialization.DrawingDocumentCodec.CaptureAdopted(ObjectManager,snapshot,key,_drawingsBaseRevision,_contextLayersStore,true)!.Value;
+            var ids=new Dictionary<Guid,Guid>();
+            foreach(var c in doc.Contexts) if(Enum.TryParse<ChartDrawingContextType>(c.ContextName,out var ctx) && snapshot.TryGetValue(ctx,out var objects))
+                for(int i=0;i<objects.Count;i++) ids[objects[i].Id]=c.Objects[i].ObjectId;
+            session.PublishAdoptedGraph(doc,owner,ids);
+        }
+        finally {session.ReleaseEdit(owner);}
     }
 
     private bool IsDrawingsStale() =>
@@ -3150,6 +3478,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         _contextLayersStore[_currentContextType] = LayerService.GetAllLayers().ToList();
         return new Services.Drawing.ChartDrawingPayload
         {
+            ExpectedImage=_groupBaseImage,
+            AdoptedDocument=_drawingsOwnerSymbol is not null && !_drawingsOwnerIsSynthetic
+                ? Drawing.Serialization.DrawingDocumentCodec.CaptureAdopted(ObjectManager,snapshot,
+                    new DrawingDocumentKey(_drawingsOwnerSymbol,_drawingsOwnerTimeFrame),checked(_drawingsBaseRevision+1),_contextLayersStore) : null,
             Objects = snapshot,
             Layers = new Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>>(_contextLayersStore),
             LinkGroups = ObjectManager.GetLinkGroupIndexRecords()
@@ -3159,7 +3491,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private Services.Drawing.DrawingSaveOutcome SaveDrawingsIfCurrent(string symbol, TimeframeType timeframe, Services.Drawing.ChartDrawingPayload payload)
     {
         var outcome = _drawingRepository!.SavePayloadIfCurrent(symbol, timeframe, payload, _drawingsBaseRevision);
-        if (outcome.IsAccepted) _drawingsBaseRevision = outcome.Revision;
+        if (outcome.IsAccepted) { _drawingsBaseRevision=outcome.Revision; if(outcome.WrittenImage is not null) _groupBaseImage=outcome.WrittenImage; }
         return outcome;
     }
 
@@ -3178,6 +3510,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         {
             var restoredPayload = _drawingRepository.LoadPayload(symbol, timeframe, out var revision);
             _drawingsBaseRevision = revision;
+            _groupBaseImage=Task.FromResult(restoredPayload?.SourceImage??Core.Drawing.GroupAdoptionFileTransaction.Image.Missing);
             if (restoredPayload != null)
             {
                 if (restoredPayload.Objects != null)
@@ -3233,6 +3566,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     public void FlushPendingDrawings()
     {
+        if(ObjectManager.Adoption is { } pending)
+        {
+            pending.Defer("save",()=>{if(pending.PersistedAtRevision!=ObjectManager.Revision) FlushPendingDrawings();});return;
+        }
         if (_drawingRepository == null || _drawingsOwnerSymbol == null) return;
         if (_drawingsOwnerIsSynthetic) return;
         if (IsDrawingsStale()) return; // holds no unsaved edits; must not overwrite the newer file
@@ -3285,6 +3622,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public ChartViewModel(IDataService dataService, IDialogService dialogService, IChartStrategyFactory strategyFactory, IStockAnalyzerSettings settings, ITimeFrameManager timeFrameManager, Core.Services.MarketStructureService marketStructureService, Core.Theme.IThemeManager themeManager, Core.Services.IChartSettingsManager chartSettingsManager, Core.Services.IDispatcherService dispatcherService, Core.Services.IPredictionService? predictionService, Core.Services.Analysis.IAnalysisPipelineService analysisPipelineService, Core.Services.IMarketDataProvider? marketDataProvider = null, Core.Services.IPythonService? pythonService = null, Core.Services.IComparisonDataAligner? comparisonDataAligner = null, IMessenger? messenger = null, Services.Drawing.IChartDrawingRepository? drawingRepository = null, Microsoft.Extensions.Logging.ILogger<ChartViewModel>? logger = null, ISpiralAnalysisDataSource? spiralAnalysisDataSource = null, ISeasonalityChartDataSource? seasonalityChartDataSource = null, Services.Drawing.DrawingDocumentSessionStore? sessionStore = null, Core.Services.IModelAnalysisService? modelAnalysisService = null, Core.Services.IPredictionLogService? predictionLog = null, TimeProvider? timeProvider = null, Services.IMonitoringWorkOwner? monitoringWork = null, Services.IAttestedMonitoringRefresher? attestedMonitoring = null, Core.Services.IAttentionService? attentionService = null, Core.Services.IEnsembleAttentionService? ensembleAttentionService = null, Core.Services.IEnsembleSettingsManager? ensembleSettings = null, Core.Models.Indicators.IIndicatorFactory? indicatorFactory = null, Lazy<Services.IUniverseSuggestionProvider>? universeSuggestionProvider = null, Core.Services.IPerformanceProfileService? performanceProfileService = null)
     {
+        ObjectManager.ReserveAdoptionHost=ReserveDrawingAdoption;
+        ObjectManager.ReserveGroupHost=key=>ReserveDrawingAdoption(key,true);
+        ObjectManager.ReportGroupRefusal=message=>{_ = dialogService.ShowAlertAsync(Services.LocalizationManager.Instance["Objects_AI_Title"],message);};
         _performanceProfileService = performanceProfileService ?? App.Current?.Services?.GetService<Core.Services.IPerformanceProfileService>();
         _attentionService = attentionService;
         _ensembleAttentionService = ensembleAttentionService;
@@ -3653,6 +3993,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public ChartViewModel()
     {
+        ObjectManager.ReserveAdoptionHost=ReserveDrawingAdoption;
+        ObjectManager.ReserveGroupHost=key=>ReserveDrawingAdoption(key,true);
         _messenger = WeakReferenceMessenger.Default;
         _dataService = new StockAnalyzer.Avalonia.Services.MockDataService();
         _dispatcherService = new StockAnalyzer.Avalonia.Services.Mocks.DesignTimeDispatcher();
@@ -3778,7 +4120,23 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     [RelayCommand(CanExecute = nameof(CanLoadData))]
     public Task LoadDataAsync() => LoadDataInternalAsync(true);
 
+    private int _activeDrawingLoads;
+    private long _drawingLoadRequest;
     private async Task LoadDataInternalAsync(bool forceRefresh)
+    {
+        var request=Interlocked.Increment(ref _drawingLoadRequest);
+        if(ObjectManager.Adoption is { } pending)
+        {
+            var key=(Symbol,SelectedTimeFrame,ChartType);
+            await pending.Released;
+            if(_isDisposed || request!=Volatile.Read(ref _drawingLoadRequest) || key!=(Symbol,SelectedTimeFrame,ChartType)) return;
+        }
+        Interlocked.Increment(ref _activeDrawingLoads);
+        try { await LoadDataOwnedAsync(forceRefresh); }
+        finally { Interlocked.Decrement(ref _activeDrawingLoads); }
+    }
+
+    private async Task LoadDataOwnedAsync(bool forceRefresh)
     {
         if (_applyingRlReplay) return;
         ClearRlPresentation();
@@ -4072,7 +4430,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// Reloads data when the selected timeframe changes.
     /// Cancels any in-progress load to prevent stale data.
     /// </summary>
-    partial void OnSelectedTimeFrameChanged(TimeframeType value)
+    private void OnSelectedTimeFrameChanged(TimeframeType value)
     {
         ClearIndicatorSoftWarning();
         if (!_applyingRlReplay) ClearRlPresentation();
@@ -4166,7 +4524,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public bool IsKagiChart => ChartType == ChartType.Kagi;
 
-    partial void OnChartTypeChanging(ChartType oldValue, ChartType newValue)
+    private void OnChartTypeChanging(ChartType oldValue, ChartType newValue)
     {
         if (oldValue is ChartType.ReverseWatch or ChartType.RelativePerformance or ChartType.Invisible
             || newValue is ChartType.ReverseWatch or ChartType.RelativePerformance or ChartType.Invisible)
@@ -4176,7 +4534,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         }
     }
 
-    partial void OnChartTypeChanged(ChartType value)
+    private void OnChartTypeChanged(ChartType value)
     {
         OnPropertyChanged(nameof(CanUseManualYScale));
         ToggleAutoYScaleCommand.NotifyCanExecuteChanged();

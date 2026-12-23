@@ -29,6 +29,28 @@ namespace StockAnalyzer.Core.Rendering;
 /// </summary>
 public static class AiChartImageRenderer
 {
+    internal static IReadOnlyList<AiChartDrawingPlacement> DrawGroupedSaved(SKCanvas canvas,AiChartPanelRect panel,AiChartPlotTransform transform,
+        IReadOnlyList<AiChartDrawing> drawings,SKColor color,CancellationToken token,IReadOnlyList<Models.CandleData>? candles=null,PriceScaleType priceScale=PriceScaleType.Linear)
+    {
+        if(!drawings.Any(d=>d.GroupWorld is not null)) return AiChartSavedDrawingRenderer.Draw(canvas,panel,transform,drawings,color,token,candles,priceScale);
+        var result=new List<AiChartDrawingPlacement>(drawings.Count);
+        var rect=new SKRect(transform.PlotLeftPx,panel.TopPx,transform.PlotLeftPx+transform.PlotWidthPx,panel.BottomPx);
+        for(int i=0;i<drawings.Count;i++)
+        {
+            var item=drawings[i];using var restore=new SKAutoCanvasRestore(canvas);
+            canvas.ClipRect(rect);
+            if(item.Declaration is {} declaration)
+                result.Add(DrawingDeclarationRenderer.Draw(i,canvas,declaration,item.Points,transform,rect,candles,priceScale,token,item.UserPaint,item.GroupWorld));
+            else
+            {
+                result.Add(item.GroupWorld is not null ? AiChartSavedDrawingRenderer.DrawGroup(i,canvas,transform,rect,item,color,token,priceScale)
+                    : AiChartSavedDrawingRenderer.Draw(canvas,panel,transform,new[]{item},color,token,candles,priceScale)[0] with {Index=i});
+            }
+        }
+        return result;
+    }
+
+
     /// <summary>Maximum allowed image width or height in pixels.</summary>
     public const int MaxImageDimensionPx = 4096;
 
@@ -287,10 +309,10 @@ public static class AiChartImageRenderer
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var owner = comparison.Series[i];
-                if (owner.Omission is not null || owner.VisibleObservationCount == 0)
+                if (!owner.Visible || owner.Omission is not null || owner.VisibleObservationCount == 0)
                     continue;
 
-                var swatch = ChartColorPalette.Get(i, palette.IsDark);
+                var swatch = owner.ResolveColor(i, palette.IsDark);
                 string color = FormattableString.Invariant($"#{swatch.R:X2}{swatch.G:X2}{swatch.B:X2}");
                 var basis = owner.Basis!.Value;
                 string label = FormattableString.Invariant($"{owner.CanonicalSymbol} {basis.SessionDate:yyyy-MM-dd} {basis.Close:G29} {owner.NativeCurrency} ({comparison.Unit})");
@@ -506,7 +528,7 @@ public static class AiChartImageRenderer
         for (int i = 0; i < comparison.Series.Count; i++)
         {
             NormalizedComparisonSeries m = comparison.Series[i];
-            if (m.Omission is not null || m.VisibleObservationCount == 0) continue;
+            if (!m.Visible || m.Omission is not null || m.VisibleObservationCount == 0) continue;
             if (m.Chart.ChartType == ChartType.Area) hasArea = true;
             if (m.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar) hasOhlcBarType = true;
         }
@@ -531,15 +553,7 @@ public static class AiChartImageRenderer
             var effectiveSeries = new NormalizedComparisonSeries[comparison.Series.Count];
             for (int i = 0; i < comparison.Series.Count; i++)
             {
-                NormalizedComparisonSeries member = comparison.Series[i];
-                if (member.Omission is null && member.Chart.ChartType == ChartType.HeikinAshi)
-                {
-                    effectiveSeries[i] = member with { Authority = NormalizedComparisonSeries.BuildHeikinAshiAuthority(member.Authority) };
-                }
-                else
-                {
-                    effectiveSeries[i] = member;
-                }
+                effectiveSeries[i] = comparison.DisplayMember(i);
             }
 
             IReadOnlyList<AiChartStyledLine> overlayLines = profile.SeriesAssigner.AssignOverlays(safeOverlays);
@@ -559,12 +573,12 @@ public static class AiChartImageRenderer
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 NormalizedComparisonSeries owner = effectiveSeries[i];
-                if (owner.Omission is not null || owner.VisibleObservationCount == 0)
+                if (!owner.Visible || owner.Omission is not null || owner.VisibleObservationCount == 0)
                 {
                     continue;
                 }
 
-                IndicatorColor swatch = ChartColorPalette.Get(i, palette.IsDark);
+                IndicatorColor swatch = owner.ResolveColor(i, palette.IsDark);
                 string colorHex = FormattableString.Invariant($"#{swatch.R:X2}{swatch.G:X2}{swatch.B:X2}");
                 PriorObservationComparisonBasis basis = owner.Basis!.Value;
                 string label = hasOhlcBarType
@@ -735,12 +749,12 @@ public static class AiChartImageRenderer
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 NormalizedComparisonSeries owner = effectiveSeries[i];
-                if (owner.Omission is not null || owner.VisibleObservationCount == 0 || owner.Chart.ChartType == ChartType.Invisible)
+                if (!owner.Visible || owner.Omission is not null || owner.VisibleObservationCount == 0 || owner.Chart.ChartType == ChartType.Invisible)
                 {
                     continue;
                 }
 
-                IndicatorColor swatch = ChartColorPalette.Get(i, palette.IsDark);
+                IndicatorColor swatch = owner.ResolveColor(i, palette.IsDark);
                 string colorHex = FormattableString.Invariant($"#{swatch.R:X2}{swatch.G:X2}{swatch.B:X2}");
                 SKColor memberColor = swatch.ToSKColor();
                 ChartType memberType = owner.Chart.ChartType;
@@ -773,7 +787,7 @@ public static class AiChartImageRenderer
             }
 
             DrawLines(canvas, pricePanel, priceTransform, overlayLines, bars, useSubpixel);
-            IReadOnlyList<AiChartDrawingPlacement> placements = AiChartSavedDrawingRenderer.Draw(
+            IReadOnlyList<AiChartDrawingPlacement> placements = DrawGroupedSaved(
                 canvas,
                 pricePanel,
                 priceTransform,
@@ -1036,7 +1050,7 @@ public static class AiChartImageRenderer
         => type == ChartType.Line || (allowOtherTimeShapes && type is ChartType.Area or ChartType.Invisible);
 
     private static NormalizedComparisonSeries VisibleInvisibleMember(NormalizedComparisonSeries member)
-        => member.Chart.ChartType == ChartType.Invisible && member.VisibleObservationCount != 0 ? member : default;
+        => member.Visible && member.Chart.ChartType == ChartType.Invisible && member.VisibleObservationCount != 0 ? member : default;
 
     private sealed class InvisibleComparisonRangeCandles(
         NormalizedComparisonSeries first, NormalizedComparisonSeries second, CancellationToken cancellationToken)
@@ -1512,13 +1526,13 @@ public static class AiChartImageRenderer
         cancellationToken.ThrowIfCancellationRequested();
 
         DrawLines(canvas, pricePanel, priceTransform, overlayLines, bars, useSubpixel: false);
-        IReadOnlyList<AiChartDrawingPlacement> placements = AiChartSavedDrawingRenderer.Draw(
+        IReadOnlyList<AiChartDrawingPlacement> placements = DrawGroupedSaved(
             canvas,
             pricePanel,
             priceTransform,
             drawings,
             palette.SavedDrawing.ToSKColor(),
-            cancellationToken);
+            cancellationToken, candles, request.PriceScale);
         DrawMarkers(canvas, palette, pricePanel, bars, markers);
         for (int i = 0; i < oscillatorPanels.Count; i++)
         {
@@ -2120,13 +2134,13 @@ public static class AiChartImageRenderer
         IReadOnlyList<AiChartDrawingPlacement> placements;
         if (savedObjects is null)
         {
-            placements = AiChartSavedDrawingRenderer.Draw(
+            placements = DrawGroupedSaved(
                 canvas,
                 pricePanel,
                 priceTransform,
                 drawings,
                 palette.SavedDrawing.ToSKColor(),
-                cancellationToken);
+                cancellationToken, candles, request.PriceScale);
         }
         else
         {
@@ -2939,11 +2953,20 @@ public static class AiChartImageRenderer
         for (int i = 0; i < drawings.Count; i++)
         {
             AiChartDrawing drawing = drawings[i];
+            if (drawing.Kind == AiChartDrawingKind.Declaration)
+            {
+                if (drawing.Declaration is not { } d || drawing.Points.Count != d.Controls.Count ||
+                    d.Path is { } path && !StockAnalyzer.Core.Drawing.VectorPathValidator.Validate(path,request.PriceScale).IsValid)
+                    throw new ArgumentException("Invalid declared drawing or price-scale transform.",nameof(request));
+            }
+            else if (drawing.Declaration is not null)
+                throw new ArgumentException("Drawing kind and declaration differ.",nameof(request));
             int needed = drawing.Kind switch
             {
                 AiChartDrawingKind.HorizontalLine or AiChartDrawingKind.VerticalLine => 1,
                 AiChartDrawingKind.TrendLine or AiChartDrawingKind.Ray => 2,
                 AiChartDrawingKind.ParallelChannel => 3,
+                AiChartDrawingKind.Declaration => drawing.Declaration!.Controls.Count,
                 _ => throw new ArgumentException($"Unknown drawing kind {drawing.Kind}.", nameof(request)),
             };
             if (drawing.Points.Count != needed)

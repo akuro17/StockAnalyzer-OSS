@@ -9,7 +9,9 @@ using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
+using StockAnalyzer.Core.Models.Settings;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StockAnalyzer.Core.Tests.Services;
 
@@ -21,6 +23,9 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// </summary>
 public sealed class IndicatorTimeframeDifferentialTests
 {
+    private readonly ITestOutputHelper _output;
+    public IndicatorTimeframeDifferentialTests(ITestOutputHelper output) => _output = output;
+
     private const int DailyCount = 398; // 79 complete ISO weeks and a running week of three days, about 18 calendar months
     private static readonly DateTime FirstMonday = new(2023, 1, 2);
     private static readonly AnalysisPipelineService Service = new(pythonService: null, indicatorFactory: IndicatorFactory.Default);
@@ -361,45 +366,42 @@ public sealed class IndicatorTimeframeDifferentialTests
         return setting;
     }
 
-    private static async Task<Dictionary<string, decimal?[]>> CrossTickerOracleAsync(
-        IReadOnlyList<CoreCandleData> dailyPrimary,
-        IReadOnlyList<CoreCandleData> dailySecondary,
-        bool weekly,
-        Func<CoreIndicatorSettings> make)
+    // Do not call the pipeline, TimeFrameAggregator, TimeframeAlignment or the common-date join here.
+    // Only the indicator's own mathematics is shared: give it same-calendar paired periods per independent segment.
+    private static Dictionary<string, decimal?[]> CrossTickerOracle(
+        IReadOnlyList<CoreCandleData> primary, IReadOnlyList<CoreCandleData> secondary, bool weekly, CoreIndicatorSettings setting)
     {
-        var (groupOfBarA, groupsA) = GroupWithPeriodStart(dailyPrimary, weekly);
-        var (_, groupsB) = GroupWithPeriodStart(dailySecondary, weekly);
-        var closedA = groupsA.Skip(1).ToList();
-        var closedB = groupsB.Skip(1).ToList();
-
-        var secondaryMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
+        var (dailyPeriod, a) = GroupWithPeriodStart(primary, weekly);
+        var (_, b) = GroupWithPeriodStart(secondary.Where(x => x.Timestamp.Date <= primary[^1].Timestamp.Date).ToArray(), weekly);
+        var comparison = b.Skip(1).ToDictionary(c => c.Timestamp);
+        var onPeriods = new Dictionary<string, decimal?[]>(StringComparer.Ordinal);
+        // Both leading groups are unconditionally excluded, even if one starts on a complete Monday/month.
+        var shared = Enumerable.Range(1, a.Count - 1).Where(i => comparison.ContainsKey(a[i].Timestamp)).ToArray();
+        int segment = 0;
+        var segments = shared.Select((index, j) => (Index: index, Segment:
+            j > 0 && index - shared[j - 1] - 1 > CrossTickerAlignmentSettings.DefaultMaxGapBars ? ++segment : segment));
+        foreach (var block in segments.GroupBy(x => x.Segment))
         {
-            ["BENCH"] = closedB
-        };
-
-        var reference = (await Service.CalculateIndicatorsAsync(
-            closedA,
-            new[] { make() },
-            secondaryMap,
-            weekly ? TimeFrame.W1 : TimeFrame.MN1,
-            CancellationToken.None))["x"];
-        Assert.True(reference.IsSuccessful, reference.ErrorMessage);
-
-        var expected = new Dictionary<string, decimal?[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (string name in reference.SeriesNamesList)
-        {
-            var series = reference.GetSeries(name);
-            var values = new decimal?[dailyPrimary.Count];
-            for (int i = 0; i < dailyPrimary.Count; i++)
+            var indices = block.Select(x => x.Index).ToArray();
+            var bars = indices.Select(i => a[i]).ToArray();
+            var indicator = IndicatorFactory.CreateStatic(setting.TypeEnum!.Value)!;
+            indicator.Configure(setting.ParameterObject!);
+            ((ICrossTickerIndicator)indicator).SetSecondaryCandles(bars.Select(x => (CoreCandleData?)comparison[x.Timestamp]).ToArray());
+            var raw = indicator.Calculate(bars);
+            Assert.True(raw.IsSuccessful, $"{setting.TypeEnum}: {raw.ErrorMessage}");
+            Assert.NotEmpty(raw.SeriesNamesList);
+            if (onPeriods.Count > 0)
+                Assert.Equal(onPeriods.Keys.Order(StringComparer.Ordinal), raw.SeriesNamesList.Order(StringComparer.Ordinal));
+            foreach (string name in raw.SeriesNamesList)
             {
-                int k = groupOfBarA[i] - 2;
-                values[i] = k >= 0 && k < closedA.Count && k < series.Count ? series[k] : null;
+                if (!onPeriods.TryGetValue(name, out var values)) onPeriods.Add(name, values = new decimal?[a.Count]);
+                var source = raw.GetSeries(name);
+                Assert.Equal(indices.Length, source.Count);
+                for (int k = 0; k < indices.Length; k++) values[indices[k]] = source[k];
             }
-
-            expected[name] = values;
         }
-
-        return expected;
+        Assert.NotEmpty(onPeriods);
+        return onPeriods.ToDictionary(p => p.Key, p => dailyPeriod.Select(g => g == 0 ? null : p.Value[g - 1]).ToArray(), StringComparer.Ordinal);
     }
 
     [Theory]
@@ -414,11 +416,11 @@ public sealed class IndicatorTimeframeDifferentialTests
     {
         var dailyPrimary = DailyCandles();
         var dailySecondary = SecondaryDailyCandles();
-        var expected = await CrossTickerOracleAsync(
+        var expected = CrossTickerOracle(
             dailyPrimary,
             dailySecondary,
             weekly,
-            () => CrossTickerSetting(type, period: 5, "BENCH", IndicatorTimeframe.SameAsChart));
+            CrossTickerSetting(type, period: 5, "BENCH", IndicatorTimeframe.SameAsChart));
 
         var rawMap = new Dictionary<string, IReadOnlyList<CoreCandleData>>(StringComparer.OrdinalIgnoreCase)
         {
@@ -436,4 +438,193 @@ public sealed class IndicatorTimeframeDifferentialTests
 
         AssertEqualsOracle(result, expected);
     }
+
+    private const string Benchmark = "BENCH";
+    private const int ShortGapStart = 137; // includes two 60-bar windows for CointegrationSpread's rolling-spread ADF / half-life
+    private static int LongGapStart => ShortGapStart + CrossTickerAlignmentSettings.DefaultMaxGapBars + 8;
+
+    public static IEnumerable<object[]> RegisteredCrossTickerFrames()
+    {
+        foreach (var type in IndicatorFactory.Default.GetRegisteredTypes().Distinct().OrderBy(t => t.ToString(), StringComparer.Ordinal))
+        {
+            if (IndicatorFactory.CreateStatic(type) is not ICrossTickerIndicator cross) continue;
+            var parameters = ((ICoreIndicator)cross).GetDefaultSettings().ParameterObject;
+            if (!IndicatorTimeframePolicy.SupportsIndicatorTimeframe(type, parameters)) continue;
+            yield return new object[] { type, IndicatorTimeframe.Weekly };
+            yield return new object[] { type, IndicatorTimeframe.Monthly };
+        }
+    }
+
+    private static CoreIndicatorSettings NamedSetting(IndicatorType type, IndicatorTimeframe frame)
+    {
+        var setting = FromDefault("x", type, frame);
+        Assert.True(setting.ParameterObject is ICrossTickerParameter, $"{type}: no comparison-symbol parameter for the own-frame fixture");
+        ((ICrossTickerParameter)setting.ParameterObject!).ComparisonSymbol = Benchmark;
+        return setting;
+    }
+
+    private static (CoreCandleData[] A, CoreCandleData[] B, int PrefixLength) CrossFixture(bool weekly)
+    {
+        int gap = CrossTickerAlignmentSettings.DefaultMaxGapBars;
+        int periods = LongGapStart + gap + 16;
+        DateTime cutoff = weekly ? FirstMonday.AddDays(7 * periods + 2) : new DateTime(FirstMonday.Year, FirstMonday.Month, 15).AddMonths(periods);
+        while (cutoff.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) cutoff = cutoff.AddDays(1);
+        DateTime end = cutoff.AddDays(37);
+        int maxDays = (end - FirstMonday).Days + 1;
+        // A slowly changing, bounded residual creates positive mean-reverting AR(1) coefficients on both
+        // calendar samplings. With only high-frequency noise the valid HalfLife domain (-1 < ADF rho < 0)
+        // need not be reached, particularly at the weekly closes. All indicator parameters remain at defaults.
+        static int Triangle(int i, int half) => half - Math.Abs(i % (2 * half) - half);
+        var allA = DailyCandles(maxDays).TakeWhile(x => x.Timestamp <= end).Select((c, i) =>
+        {
+            decimal shift = 1.1m * Triangle(i, 42) + 0.46m * Triangle(i, 157);
+            return c with { Open = c.Open + shift, High = c.High + shift, Low = c.Low + shift, Close = c.Close + shift };
+        }).ToArray();
+        var (groups, _) = GroupWithPeriodStart(allA, weekly);
+        // A starts mid-period. B starts in the *following* period, skips individual trading days,
+        // exactly MaxGapBars entire groups (bridge), then MaxGapBars + 1 (restart).
+        var a = allA.Skip(2).ToArray();
+        var b = SecondaryDailyCandles(allA.Length).Where((_, i) =>
+            groups[i] >= 1 && i % 37 != 9 &&
+            (groups[i] < ShortGapStart || groups[i] >= ShortGapStart + gap) &&
+            (groups[i] < LongGapStart || groups[i] > LongGapStart + gap)).ToArray();
+        return (a, b, a.Count(x => x.Timestamp <= cutoff));
+    }
+
+    private static async Task<IIndicatorResult> RawCalculation(IReadOnlyList<CoreCandleData> primary,
+        CoreIndicatorSettings setting, IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData>>? raw)
+        => (await Service.CalculateIndicatorsAsync(primary, new[] { setting }, secondaryCandlesBySymbol: null,
+            rawSecondaryCandlesBySymbol: raw, TimeFrame.D1, DateOnly.FromDateTime(primary[^1].Timestamp), CancellationToken.None))["x"];
+
+    [Theory]
+    [MemberData(nameof(RegisteredCrossTickerFrames))]
+    public async Task RegisteredCrossTicker_OwnFrame_AllDailySlotsAndMasksMatchIndependentOracle(IndicatorType type, IndicatorTimeframe frame)
+    {
+        bool weekly = frame == IndicatorTimeframe.Weekly;
+        var (fullA, fullB, length) = CrossFixture(weekly);
+        var a = fullA[..length];
+        var cutoff = a[^1].Timestamp;
+        var b = fullB.Where(x => x.Timestamp <= cutoff).ToArray();
+        var oracle = CrossTickerOracle(a, b, weekly, NamedSetting(type, IndicatorTimeframe.SameAsChart));
+        // Intentionally case-sensitive maps: the requested uppercase symbol must still resolve.
+        static Dictionary<string, IReadOnlyList<CoreCandleData>> Map(CoreCandleData[] bars) => new(StringComparer.Ordinal) { ["bench"] = bars };
+        var result = await RawCalculation(a, NamedSetting(type, frame), Map(b));
+        var withFutureB = await RawCalculation(a, NamedSetting(type, frame), Map(fullB));
+        var withBothTails = await RawCalculation(fullA, NamedSetting(type, frame), Map(fullB));
+        var names = oracle.Keys.Order(StringComparer.Ordinal).ToArray();
+        foreach (var (variant, count) in new[] { (result, a.Length), (withFutureB, a.Length), (withBothTails, fullA.Length) })
+        {
+            Assert.True(variant.IsSuccessful, $"{type}/{frame}: {variant.ErrorMessage}");
+            Assert.Equal(names, variant.SeriesNamesList.Order(StringComparer.Ordinal).ToArray());
+            foreach (string name in names)
+            {
+                var actual = variant.GetSeries(name);
+                Assert.Equal(count, actual.Count);
+                var expected = oracle[name];
+                int first = Array.FindIndex(expected, v => v.HasValue);
+                Assert.True(first >= 0, $"{type}/{frame}/{name}: no defined value in the compared prefix; verify the indicator contract and fixture");
+                for (int i = 0; i < length; i++)
+                    if (expected[i] != actual[i])
+                        Assert.Fail($"{type}/{frame}/{name} at {a[i].Timestamp:yyyy-MM-dd} (slot {i}, input {count}): expected {expected[i]}, actual {actual[i]}");
+            }
+        }
+        bool dump = Environment.GetEnvironmentVariable("SA_TEST_DUMP_SERIES") == "1";
+        if (dump && type == IndicatorType.PairRatio)
+            foreach (var (market, daily) in new[] { ("A", a), ("B", b) })
+            {
+                foreach (var (level, candles) in new[] { ("D1", daily), ("Own", GroupWithPeriodStart(daily, weekly).PeriodStartGroups.ToArray()) })
+                    _output.WriteLine($"{market}/{level}=" + string.Join(";", candles.Select(c =>
+                        FormattableString.Invariant($"{c.Timestamp:yyyy-MM-dd},{c.Open},{c.High},{c.Low},{c.Close},{c.Volume}"))));
+            }
+        foreach (string name in names)
+        {
+            var expected = oracle[name];
+            var actual = result.GetSeries(name);
+            int first = Array.FindIndex(expected, v => v.HasValue);
+            _output.WriteLine(FormattableString.Invariant($"{name}: slots={length} nulls={expected.Count(v => !v.HasValue)} first={first} expected={expected[first]} actual={actual[first]} exact; prefix matches with future secondary and both future tails."));
+            if (dump)
+            {
+                static string Changes(IReadOnlyList<decimal?> values) => string.Join(";", Enumerable.Range(0, values.Count)
+                    .Where(i => i == 0 || values[i] != values[i - 1])
+                    .Select(i => $"{i}:{values[i]?.ToString(CultureInfo.InvariantCulture) ?? "null"}"));
+                _output.WriteLine($"{name}/expected=" + Changes(expected));
+                _output.WriteLine($"{name}/actual=" + Changes(actual));
+            }
+        }
+        // A map of already-aligned candles does not give the synchronous entry raw D1 candles.
+        var aligned = new Dictionary<string, IReadOnlyList<CoreCandleData?>> { [Benchmark] = a.Cast<CoreCandleData?>().ToArray() };
+        var sync = Service.CalculateIndicators(a, new[] { NamedSetting(type, frame) }, aligned)["x"];
+        Assert.False(sync.IsSuccessful);
+        Assert.Equal(IndicatorTimeframeMessages.MissingRawSecondaryCandles, sync.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(IndicatorTimeframe.Weekly)]
+    [InlineData(IndicatorTimeframe.Monthly)]
+    public async Task OwnFrame_DropsPrimaryLeadingPeriod_EvenWhenSecondaryAlreadyHasMatchingBars(IndicatorTimeframe frame)
+    {
+        // 2026-06-01 is both a Monday and the first of the month. A's first period starts
+        // exactly at the boundary; B has already finished its own (excluded) leading period.
+        var start = new DateTime(2026, 6, 1);
+        DateTime Period(int n) => frame == IndicatorTimeframe.Weekly ? start.AddDays(7 * n) : start.AddMonths(n);
+        static CoreCandleData Bar(DateTime d, decimal c) => new(d, c, c + 1m, c - 1m, c, 1000);
+        var primary = new List<CoreCandleData>();
+        var secondary = new List<CoreCandleData> { Bar(start.AddDays(-3), 2m) }; // Friday 2026-05-29, previous week/month
+        for (DateTime d = start; d <= Period(2).AddDays(3); d = d.AddDays(1))
+        {
+            if (d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+            primary.Add(Bar(d, d < Period(1) ? 12m : d < Period(2) ? 21m : 39m));
+            secondary.Add(Bar(d, 3m));
+        }
+
+        var actual = await RawCalculation(primary, NamedSetting(IndicatorType.PairRatio, frame),
+            new Dictionary<string, IReadOnlyList<CoreCandleData>> { [Benchmark] = secondary });
+        Assert.True(actual.IsSuccessful, actual.ErrorMessage);
+        Assert.Equal(primary.Count, actual.MainValues.Count);
+        // Without A's independent unconditional drop, group 1 would wrongly expose 12/3=4.
+        // Group 2 legitimately sees group 1's 21/3=7, not group 2's running 39/3=13.
+        var expected = primary.Select(c => c.Timestamp < Period(2) ? (decimal?)null : 7m).ToArray();
+        Assert.Equal(expected, actual.MainValues);
+        int next = primary.FindIndex(c => c.Timestamp >= Period(1));
+        int following = primary.FindIndex(c => c.Timestamp >= Period(2));
+        _output.WriteLine(FormattableString.Invariant($"{frame}: B starts 2026-05-29; A starts 2026-06-01. {primary[next].Timestamp:yyyy-MM-dd} expected=null actual={actual.MainValues[next]?.ToString(CultureInfo.InvariantCulture) ?? "null"}; {primary[following].Timestamp:yyyy-MM-dd} expected=7 actual={actual.MainValues[following]}. All {primary.Count} slots equal."));
+    }
+
+    [Theory]
+    [InlineData(IndicatorTimeframe.Weekly)]
+    [InlineData(IndicatorTimeframe.Monthly)]
+    public async Task OwnFrame_RawMapBoundary_AndEqualFrameNeverShifts(IndicatorTimeframe frame)
+    {
+        var a = DailyCandles();
+        CoreIndicatorSettings Make(IndicatorTimeframe f) => NamedSetting(IndicatorType.PairRatio, f);
+        foreach (var raw in new Dictionary<string, IReadOnlyList<CoreCandleData>>?[] { null, new() { ["OTHER"] = a }, new() { [Benchmark] = null! } })
+        {
+            var missing = await RawCalculation(a, Make(frame), raw);
+            Assert.False(missing.IsSuccessful);
+            Assert.Equal(IndicatorTimeframeMessages.MissingRawSecondaryCandles, missing.ErrorMessage);
+        }
+        var empty = await RawCalculation(a, Make(frame), new Dictionary<string, IReadOnlyList<CoreCandleData>> { [Benchmark] = Array.Empty<CoreCandleData>() });
+        Assert.True(empty.IsSuccessful, empty.ErrorMessage);
+        Assert.Equal(a.Count, empty.MainValues.Count);
+        Assert.All(empty.MainValues, v => Assert.Null(v));
+
+        bool weekly = frame == IndicatorTimeframe.Weekly;
+        var (_, ownA) = GroupWithPeriodStart(a, weekly);
+        var (_, ownB) = GroupWithPeriodStart(SecondaryDailyCandles(), weekly);
+        var aligned = new Dictionary<string, IReadOnlyList<CoreCandleData?>> { [Benchmark] = ownB.Cast<CoreCandleData?>().ToArray() };
+        // One ratio per chart bar, including bar zero; neither an equal frame nor an omitted one shifts.
+        var omitted = IndicatorFactory.CreateStatic(IndicatorType.PairRatio)!.GetDefaultSettings();
+        omitted.TypeEnum = IndicatorType.PairRatio;
+        omitted.Id = "x";
+        omitted.IsEnabled = true;
+        ((ICrossTickerParameter)omitted.ParameterObject!).ComparisonSymbol = Benchmark;
+        foreach (var setting in new[] { omitted, Make(frame) })
+        {
+            var result = (await Service.CalculateIndicatorsAsync(ownA, new[] { setting }, aligned, rawSecondaryCandlesBySymbol: null,
+                weekly ? TimeFrame.W1 : TimeFrame.MN1, endDate: null, CancellationToken.None))["x"];
+            Assert.True(result.IsSuccessful, result.ErrorMessage);
+            Assert.Equal(ownA.Select((bar, i) => (decimal?)(bar.Close / ownB[i].Close)), result.MainValues);
+        }
+    }
+
 }

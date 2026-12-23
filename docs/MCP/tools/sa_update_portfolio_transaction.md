@@ -41,6 +41,7 @@ Output: `{"status": "updated" | "unchanged", "transactionId": string, "revision"
 | `targetPrice` | `number` | No | finite decimal >= `MinNonNegativeAmount` | Updated target price. |
 | `stopLoss` | `number` | No | finite decimal >= `MinNonNegativeAmount` | Updated stop loss price. |
 | `clearFields` | `array of string` | No | `notes`, `targetPrice`, `stopLoss` | Annotation fields to clear (cannot both set and clear a field). |
+| `includeFailureDetails` | `boolean` | No | Default `false` | Request the typed diagnostics for a classified failure. See [Common Errors](#common-errors). |
 
 At least one updatable field or `clearFields` entry is required.
 
@@ -56,12 +57,15 @@ At least one updatable field or `clearFields` entry is required.
 
 ## Common Errors
 
+With `includeFailureDetails: true`, a classified failure adds both `reason` and `retryPolicy` beside the error code, or returns `LIMIT_EXCEEDED` if the diagnostic response cannot fit. See the [Core contract](../../API_SPECIFICATION.md#42-portfolio-external-write-path) for the mapping. This option does not retry, and a timeout remains an unknown outcome.
+
 - `INVALID_ARGUMENT`: invalid field/range, nothing to change, conflicting set + `clearFields`, or resulting ledger invalid (`"The resulting ledger is not valid (not enough shares or cash, or a missing exchange rate)."`).
 - `TRANSACTION_NOT_FOUND`: no transaction has this id.
 - `CONFLICT`: normalized merged values differ from the stored row and its revision differs from `expectedRevision`.
 - `FORBIDDEN_OPERATION`: row was not created through MCP and `AllowModifyAppTransactions` is `false`.
 - `EXECUTION_TIMEOUT`: the change may or may not have been saved. Read with `sa_get_portfolio_transaction` before retrying.
-- `DATA_UNAVAILABLE`, `SERVER_BUSY`: protocol marker missing/incompatible (start StockAnalyzer once or run `StockAnalyzer.McpServer --init-portfolio` on a data folder with no saved portfolio) or `portfolio.lock` held by another writer.
+- `DATA_UNAVAILABLE`: missing or unsupported protocol marker, malformed marker, or failed ledger access. Check the reason before acting; never initialize on malformed or unreadable data.
+- `SERVER_BUSY`: another writer holds `portfolio.lock`.
 
 ## Extended discovery notes
 

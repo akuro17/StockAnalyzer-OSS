@@ -78,6 +78,22 @@ internal static class ChartImageToolSupport
             .String(ColorArgument, "Hex color (#RRGGBB or #AARRGGBB).")
             .FreeObject(SeriesColorsArgument, "Series-to-hex color map.");
 
+    internal static string? ComparisonTarget(JsonElement item, string key, string path, bool comparisonMode)
+    {
+        if (!item.TryGetProperty(key, out var node)) return null;
+        if (!comparisonMode || node.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(node.GetString()))
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"'{key}' requires comparison mode and one nonempty canonical symbol.", path);
+        return node.GetString();
+    }
+
+    internal static string? SavedTarget(JsonElement args, bool comparison, bool include)
+    {
+        const string name = "savedDrawingsTargetSymbol";
+        var value = ComparisonTarget(args, name, name, comparison);
+        if (value is not null && !include) throw new ToolException(ToolErrorCodes.InvalidArgument, $"{name} requires includeSavedDrawings:true.", name);
+        return value;
+    }
+
     internal enum SavedObjectImageMode { Off, LegacyFixedFive, SavedStyles }
     internal readonly record struct SavedObjectImageSelection(SavedObjectImageMode Mode, bool StrictObjectParity);
 
@@ -158,6 +174,12 @@ internal static class ChartImageToolSupport
             }
         }
 
+        var cmp = rootProps[ComparisonSeriesArgument]!["items"]!["properties"]!.AsObject();
+        cmp.Add("color", new JsonObject { ["type"] = "string", ["pattern"] = "^#[0-9A-Fa-f]{6}$" });
+        cmp.Add("visible", new JsonObject { ["type"] = "boolean", ["default"] = true });
+        foreach (var panel in new[] { "overlays", "oscillators" })
+            rootProps[panel]!["items"]!["properties"]!.AsObject().Add("targetSymbol", new JsonObject { ["type"] = "string" });
+        rootProps.Add("savedDrawingsTargetSymbol", new JsonObject { ["type"] = "string" });
         return root.ToJsonString();
     }
 
@@ -1121,6 +1143,7 @@ internal static class ChartImageToolSupport
         AppendLogicalInput(parameters, item, "sourceOutputSeriesName");
         AppendLogicalInput(parameters, item, "dynamicPeriodIndicatorId");
         AppendLogicalInput(parameters, item, "dynamicPeriodOutputSeriesName");
+        AppendLogicalInput(parameters, item, "targetSymbol");
         return parameters;
     }
 
@@ -1585,14 +1608,16 @@ internal static class ChartImageToolSupport
 
     public const string ComparisonSeriesArgument = "comparisonSeries";
 
-    internal sealed record ComparisonSeriesRawItem(string RawSymbol, ChartType ChartType);
+    internal sealed record ComparisonSeriesRawItem(string RawSymbol, ChartType ChartType, string? Color = null, bool Visible = true);
 
     internal sealed record ComparisonSeriesResolvedItem(
         string RawSymbol,
         string CanonicalSymbol,
         ChartType ChartType,
         ResolvedChartRenderSpec ChartSpec,
-        bool IsRegistered);
+        bool IsRegistered,
+        string? Color = null,
+        bool Visible = true);
 
     internal sealed record PreparedComparisonBundle(
         PreparedNormalizedComparison Comparison,
@@ -1674,7 +1699,8 @@ internal static class ChartImageToolSupport
             foreach (JsonProperty prop in item.EnumerateObject())
             {
                 if (!string.Equals(prop.Name, "symbol", StringComparison.Ordinal)
-                    && !string.Equals(prop.Name, ChartTypeArgument, StringComparison.Ordinal))
+                    && !string.Equals(prop.Name, ChartTypeArgument, StringComparison.Ordinal)
+                    && prop.Name is not ("color" or "visible"))
                 {
                     throw new ToolException(
                         ToolErrorCodes.InvalidArgument,
@@ -1723,7 +1749,21 @@ internal static class ChartImageToolSupport
                 }
             }
 
-            items.Add(new ComparisonSeriesRawItem(rawSymbol, chartType));
+            string? color = null;
+            if (item.TryGetProperty("color", out JsonElement colorNode))
+            {
+                if (colorNode.ValueKind != JsonValueKind.String || !ChartBackgroundSpec.TryParse(colorNode.GetString(), out var spec) || !spec.IsCustomOpaqueHex)
+                    throw new ToolException(ToolErrorCodes.InvalidArgument, "Comparison member color must be #RRGGBB.", $"{itemPath}.color");
+                color = spec.UppercaseHex;
+            }
+            bool visible = true;
+            if (item.TryGetProperty("visible", out JsonElement visibility))
+            {
+                if (visibility.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ToolException(ToolErrorCodes.InvalidArgument, "Comparison member visibility must be a boolean.", $"{itemPath}.visible");
+                visible = visibility.GetBoolean();
+            }
+            items.Add(new ComparisonSeriesRawItem(rawSymbol, chartType, color, visible));
         }
 
         return items;
@@ -1757,7 +1797,8 @@ internal static class ChartImageToolSupport
             pairs[i] = (items[i].CanonicalSymbol, items[i].ChartType);
         }
 
-        return ChartStyleHashBuilder.BuildComparisonSeriesStyleKey(pairs, normalization);
+        return ComparisonMemberProjection.StyleKey(ChartStyleHashBuilder.BuildComparisonSeriesStyleKey(pairs, normalization),
+            items.Select(m => (m.Color, m.Visible)));
     }
 
     public static async Task<IReadOnlyList<ComparisonSeriesResolvedItem>> ResolveComparisonSeriesAsync(
@@ -1786,7 +1827,7 @@ internal static class ChartImageToolSupport
 
             seen[resolved.Symbol] = i;
             ResolvedChartRenderSpec chartSpec = ChartTypeRenderContract.Resolve(raw.ChartType, null, chartSettings, isSettingsMissing);
-            resolvedList.Add(new ComparisonSeriesResolvedItem(raw.RawSymbol, resolved.Symbol, raw.ChartType, chartSpec, resolved.IsRegistered));
+            resolvedList.Add(new ComparisonSeriesResolvedItem(raw.RawSymbol, resolved.Symbol, raw.ChartType, chartSpec, resolved.IsRegistered, raw.Color, raw.Visible));
         }
 
         return resolvedList;
@@ -1909,7 +1950,7 @@ internal static class ChartImageToolSupport
                 items[i].CanonicalSymbol,
                 items[i].ChartSpec,
                 currencies[i],
-                rawMemberBars[i]));
+                rawMemberBars[i], items[i].Color, items[i].Visible));
         }
 
         PreparedNormalizedComparison prepared = ComparisonRenderContract.Prepare(
@@ -2018,45 +2059,50 @@ internal static class ChartImageToolSupport
             return IndicatorOutputUnitCatalog.ClassifyForComparison(upstreamType, upstreamSeries, upstreamIsOverlay, parentUpstream);
         }
 
-        NormalizedComparisonSeries primary = comparison.Series[0];
-        if (primary.Omission is not null || !primary.Basis.HasValue || primary.Authority.IsDefaultOrEmpty)
+        var targets = new int[requests.Count];
+        var blocks = new Dictionary<int, List<CoreIndicatorSettings>>();
+        for (int i = 0; i < requests.Count; i++)
         {
-            throw new ToolException(
-                ToolErrorCodes.InsufficientMarketData,
-                $"Primary symbol '{primary.CanonicalSymbol}' has no valid comparison basis for indicators.");
+            var req = requests[i];
+            string? explicitTarget = ComparisonTarget(bindItems[i].Item, "targetSymbol", req.Path + ".targetSymbol", true);
+            int target;
+            try { target = ComparisonMemberProjection.MemberIndex(comparison, explicitTarget); }
+            catch (ArgumentException invalid) { throw new ToolException(ToolErrorCodes.InvalidArgument, invalid.Message, req.Path + ".targetSymbol"); }
+            targets[i] = target;
+            if (!blocks.TryGetValue(target, out var settings)) blocks.Add(target, settings = new());
+            settings.Add(req.Settings);
+        }
+        var byId = requests.Select((req, i) => (req.Id, Target: targets[i])).ToDictionary(x => x.Id, x => x.Target, StringComparer.Ordinal);
+        for (int i = 0; i < requests.Count; i++)
+        {
+            var req = requests[i];
+            if ((req.SourceId is { } src && byId.TryGetValue(src, out int st) && st != targets[i])
+                || (req.DynamicId is { } dyn && byId.TryGetValue(dyn, out int dt) && dt != targets[i]))
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Comparison indicator chains require one member.", req.Path);
+        }
+        var calculated = new Dictionary<int, (Dictionary<string, IIndicatorResult> Results, int[] Indices)>();
+        foreach (var (index, settingsList) in blocks)
+        {
+            var member = comparison.Series[index];
+            if (member.Omission is not null || !member.Basis.HasValue || member.Authority.IsDefaultOrEmpty)
+                throw new ToolException(ToolErrorCodes.InsufficientMarketData, $"Primary symbol '{member.CanonicalSymbol}' has no valid comparison basis for indicators.");
+            var core = ComparisonMemberProjection.SourceCandles(member);
+            var values = await (gateway is ITimeFrameAwareIndicatorCalculation tfAware
+                ? tfAware.CalculateIndicatorsAsync(core, settingsList, null, timeFrame, endDate, cancellationToken)
+                : gateway is ICancellableIndicatorCalculation cancellable
+                    ? cancellable.CalculateIndicatorsAsync(core, settingsList, null, cancellationToken)
+                    : gateway.CalculateIndicatorsAsync(core, settingsList, null)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            calculated.Add(index, (values, ComparisonMemberProjection.BuildIndices(comparison.Dates, member)));
         }
 
-        ImmutableArray<ComparisonObservation> primaryAuth = primary.Authority;
-        var core = new CoreCandleData[primaryAuth.Length];
-        for (int cIdx = 0; cIdx < primaryAuth.Length; cIdx++)
-        {
-            CandleData candle = primaryAuth[cIdx].Candle;
-            core[cIdx] = new CoreCandleData(candle.Timestamp, candle.Open, candle.High, candle.Low, candle.Close, candle.Volume);
-        }
-
-        List<CoreIndicatorSettings> settingsList = requests.Select(r => r.Settings).ToList();
-        Dictionary<string, IIndicatorResult> results = await (gateway is ITimeFrameAwareIndicatorCalculation tfAware
-            ? tfAware.CalculateIndicatorsAsync(core, settingsList, null, timeFrame, endDate, cancellationToken)
-            : gateway is ICancellableIndicatorCalculation cancellable
-                ? cancellable.CalculateIndicatorsAsync(core, settingsList, null, cancellationToken)
-                : gateway.CalculateIndicatorsAsync(core, settingsList, null)).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // Build lookup from comparison union date -> primary raw authority index (-1 on holiday gaps).
-        var unionToPrimaryIndex = new int[comparison.Dates.Count];
-        for (int d = 0; d < comparison.Dates.Count; d++)
-        {
-            DateOnly targetDate = comparison.Dates[d];
-            int idx = PriorObservationComparisonBasis.Boundary(primaryAuth, targetDate, afterEqual: false);
-            unionToPrimaryIndex[d] = (idx >= primary.WindowStart && idx < primary.WindowEnd && primaryAuth[idx].SessionDate == targetDate)
-                ? idx
-                : -1;
-        }
-
-        decimal basisClose = primary.Basis.Value.Close;
         for (int i = 0; i < requests.Count; i++)
         {
             RequestedIndicator request = requests[i];
+            var primary = comparison.Series[targets[i]];
+            int observationCount = primary.WindowEnd;
+            decimal basisClose = primary.Basis!.Value.Close;
+            var (results, unionToPrimaryIndex) = calculated[targets[i]];
             bool isOverlay = i < overlayCount;
             var type = Enum.Parse<IndicatorType>(request.Entry.Type);
             if (!results.TryGetValue(request.Settings.Id, out IIndicatorResult? result) || !result.IsSuccessful)
@@ -2070,8 +2116,8 @@ internal static class ChartImageToolSupport
             ComparisonIndicatorTransformKind upstreamKind = ResolveUpstreamKind(request, new HashSet<string>(StringComparer.Ordinal));
             bool ichimoku = type == IndicatorType.Ichimoku;
             IReadOnlyList<AiChartSelectedSeries> selected = ichimoku
-                ? AiChartSeriesSelector.SelectNamed(result, IchimokuDrawnSeries, 0, primaryAuth.Length)
-                : AiChartSeriesSelector.Select(type, result, 0, primaryAuth.Length, request.Settings.ParameterObject);
+                ? AiChartSeriesSelector.SelectNamed(result, IchimokuDrawnSeries, 0, observationCount)
+                : AiChartSeriesSelector.Select(type, result, 0, observationCount, request.Settings.ParameterObject);
 
             // Fail closed on Unknown output unit before accepting any series.
             for (int s = 0; s < selected.Count; s++)
@@ -2094,27 +2140,22 @@ internal static class ChartImageToolSupport
                 continue;
             }
 
-            var mappedSeries = new AiChartLineSeries[selected.Count];
+            var mappedSeries = new List<AiChartLineSeries>(selected.Count);
             bool anyDrawnPoint = false;
             for (int s = 0; s < selected.Count; s++)
             {
-                ComparisonIndicatorTransformKind kind = classifiedSeriesKinds[(request.Id, selected[s].Name)];
-                IReadOnlyList<decimal?> rawValues = selected[s].Values;
-                var scaledValues = new decimal?[comparison.Dates.Count];
-                for (int d = 0; d < comparison.Dates.Count; d++)
+                var output = selected[s];
+                if (!ComparisonMemberProjection.TryScale(output.Values, unionToPrimaryIndex, basisClose, comparison.Unit,
+                    classifiedSeriesKinds[(request.Id, output.Name)], out var values, out bool hasPoint))
                 {
-                    int pIdx = unionToPrimaryIndex[d];
-                    if (pIdx >= 0 && rawValues[pIdx] is { } v)
-                    {
-                        scaledValues[d] = NormalizedComparisonSeries.RebaseIndicatorValue(v, basisClose, comparison.Unit, kind);
-                        anyDrawnPoint = true;
-                    }
+                    notes.Add(ComparisonMemberProjection.OverflowWarning(request.Id, output.Name));
+                    continue;
                 }
-
-                mappedSeries[s] = new AiChartLineSeries(selected[s].Name, scaledValues);
+                mappedSeries.Add(new AiChartLineSeries(output.Name, values));
+                anyDrawnPoint |= hasPoint;
             }
 
-            if (!anyDrawnPoint)
+            if (isOverlay && !anyDrawnPoint)
             {
                 notes.Add($"'{request.Id}' ({request.Entry.Type}) has no value to draw in the drawn window, so it is not drawn.");
                 continue;
@@ -2137,14 +2178,14 @@ internal static class ChartImageToolSupport
                     cloud,
                     colorHexOverride,
                     seriesColorOverrides));
-                drawnSpecs.Add((request.Id, request.Entry.Type, "price", bindItems[i].Item, selected.Select(s => s.Name).ToArray()));
+                drawnSpecs.Add((request.Id, request.Entry.Type, "price", bindItems[i].Item, mappedSeries.Select(s => s.Name).ToArray()));
             }
             else
             {
                 IReadOnlyList<decimal?>? mappedHistogram = null;
                 if (includeHistogram)
                 {
-                    IReadOnlyList<decimal?>? rawHist = AiChartSeriesSelector.SelectHistogram(type, result, 0, primaryAuth.Length, request.Settings.ParameterObject);
+                    IReadOnlyList<decimal?>? rawHist = AiChartSeriesSelector.SelectHistogram(type, result, 0, observationCount, request.Settings.ParameterObject);
                     if (rawHist is not null)
                     {
                         ComparisonIndicatorTransformKind histKind = IndicatorOutputUnitCatalog.ClassifyForComparison(
@@ -2157,22 +2198,25 @@ internal static class ChartImageToolSupport
                                 request.Path);
                         }
 
-                        var histArr = new decimal?[comparison.Dates.Count];
-                        for (int d = 0; d < comparison.Dates.Count; d++)
+                        if (ComparisonMemberProjection.TryScale(rawHist, unionToPrimaryIndex, basisClose,
+                            comparison.Unit, histKind, out var histogram, out bool histogramPoint))
                         {
-                            int pIdx = unionToPrimaryIndex[d];
-                            if (pIdx >= 0 && rawHist[pIdx] is { } hv)
-                            {
-                                histArr[d] = NormalizedComparisonSeries.RebaseIndicatorValue(hv, basisClose, comparison.Unit, histKind);
-                            }
+                            mappedHistogram = histogram;
+                            anyDrawnPoint |= histogramPoint;
                         }
-
-                        mappedHistogram = histArr;
+                        else
+                            notes.Add(ComparisonMemberProjection.OverflowWarning(request.Id, "histogram"));
                     }
                     else
                     {
                         notes.Add($"'{request.Id}' ({request.Entry.Type}) has no histogram series with a value in the drawn window, so no histogram is drawn for it.");
                     }
+                }
+
+                if (!anyDrawnPoint)
+                {
+                    notes.Add($"'{request.Id}' ({request.Entry.Type}) has no value to draw in the drawn window, so it is not drawn.");
+                    continue;
                 }
 
                 // Scale fixed bounds (only if PriceLevel/PriceDifference — oscillators are almost always Invariant or unbounded).
@@ -2186,7 +2230,7 @@ internal static class ChartImageToolSupport
                     isUserSettings ? type : null,
                     colorHexOverride,
                     seriesColorOverrides));
-                drawnSpecs.Add((request.Id, request.Entry.Type, request.Id, bindItems[i].Item, selected.Select(s => s.Name).ToArray()));
+                drawnSpecs.Add((request.Id, request.Entry.Type, request.Id, bindItems[i].Item, mappedSeries.Select(s => s.Name).ToArray()));
             }
         }
 

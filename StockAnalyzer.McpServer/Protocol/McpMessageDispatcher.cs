@@ -38,15 +38,17 @@ internal sealed class McpMessageDispatcher
     private readonly McpResourceRegistry? _resources;
     private readonly ClientIdentity? _identity;
     private readonly McpPromptRegistry? _prompts;
+    private readonly int? _catalogResponseBytes;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlightResources = new(StringComparer.Ordinal);
     private bool _initialized;
 
     /// <param name="resources">The resources to serve; null serves none (the capability is then not declared and resources/* are unknown methods).</param>
     /// <param name="identity">Receives <c>clientInfo.name</c> when the client initializes; null keeps no label.</param>
     /// <param name="prompts">The prompts to serve; null serves none (the capability is then not declared and prompts/* are unknown methods).</param>
-    public McpMessageDispatcher(LogSink log, McpToolRegistry registry, ToolExecutor executor, McpResourceRegistry? resources = null, ClientIdentity? identity = null, McpPromptRegistry? prompts = null)
+    public McpMessageDispatcher(LogSink log, McpToolRegistry registry, ToolExecutor executor, McpResourceRegistry? resources = null, ClientIdentity? identity = null, McpPromptRegistry? prompts = null, int? catalogResponseBytes = null)
     {
         _prompts = prompts;
+        _catalogResponseBytes = catalogResponseBytes;
         _log = log;
         _registry = registry;
         _executor = executor;
@@ -317,7 +319,7 @@ internal sealed class McpMessageDispatcher
         {
             if (member.NameEquals("description") && member.Value.ValueKind == JsonValueKind.String)
             {
-                if (location == ChartInputNode.ExternalizedChild) continue;
+                if (location is ChartInputNode.ExternalizedChild or ChartInputNode.Minimal) continue;
                 if (location == ChartInputNode.Baseline)
                 {
                     writer.WriteString("description", "Hex colors (equality: above); Value mode: abs(value) at most 1e15; fillAlpha: CloseArea; showLine default true.");
@@ -335,6 +337,7 @@ internal sealed class McpMessageDispatcher
                 (ChartInputNode.Root, "properties") => ChartInputNode.Fields,
                 (ChartInputNode.Fields, "baseline") => ChartInputNode.Baseline,
                 (ChartInputNode.Fields, "minimal") => ChartInputNode.Minimal,
+                (ChartInputNode.Fields, "seriesType" or "normalize" or "yAxisScaleMode") => ChartInputNode.ExternalizedChild,
                 (ChartInputNode.Fields, "overlays") => ChartInputNode.Overlays,
                 (ChartInputNode.Fields, "oscillators") => ChartInputNode.Oscillators,
                 (ChartInputNode.Baseline, "properties") => ChartInputNode.BaselineFields,
@@ -485,7 +488,7 @@ internal sealed class McpMessageDispatcher
         try
         {
             string text = await resource.ReadAsync(callCancellation.Token).ConfigureAwait(false);
-            return Result(id, writer =>
+            string response = Result(id, writer =>
             {
                 writer.WriteStartObject();
                 writer.WriteStartArray("contents");
@@ -497,6 +500,13 @@ internal sealed class McpMessageDispatcher
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             });
+            if (_catalogResponseBytes is int limit && resource.Uri.StartsWith(LocalizedDslCatalogResource.Prefix, StringComparison.Ordinal))
+            {
+                int bytes = Encoding.UTF8.GetByteCount(response);
+                callCancellation.Token.ThrowIfCancellationRequested();
+                if (bytes > limit) return Error(id, JsonRpcErrorCodes.InternalError, LocalizedDslCatalogResource.TooLarge);
+            }
+            return response;
         }
         catch (JsonRpcException error)
         {

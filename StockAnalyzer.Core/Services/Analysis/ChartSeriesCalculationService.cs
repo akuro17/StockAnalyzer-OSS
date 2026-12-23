@@ -55,6 +55,16 @@ public sealed class ChartSeriesCalculationService : IChartSeriesCalculationServi
         };
     }
 
+    // Preflight the native GUI strategy before it allocates its output arrays.
+    internal static void ValidateExportSize(IReadOnlyList<CoreCandleData> candles, Strategies.ChartStrategyParameters parameters)
+    {
+        if (candles.Count == 0) throw new ArgumentException("Missing export bars.", nameof(candles));
+        var size = AutoBoxSizeCalculator.Calculate(parameters.Mode, candles, parameters.ManualSize,
+            parameters.AtrPeriod, parameters.AtrMultiplier, (ChartRoundingMode)parameters.RoundingMode,
+            (AutoFallbackMode)parameters.FallbackMode, candles[^1].Close, parameters.Percentage);
+        EnsureElementCountWithinBounds(candles, size);
+    }
+
     private static void EnsureElementCountWithinBounds(IReadOnlyList<CoreCandleData> candles, decimal effectiveSize)
     {
         if (effectiveSize <= 0m)

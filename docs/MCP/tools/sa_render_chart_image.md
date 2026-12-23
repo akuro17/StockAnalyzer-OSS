@@ -107,6 +107,11 @@ Each successful response also includes additive metadata describing what was act
 
 ## Extended discovery notes
 
+- `/inputSchema/properties/seriesType/description`: Primary series type.
+- `/inputSchema/properties/normalize/description`: Series normalization.
+- `/inputSchema/properties/yAxisScaleMode/description`: Standalone indicator Y-axis: IndicatorAuto or PriceRange.
+- `/inputSchema/properties/minimal/description`: Chrome visibility and outer padding options.
+
 Direct `tools/list` summarizes the baseline and overlay parents and externalizes exactly these 33 input annotations. Types, validation keywords and examples remain on the wire. For the complete current registered schema, use `sa_search_tools` with the exact tool name and `includeSchema: true` in progressive mode. This reference is also available via `resources/read` at `stockanalyzer://docs/tools/sa_render_chart_image`.
 
 - `/inputSchema/properties/baseline/properties/mode/description`: Baseline mode: Off, Auto, FirstClose, or Value.
@@ -150,8 +155,8 @@ The compact catalog keeps operational constraints on the wire. Longer descriptio
 - `/inputSchema/properties/symbol/description`: Ticker symbol ('.' and '-' interchangeable).
 - `/inputSchema/properties/timeFrame/description`: Bar timeframe: D1, W1, MN1.
 - `/inputSchema/properties/aspectRatioPer100/description`: Aspect ratio R as Width 100 : Height R (10..1000).
-- `/inputSchema/properties/seriesType/description`: Primary series: Candlestick, CloseLine, CloseArea, None.
-- `/inputSchema/properties/normalize/description`: Normalization: None, Index100, PercentChange.
+- Legacy guidance for seriesType: Primary series: Candlestick, CloseLine, CloseArea, None.
+- Legacy guidance for normalize: Normalization: None, Index100, PercentChange.
 - `/inputSchema/properties/minBarsToRender/description`: Minimum bars for normalized series (2..60).
 - `/inputSchema/properties/compactVerticalPaddingPercent/description`: Compact vertical padding percent (0..20).
 - `/inputSchema/properties/overlays/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB).
@@ -167,3 +172,11 @@ An explicit `chartType` selects the typed image contract. It cannot be combined 
 `axisKind` reports Time, Index, or XY. `sourceBarCount` counts causal bars supplied to conversion; `barCountDrawn` counts source bars in the requested draw window, not generated elements. `elementCount` counts the full admitted converted output and `visibleStart` / `visibleCount` describe the displayed slice. `sourceMap` is in visible element order and reports the input index/date, original range when supplied by the converter, Kagi column or Reverse Watch domain values where relevant, and pixel coordinates when requested. For Renko and Kagi the original range values are the existing kernel's range representation.
 
 Kagi can place multiple segments in one column. Reverse Watch uses volume (or the effective logarithmic-volume value) horizontally and price vertically. Neither reports an equal bar spacing or a first-bar center formula. Consult `sourceMap` and the XY domain bounds instead. The reported pixel positions are snapped to two decimal places.
+
+## Comparing member styles, indicators and user drawings
+
+In `comparisonSeries` (style `UserSettings`), each item accepts optional `color` (`#RRGGBB`; otherwise the ordered theme palette) and `visible` (boolean, default true). Hiding a member does not change other members' dates or bases. This flag differs from chart type `Invisible`.
+
+Each overlay or oscillator can specify a string `targetSymbol`. Omission selects the primary. An explicit target must be a canonical comparison member that is visible and not omitted. Indicators use that member's actual OHLCV, not carried-forward values. Price levels and differences use that member's basis; invariant quantities are unchanged. An overflowing output is omitted with a warning; other outputs remain eligible.
+
+For saved drawings, both `includeSavedDrawings: true` and a single top-level `savedDrawingsTargetSymbol` are required in comparison mode. Select one eligible canonical member. Only its visible user-saved horizontal/vertical lines, trend lines, rays and parallel channels in the requested timeframe are eligible. Missing observation dates are not snapped. Omit both fields to load nothing. A target with false/omitted inclusion, a target in single-symbol mode, or comparison inclusion without a target is rejected.

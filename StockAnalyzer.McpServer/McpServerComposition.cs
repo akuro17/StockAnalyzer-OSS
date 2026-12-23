@@ -981,6 +981,7 @@ internal static class McpServerComposition
                             "Full Markdown reference for one active MCP tool.",
                             McpResourceRegistry.MarkdownMimeType,
                             uri => ResolveToolDocumentationResource(uri, toolDocPrefix, registry, limits.MaxResponseBytes)),
+                        LocalizedDslCatalogResource.Template(limits.MaxResponseBytes),
                     });
                 var dispatcher = new McpMessageDispatcher(
                     log,
@@ -988,7 +989,8 @@ internal static class McpServerComposition
                     executor,
                     resources,
                     identity,
-                    new McpPromptRegistry(limits, registry, progressiveDiscovery));
+                    new McpPromptRegistry(limits, registry, progressiveDiscovery),
+                    limits.MaxResponseBytes);
                 return new McpServerRuntime(services, limits, dispatcher, registry, prepareExecution, executor, degradedShutdown);
             }
             catch

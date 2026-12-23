@@ -18,6 +18,17 @@ public sealed class ToolArgumentValidatorHintTests
         .String("name", "n", required: true)
         .Build();
 
+    [Fact]
+    public void NullableClosedObjectIsSelectiveAndStillChecksNestedArguments()
+    {
+        var schema=ToolSchema.Object().NullableObject("policy",ToolSchema.Object().Integer("b","buffer")).FreeObject("account","old").Build();
+        foreach(string input in new[]{ "{}", """{"policy":null}""","""{"policy":{}}""","""{"policy":{"b":2}}""","""{"account":{}}""" })
+            ToolArgumentValidator.Validate(Parse(schema),Parse(input));
+        foreach(var (input,path) in new[]{ ("""{"account":null}""","account"),("""{"policy":5}""","policy"),
+            ("""{"policy":{"b":"2"}}""","policy.b"),("""{"policy":{"extra":1}}""","policy.extra") })
+            Assert.Equal(path,Rejects(schema,input).Parameter);
+    }
+
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
     private static ToolException Rejects(string schema, string argumentsJson)

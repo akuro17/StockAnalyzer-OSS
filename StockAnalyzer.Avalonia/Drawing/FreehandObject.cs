@@ -24,6 +24,20 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
 {
     public override ChartObjectType Type => ChartObjectType.Freehand;
 
+    internal Serialization.DrawingDocumentCodec.DeclaredControls? OriginalControls { get; set; }
+    private global::Avalonia.Point Project(int i,ICoordinateTransform tf) =>
+        OriginalControls?.Project(Points[i],i,tf) ?? tf.ChartToScreen(Points[i]);
+
+    private (global::Avalonia.Point,global::Avalonia.Point) ProjectBounds(ICoordinateTransform tf)
+    {
+        if(OriginalControls is null || Points.Count==0)
+            return (tf.ChartToScreen(new ChartPoint(_minTime,_maxPrice)),tf.ChartToScreen(new ChartPoint(_maxTime,_minPrice)));
+        var p=Project(0,tf);double minX=p.X,maxX=p.X,minY=p.Y,maxY=p.Y;
+        for(int i=1;i<Points.Count;i++){p=Project(i,tf);minX=Math.Min(minX,p.X);maxX=Math.Max(maxX,p.X);minY=Math.Min(minY,p.Y);maxY=Math.Max(maxY,p.Y);}
+        return (new(minX,minY),new(maxX,maxY));
+    }
+
+    internal ScreenSpaceCoordinateTransform? DeclarationViewport { get; set; }
     private readonly NativeResourceGate _gate = new();
     private SKPaint _cachedFillPaint;
     private SKPath _cachedSmoothedPath;
@@ -106,6 +120,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
             : null;
     }
 
+    internal void InvalidateDeclaredGeometry() { _boundsPointCount=-1; _cachedRawPointCount=-1; }
     [JsonIgnore]
     internal int CacheRebuildCount => _cacheRebuildCount;
 
@@ -207,7 +222,8 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
         var first = Points[0];
         for (int i = 1; i < Points.Count; i++)
         {
-            if (Points[i].Time != first.Time || Points[i].Price != first.Price)
+            if (Points[i].Time != first.Time || Points[i].Price != first.Price ||
+                OriginalControls is {} raw && raw.Read(Points[i],i) != raw.Read(first,0))
             {
                 allIdentical = false;
                 break;
@@ -227,12 +243,12 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
         paint.StrokeJoin = SKStrokeJoin.Round;
 
         path.Reset();
-        var startPt = transform.ChartToScreen(Points[0]);
+        var startPt = Project(0,transform);
         path.MoveTo((float)startPt.X, (float)startPt.Y);
 
         for (int i = 1; i < Points.Count; i++)
         {
-            var nextPt = transform.ChartToScreen(Points[i]);
+            var nextPt = Project(i,transform);
             path.LineTo((float)nextPt.X, (float)nextPt.Y);
         }
 
@@ -273,9 +289,9 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
         }
 
         ulong pointsHash = ComputeRawPointsHash(count);
-        global::Avalonia.Point probeStart = transform.ChartToScreen(Points[0]);
-        global::Avalonia.Point probeMid = transform.ChartToScreen(Points[count / 2]);
-        global::Avalonia.Point probeEnd = transform.ChartToScreen(Points[count - 1]);
+        global::Avalonia.Point probeStart = Project(0,transform);
+        global::Avalonia.Point probeMid = Project(count/2,transform);
+        global::Avalonia.Point probeEnd = Project(count-1,transform);
 
         if (_cachedSmoothedPath.Handle != IntPtr.Zero &&
             _cachedRawPointCount == count &&
@@ -328,7 +344,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
             int validCount = 0;
             for (int i = 0; i < count; i++)
             {
-                global::Avalonia.Point pt = transform.ChartToScreen(Points[i]);
+                global::Avalonia.Point pt = Project(i,transform);
                 if (!double.IsFinite(pt.X) || !double.IsFinite(pt.Y))
                 {
                     continue;
@@ -411,44 +427,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
         ReadOnlySpan<SKPoint> points,
         ReadOnlySpan<bool> cornerFlags,
         StrokeSmoothingSettings settings)
-    {
-        if (points.Length < 2)
-        {
-            return;
-        }
-
-        if (settings.Mode == StrokeSmoothingMode.None || points.Length == 2)
-        {
-            targetPath.MoveTo(points[0]);
-            for (int i = 1; i < points.Length; i++)
-            {
-                targetPath.LineTo(points[i]);
-            }
-            return;
-        }
-
-        int runStart = 0;
-        bool isFirstRun = true;
-        for (int i = 1; i < points.Length; i++)
-        {
-            bool splitAtCorner = settings.CornerAngleThresholdDeg.HasValue && i < points.Length - 1 && cornerFlags[i];
-            if (splitAtCorner || i == points.Length - 1)
-            {
-                ReadOnlySpan<SKPoint> run = points.Slice(runStart, i - runStart + 1);
-                if (settings.Mode == StrokeSmoothingMode.CatmullRomCentripetal)
-                {
-                    BezierSplineMath.BuildCentripetalCatmullRomSplinePath(targetPath, run, settings.Tension, emitInitialMoveTo: isFirstRun);
-                }
-                else
-                {
-                    BezierSplineMath.AppendUniformCatmullRomSplineRun(targetPath, run, settings.Tension, emitInitialMoveTo: isFirstRun);
-                }
-
-                isFirstRun = false;
-                runStart = i;
-            }
-        }
-    }
+        => StockAnalyzer.Core.Drawing.Geometry.BezierSplineMath.BuildSmoothedPath(targetPath,points,cornerFlags,settings);
 
     private ulong ComputeRawPointsHash(int count)
     {
@@ -472,6 +451,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
         lock (_gate.SyncRoot)
         {
             if (_gate.IsDisposed || !IsVisible || canvas == null || transform == null) return;
+            transform=Serialization.DrawingDocumentCodec.EffectiveViewport(DeclarationViewport,transform);
 
             var paint = EnsurePaint();
             var path = EnsurePath();
@@ -486,8 +466,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
             if (IsSelected && Points.Count > 0)
             {
                 EnsureDataBounds();
-                var pMin = transform.ChartToScreen(new ChartPoint(_minTime, _maxPrice));
-                var pMax = transform.ChartToScreen(new ChartPoint(_maxTime, _minPrice));
+                var (pMin,pMax) = ProjectBounds(transform);
                 double left = Math.Min(pMin.X, pMax.X);
                 double right = Math.Max(pMin.X, pMax.X);
                 double top = Math.Min(pMin.Y, pMax.Y);
@@ -508,7 +487,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
     {
         var fillPaint = EnsureFillPaint();
         fillPaint.Color = SkiaColor;
-        var screenPt = transform.ChartToScreen(chartPoint);
+        var screenPt = Project(0,transform);
         float radius = (float)(Thickness / 2.0);
         canvas.DrawCircle((float)screenPt.X, (float)screenPt.Y, radius, fillPaint);
     }
@@ -570,9 +549,9 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
     /// </summary>
     public global::Avalonia.Point[] GetAabbHandlePositions(ICoordinateTransform transform)
     {
+        transform=Serialization.DrawingDocumentCodec.EffectiveViewport(DeclarationViewport,transform);
         EnsureDataBounds();
-        var pMin = transform.ChartToScreen(new ChartPoint(_minTime, _maxPrice));
-        var pMax = transform.ChartToScreen(new ChartPoint(_maxTime, _minPrice));
+        var (pMin,pMax) = ProjectBounds(transform);
         double left = Math.Min(pMin.X, pMax.X);
         double right = Math.Max(pMin.X, pMax.X);
         double top = Math.Min(pMin.Y, pMax.Y);
@@ -602,6 +581,7 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
                 return false;
             }
 
+            transform=Serialization.DrawingDocumentCodec.EffectiveViewport(DeclarationViewport,transform);
             double effectiveTolerance = Math.Max(tolerance, Thickness / 2.0);
             StrokeSmoothingSettings settings = GetSmoothingSettings();
 
@@ -629,15 +609,14 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
 
         if (Points.Count == 1)
         {
-            var p = transform.ChartToScreen(Points[0]);
+            var p = Project(0,transform);
             double dx = screenPoint.X - p.X;
             double dy = screenPoint.Y - p.Y;
             return (dx * dx + dy * dy) <= (effectiveTolerance * effectiveTolerance);
         }
 
         EnsureDataBounds();
-        var pMin = transform.ChartToScreen(new ChartPoint(_minTime, _maxPrice));
-        var pMax = transform.ChartToScreen(new ChartPoint(_maxTime, _minPrice));
+        var (pMin,pMax) = ProjectBounds(transform);
         double left = Math.Min(pMin.X, pMax.X) - effectiveTolerance;
         double right = Math.Max(pMin.X, pMax.X) + effectiveTolerance;
         double top = Math.Min(pMin.Y, pMax.Y) - effectiveTolerance;
@@ -649,12 +628,12 @@ public class FreehandObject : RelativeGeometricRenderer, IAabbDeformableObject
         }
 
         SKPoint target = new SKPoint((float)screenPoint.X, (float)screenPoint.Y);
-        var prevScreen = transform.ChartToScreen(Points[0]);
+        var prevScreen = Project(0,transform);
         SKPoint skPrev = new SKPoint((float)prevScreen.X, (float)prevScreen.Y);
 
         for (int i = 1; i < Points.Count; i++)
         {
-            var currScreen = transform.ChartToScreen(Points[i]);
+            var currScreen = Project(i,transform);
             SKPoint skCurr = new SKPoint((float)currScreen.X, (float)currScreen.Y);
 
             if (BezierSplineMath.DistancePointToSegment(target, skPrev, skCurr) <= effectiveTolerance)

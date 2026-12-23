@@ -19,6 +19,16 @@ These filters require bar `offset` 0 and reject an explicit `asOfDate`. Do not u
 - For current discovery, call [`sa_search_tickers`](sa_search_tickers.md) with `storeResult: true` and pass its `resultId` as `symbolsFromResultId`.
 - For an evaluation dated in the past, select symbols from independently established evidence of what was available as of that date. `asOfDate` limits which bars the Screener reads. A search handle based on today's metadata or notes can introduce look-ahead into symbol selection. Current ticker lists and saved group membership can also introduce survivorship bias.
 
+### Actual date disclosure (F04-C)
+
+- **Current contract:** `asOfDate` is the inclusive input-data cutoff, not the final trading date actually used in the evaluation. The response's `asOfDate` echoes the request. Weekly or monthly period labels, a Filed receipt date, and bars read by an indicator offset are not aliases for the cutoff or the actual final trading date. `temporalKind` and `supportsAsOfDate` describe column admission only. See [AI integration, Tools](../../SA_AI_INTEGRATION.md#7-tools).
+- **Status:** F04-C remains deferred. The tool does not return the final trading date used per symbol and time frame.
+- **Prerequisites for revisiting F04-C:**
+  1. Measure enough catalog regression budget headroom for the proposed contract in every affected configuration, including mask 16. This is not a runtime limit.
+  2. Agree explicitly on the dates to include and exclude, including whether Filed receipt dates, comparison-symbol dates, or indicator-offset reference dates are outside the scope.
+  3. Show that the dates can come from the same window used for evaluation after a single data cutoff, without re-querying.
+- **Approval:** Satisfying these prerequisites does not authorize implementation.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |

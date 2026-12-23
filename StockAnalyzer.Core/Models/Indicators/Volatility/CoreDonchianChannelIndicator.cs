@@ -3,8 +3,10 @@ using StockAnalyzer.Core.Models.Parameters;
 namespace StockAnalyzer.Core.Models.Indicators.Volatility;
 
 [StockAnalyzerIndicator(IndicatorType.Donchian)]
-public class CoreDonchianChannelIndicator : CoreIndicatorBase
+public class CoreDonchianChannelIndicator : CoreIndicatorBase, ICaptureExtremeWinners
 {
+    ExtremeWinnerCapture? ICaptureExtremeWinners.Capture { get; set; }
+
     public int Period { get; set; } = 20;
     public override string Name => $"Donchian ({Period})";
 
@@ -28,8 +30,8 @@ public class CoreDonchianChannelIndicator : CoreIndicatorBase
         var lowSeries = PriceDataHelper.ExtractPriceSeries(candles, PriceType.Low);
         var priceSeries = PriceDataHelper.ExtractPriceSeries(candles, PriceSource);
 
-        var upper = RollingExtremeHelper.CalculateRollingMax(highSeries, Period);
-        var lower = RollingExtremeHelper.CalculateRollingMin(lowSeries, Period);
+        var upper = RollingExtremeHelper.CalculateRollingExtreme(highSeries, Period, true, ((ICaptureExtremeWinners)this).Capture?.Allocate(highSeries.Count, true));
+        var lower = RollingExtremeHelper.CalculateRollingExtreme(lowSeries, Period, false, ((ICaptureExtremeWinners)this).Capture?.Allocate(lowSeries.Count, false));
 
         UpperBand.Clear();
         LowerBand.Clear();

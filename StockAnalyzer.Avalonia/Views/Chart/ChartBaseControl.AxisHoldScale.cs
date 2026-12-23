@@ -22,6 +22,31 @@ public partial class ChartBaseControl : IAxisHoldScaleHost
     private static readonly Lazy<Cursor> s_cursorSizeAll =
         new(() => new Cursor(StandardCursorType.SizeAll), LazyThreadSafetyMode.PublicationOnly);
 
+    // Read-only presentation projection. The session owns all mode and lifetime state.
+    public static readonly global::Avalonia.DirectProperty<ChartBaseControl, string> AxisHoldHintProperty =
+        global::Avalonia.AvaloniaProperty.RegisterDirect<ChartBaseControl, string>(nameof(AxisHoldHint), c => c.AxisHoldHint);
+    private string _axisHoldHint = string.Empty;
+    public string AxisHoldHint => _axisHoldHint;
+
+    private void RefreshAxisHoldHint()
+    {
+        var key = _axisHold?.Mode switch
+        {
+            AxisHoldScaleMode.X => "AxisHold_HintX",
+            AxisHoldScaleMode.Y => "AxisHold_HintY",
+            AxisHoldScaleMode.XY => "AxisHold_HintXY",
+            _ => null
+        };
+        SetAndRaise(AxisHoldHintProperty, ref _axisHoldHint,
+            key is null ? string.Empty : Services.LocalizationManager.Instance.Get(key));
+    }
+
+    private void OnAxisHoldLocaleChanged(object? sender, EventArgs args)
+    {
+        if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) RefreshAxisHoldHint();
+        else global::Avalonia.Threading.Dispatcher.UIThread.Post(RefreshAxisHoldHint);
+    }
+
     private AxisHoldScaleSession? _axisHold;
     private IPointer? _axisHoldCapturedPointer;
     private WindowBase? _axisHoldWindow;
@@ -146,6 +171,7 @@ public partial class ChartBaseControl : IAxisHoldScaleHost
     private void AttachAxisHoldWindow()
     {
         DetachAxisHoldWindow();
+        Services.LocalizationManager.Instance.LocaleChanged += OnAxisHoldLocaleChanged;
         if (TopLevel.GetTopLevel(this) is WindowBase window)
         {
             _axisHoldWindow = window;
@@ -155,6 +181,7 @@ public partial class ChartBaseControl : IAxisHoldScaleHost
 
     private void DetachAxisHoldWindow()
     {
+        Services.LocalizationManager.Instance.LocaleChanged -= OnAxisHoldLocaleChanged;
         if (_axisHoldWindow is { } window)
         {
             window.Deactivated -= OnAxisHoldWindowDeactivated;
@@ -225,7 +252,11 @@ public partial class ChartBaseControl : IAxisHoldScaleHost
         }
     }
 
-    void IAxisHoldScaleHost.SetCursor(AxisHoldScaleMode mode) => Cursor = CursorForAxisHoldMode(mode);
+    void IAxisHoldScaleHost.SetCursor(AxisHoldScaleMode mode)
+    {
+        Cursor = CursorForAxisHoldMode(mode);
+        RefreshAxisHoldHint(); // Called on entry, axis switches, and every termination; no per-frame work.
+    }
 
     void IAxisHoldScaleHost.ReleasePointerCapture()
     {

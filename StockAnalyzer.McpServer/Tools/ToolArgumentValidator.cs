@@ -46,7 +46,8 @@ internal static class ToolArgumentValidator
 
                 if (argument.Value.ValueKind == JsonValueKind.Null
                     && !IsRequired(schema, argument.Name)
-                    && propertySchema.GetProperty("type").GetString() is "string" or "integer" or "number" or "boolean")
+                    && propertySchema.GetProperty("type") is { ValueKind: JsonValueKind.String } scalar
+                    && scalar.GetString() is "string" or "integer" or "number" or "boolean")
                 {
                     continue;
                 }
@@ -97,7 +98,16 @@ internal static class ToolArgumentValidator
 
     private static void CheckValue(string name, JsonElement value, JsonElement schema, string? unknownArgumentHint = null)
     {
-        string type = schema.GetProperty("type").GetString()!;
+        JsonElement declared = schema.GetProperty("type");
+        string type;
+        if (declared.ValueKind == JsonValueKind.Array && declared.GetArrayLength() == 2
+            && declared[0].ValueEquals("object") && declared[1].ValueEquals("null"))
+        {
+            if (value.ValueKind == JsonValueKind.Null) return;
+            type = "object";
+        }
+        else type = declared.ValueKind == JsonValueKind.String ? declared.GetString()!
+            : throw new InvalidOperationException($"Unsupported schema type '{declared}'.");
         bool typeMatches = type switch
         {
             "string" => value.ValueKind == JsonValueKind.String,

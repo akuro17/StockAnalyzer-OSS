@@ -70,6 +70,9 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
     private readonly Func<string, IChartExportWriteGateway> _writeGatewayFactory;
     private readonly IDispatcherService? _dispatcherService;
 
+    // Read the manager's current immutable settings reference once per explicit comparison request.
+    internal Func<IReadOnlyList<ComparisonSeriesSettingItem>?>? CurrentComparisonStyles { get; set; }
+
     private CancellationTokenSource? _batchCts;
     private Task? _activeBatchTask;
     private int _disposed;
@@ -97,8 +100,56 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private ChartBatchGroupOption? _selectedGroup;
 
-    [ObservableProperty]
+    public IReadOnlyList<ExportChartTypeOption> BatchChartTypes { get; } =
+        ExportChartTypeOption.Create(Enum.GetValues<ChartType>(), includeDefault: true);
+    public IReadOnlyList<ExportChartTypeOption> PrimaryChartTypes { get; } =
+        ExportChartTypeOption.Create(Enum.GetValues<ChartType>().Where(ChartViewModel.IsSupportedSameAxisChartType));
+    private ExportChartTypeOption? _batchSelection;
+    private ExportChartTypeOption? _primarySelection;
     private bool _useComparisonMode;
+
+    public bool UseComparisonMode
+    {
+        get => _useComparisonMode;
+        set
+        {
+            if (!CanInteractWhenIdle() || !SetProperty(ref _useComparisonMode, value)) return;
+            NotifyVolumeAvailability();
+        }
+    }
+
+    // Separate selections keep the two-way bindings stable when the comparison mode changes.
+    public ExportChartTypeOption? BatchChartType
+    {
+        get => _batchSelection;
+        set
+        {
+            if (!CanInteractWhenIdle()) return;
+            var selected = BatchChartTypes.FirstOrDefault(option => ReferenceEquals(option, value));
+            if (SetProperty(ref _batchSelection, selected)) NotifyVolumeAvailability();
+        }
+    }
+
+    public ExportChartTypeOption? PrimaryChartType
+    {
+        get => _primarySelection;
+        set
+        {
+            if (!CanInteractWhenIdle()) return;
+            SetProperty(ref _primarySelection, PrimaryChartTypes.FirstOrDefault(option => ReferenceEquals(option, value)));
+        }
+    }
+
+    public bool IsVolumeUnavailable => !UseComparisonMode && _batchSelection?.Value is { } type &&
+        !ChartTypeRenderContract.AllowsVolume(type);
+    public bool CanSelectVolume => !IsRunning && !IsVolumeUnavailable;
+
+    private void NotifyVolumeAvailability()
+    {
+        OnPropertyChanged(nameof(IsVolumeUnavailable));
+        OnPropertyChanged(nameof(CanSelectVolume));
+        OnPropertyChanged(nameof(IncludeVolume));
+    }
 
     [ObservableProperty]
     private ChartNormalizationMode _selectedComparisonNormMode = ChartNormalizationMode.Index100;
@@ -132,8 +183,15 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private bool _includeHeader = true;
 
-    [ObservableProperty]
     private bool _includeVolume = true;
+    public bool IncludeVolume
+    {
+        get => !IsVolumeUnavailable && _includeVolume;
+        set
+        {
+            if (CanSelectVolume) SetProperty(ref _includeVolume, value);
+        }
+    }
 
     [ObservableProperty]
     private bool _allowUnregistered;
@@ -146,6 +204,7 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanToggleGroupTarget))]
+    [NotifyPropertyChangedFor(nameof(CanSelectVolume))]
     [NotifyCanExecuteChangedFor(nameof(StartBatchCommand))]
     [NotifyCanExecuteChangedFor(nameof(CancelBatchCommand))]
     [NotifyCanExecuteChangedFor(nameof(BrowseFolderCommand))]
@@ -218,6 +277,8 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
         string? initialSaveDirectory = null,
         IDispatcherService? dispatcherService = null)
     {
+        _batchSelection = BatchChartTypes[0];
+        _primarySelection = PrimaryChartTypes.Single(t => t.Value == ChartType.Candlestick);
         _gateway = gateway;
         _groupResolver = groupResolver;
         _resourceBudget = resourceBudget;
@@ -359,7 +420,7 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(CanToggleGroupTarget));
     }
 
-    private bool CanInteractWhenIdle() => !IsRunning;
+    private bool CanInteractWhenIdle() => !IsRunning && Volatile.Read(ref _disposed) == 0;
 
     [RelayCommand(CanExecute = nameof(CanInteractWhenIdle))]
     private async Task BrowseFolderAsync()
@@ -407,6 +468,12 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
         CompletedUnits = 0;
         TotalUnits = 0;
         ProgressPercent = 0;
+
+        if ((UseComparisonMode ? PrimaryChartType : BatchChartType) is not { } selection)
+        {
+            SetValidationFailure(ExportChartTypeOption.InvalidMessage);
+            return;
+        }
 
         // 1. Strict explicit destination root validation BEFORE any work starts (zero fallback).
         if (string.IsNullOrWhiteSpace(SaveDirectory))
@@ -508,9 +575,14 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
                     return;
                 }
 
-                comparisonSeries = symbols
-                    .Select((s, idx) => new ChartBatchComparisonSeriesItem(s, idx == 0 ? ChartType.Candlestick : ChartType.Line))
-                    .ToArray();
+                var styles = CurrentComparisonStyles?.Invoke();
+                comparisonSeries = symbols.Select((symbol, idx) =>
+                {
+                    string key = SymbolHelper.NormalizeSymbol(symbol);
+                    var saved = styles?.FirstOrDefault(m => string.Equals(SymbolHelper.NormalizeSymbol(m.Symbol), key, StringComparison.OrdinalIgnoreCase));
+                    return new ChartBatchComparisonSeriesItem(symbol, idx == 0 ? selection.Value!.Value : ChartType.Line,
+                        saved?.Color, saved?.Visible ?? true);
+                }).ToArray();
                 symbols = null;
             }
         }
@@ -532,7 +604,7 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
             ? new ChartBatchExtensionOptions(
                 Normalization: SelectedComparisonNormMode,
                 ExplicitNormalization: true)
-            : new ChartBatchExtensionOptions();
+            : new ChartBatchExtensionOptions(ChartType: selection.Value);
 
         var request = new ChartBatchExportRequest
         {

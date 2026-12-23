@@ -15,7 +15,7 @@ using StockAnalyzer.TestSupport;
 namespace StockAnalyzer.Tests.McpServer;
 
 /// <summary>Argument checking, error mapping, path scrubbing, serial execution, time limits and cancellation of tool calls.</summary>
-public sealed class ToolInfrastructureTests
+public sealed class ToolInfrastructureTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static readonly string ExampleSchema = ToolSchema.Object()
         .String("symbol", "s", required: true)
@@ -1187,6 +1187,12 @@ public sealed class ToolInfrastructureTests
         var sink = new LogSink(new StringWriter());
         using var started = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
+        int probeExecutions = 0;
+        var probe = Tool("sa_drain_probe", (_, _) =>
+        {
+            Interlocked.Increment(ref probeExecutions);
+            return Task.FromResult("{}");
+        });
         var stuckHeavy = Tool("sa_stuck_heavy", (_, _) =>
         {
             started.Set();
@@ -1209,7 +1215,7 @@ public sealed class ToolInfrastructureTests
             sink,
             onDegradedDraining: () => Interlocked.Increment(ref degradedCallbackCount),
             timeProvider: timeProvider);
-        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuckHeavy }), executor);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(new[] { stuckHeavy, probe }), executor);
         await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
 
         try
@@ -1223,13 +1229,18 @@ public sealed class ToolInfrastructureTests
             Assert.Equal(1, executor.AbandonedCallCount);
             Assert.False(executor.IsDegradedDraining);
 
-            // Exclusive slot was NOT released early while work is still blocked.
-            using var queuedBusy = (await McpTestSupport.CallAsync(dispatcher, "sa_stuck_heavy", id: 502))!;
-            Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(queuedBusy));
-
             timeProvider.Advance(TimeSpan.FromSeconds(29));
             Assert.False(executor.IsDegradedDraining);
+            using var normalBusy = (await McpTestSupport.CallAsync(dispatcher, probe.Name, id: 502))!;
+            Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(normalBusy));
+            Assert.Equal("Another tool call is still running.", McpTestSupport.Structured(normalBusy).GetProperty("message").GetString());
+            Assert.Equal("Retry in a moment.", McpTestSupport.Structured(normalBusy).GetProperty("hint").GetString());
+            output.WriteLine("1s before transition (age=29s): {0}", McpTestSupport.Structured(normalBusy).GetRawText());
 
+            // Dispatch reaches the occupied turn synchronously. Keep this call queued across the transition.
+            limits.QueueWaitSeconds = 10;
+            var queued = McpTestSupport.CallAsync(dispatcher, probe.Name, id: 503);
+            Assert.False(queued.IsCompleted);
             timeProvider.Advance(TimeSpan.FromSeconds(1));
             Assert.True(executor.IsDegradedDraining);
             Assert.Equal(1, Volatile.Read(ref degradedCallbackCount));
@@ -1240,6 +1251,25 @@ public sealed class ToolInfrastructureTests
             Assert.Equal(30.0, diag.RootElement.GetProperty("exclusiveAbandonedGraceSeconds").GetDouble());
             Assert.Equal("degraded_draining", diag.RootElement.GetProperty("turnState").GetString());
             Assert.True(diag.RootElement.GetProperty("degraded").GetBoolean());
+            output.WriteLine("At transition (age=30s): {0}", diag.RootElement.GetRawText());
+
+            using var immediate = (await McpTestSupport.CallAsync(dispatcher, probe.Name, id: 504))!;
+            release.Set(); // admits the waiter to the post-acquisition check, not the tool body
+            using var afterTurn = (await queued.WaitAsync(TimeSpan.FromSeconds(5)))!;
+            foreach (var rejected in new[] { immediate, afterTurn })
+            {
+                var rejection = McpTestSupport.Structured(rejected);
+                Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(rejected));
+                Assert.Contains("This call was not accepted.", rejection.GetProperty("message").GetString());
+                Assert.Equal(ToolExecutor.DegradedRestartHint, rejection.GetProperty("hint").GetString());
+                output.WriteLine("Rejected id={0}: {1}", rejected.RootElement.GetProperty("id").GetInt32(), rejection.GetRawText());
+            }
+
+            Assert.Contains("Reconnect after restart; reads can then be retried.", ToolExecutor.DegradedRestartHint);
+            Assert.Contains("Other in-flight or timed-out calls have unknown outcomes.", ToolExecutor.DegradedRestartHint);
+            Assert.Contains("Re-read state before deciding whether to retry a write.", ToolExecutor.DegradedRestartHint);
+            Assert.Equal(0, Volatile.Read(ref probeExecutions));
+            output.WriteLine("Probe executions: {0}", probeExecutions);
         }
         finally
         {

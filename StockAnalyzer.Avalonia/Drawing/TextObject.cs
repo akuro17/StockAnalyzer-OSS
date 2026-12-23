@@ -326,6 +326,9 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
 
     public SKColor SkiaColor => new SKColor(Color.R, Color.G, Color.B, Color.A);
 
+    internal Serialization.DrawingDocumentCodec.DeclaredControls? OriginalControls { get; set; }
+    private global::Avalonia.Point ProjectAnchor(ICoordinateTransform tf) => OriginalControls?.Project(Points[0],0,tf) ?? tf.ChartToScreen(Points[0]);
+    internal ScreenSpaceCoordinateTransform? DeclarationViewport { get; set; }
     private readonly NativeResourceGate _gate = new();
     private readonly SKPaint _textPaint;
     private readonly SKPaint _bgPaint;
@@ -404,8 +407,9 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
         lock (_gate.SyncRoot)
         {
             if (_gate.IsDisposed || canvas == null || transform == null || Points.Count == 0 || IsEditing || !IsVisible) return;
+            transform=Serialization.DrawingDocumentCodec.EffectiveViewport(DeclarationViewport,transform);
 
-            var pt = transform.ChartToScreen(Points[0]);
+            var pt = ProjectAnchor(transform);
             var lines = GetLines();
             var blockSize = GetBlockSize();
 
@@ -415,16 +419,19 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
             float x = (float)pt.X;
             float y = (float)pt.Y;
 
-            bool hasRotation = Math.Abs(_rotationDegrees) > 1e-6f;
+            var group=(transform as TransformedGroupRegistry.GroupFrame)?.World;
+            float angle=_rotationDegrees+(group?.Angle??0);
+            bool hasRotation = Math.Abs(angle) > 1e-6f;
             canvas.Save();
             try
             {
                 canvas.Translate(x, y);
                 if (hasRotation)
                 {
-                    canvas.RotateDegrees(_rotationDegrees);
+                    canvas.RotateDegrees(angle);
                 }
 
+                if(group?.Reflected==true)canvas.Scale(1,-1);
                 SKRect localRect = new SKRect(-w / 2f, -h / 2f, w / 2f, h / 2f);
 
                 if (_showBackgroundBox)
@@ -458,12 +465,21 @@ public class TextObject : IChartObject, IDisposable, ITextAnnotatedObject
         lock (_gate.SyncRoot)
         {
             if (_gate.IsDisposed || transform == null || Points.Count == 0 || string.IsNullOrEmpty(Text) || !IsVisible) return false;
-            var pt = transform.ChartToScreen(Points[0]);
+            transform=Serialization.DrawingDocumentCodec.EffectiveViewport(DeclarationViewport,transform);
+            var pt = ProjectAnchor(transform);
 
             var blockSize = GetBlockSize();
             float w = blockSize.Width + (_backgroundPadding * 2f);
             float h = blockSize.Height + (_backgroundPadding * 2f);
 
+            if(transform is TransformedGroupRegistry.GroupFrame group)
+            {
+                double theta=(_rotationDegrees+group.World.Angle)*Math.PI/180d;
+                double dx=screenPoint.X-pt.X,dy=screenPoint.Y-pt.Y;
+                double ex=Math.Max(0,Math.Abs(dx*Math.Cos(theta)+dy*Math.Sin(theta))-w/2d);
+                double ey=Math.Max(0,Math.Abs(-dx*Math.Sin(theta)+dy*Math.Cos(theta))-h/2d);
+                return ex*ex+ey*ey<=tolerance*tolerance;
+            }
             return TextBlockLayoutEngine.ContainsRotatedBoxPoint(
                 screenPoint.X,
                 screenPoint.Y,

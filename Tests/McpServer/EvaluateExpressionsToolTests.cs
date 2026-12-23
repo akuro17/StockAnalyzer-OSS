@@ -23,6 +23,30 @@ public sealed class EvaluateExpressionsToolTests
     private static async Task<JsonDocument> CallAsync(McpMessageDispatcher dispatcher, string argumentsJson, int id = 1)
         => (await McpTestSupport.CallAsync(dispatcher, "sa_evaluate_expressions", argumentsJson, id))!;
 
+
+    [Theory]
+    [InlineData("mat_mul([1],17,1,[1],1,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
+    [InlineData("mat_mul([1],1,17,[1],1,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
+    [InlineData("mat_mul([1],1,1,[1],17,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
+    [InlineData("mat_mul([1],1,1,[1],1,17)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
+    [InlineData("mat_mul([1],17,1,1,1,1)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
+    [InlineData("mat_mul([1],17,0,[1],1,1)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
+    [InlineData("mat_mul([1],17,1,[1],1,1.5)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
+    [InlineData("mat_mul([1],17,1,[1],1,[1])", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
+    [InlineData("mat_mul([1],17,1,[1],1,2147483648)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
+    [InlineData("mat_mul([1],1,1,[1],2,1)", "DIMENSION_MISMATCH", "Dimension mismatch in 'mat_mul' at position 0.")]
+    [InlineData("mat_mul([1],1,2,[1],2,1)", "DIMENSION_MISMATCH", "Dimension mismatch in 'mat_mul' at position 0.")]
+    public async Task MatMul_StandardReasonPrecedence(string expression, string code, string message)
+    {
+        var dispatcher = await StartAsync();
+        using var response = await CallAsync(dispatcher, JsonSerializer.Serialize(new { expressions = new[] { new { name = "answer", expression } } }));
+        Assert.False(McpTestSupport.IsError(response));
+        var result = McpTestSupport.Structured(response).GetProperty("results")[0];
+        Assert.Equal(code, result.GetProperty("errorCode").GetString());
+        Assert.Equal(message, result.GetProperty("errorMessage").GetString());
+        Assert.False(result.TryGetProperty("values", out _));
+    }
+
     // ---- Group B1: Schema, argument validation, limits, normalization, metadata ----
 
     [Fact]

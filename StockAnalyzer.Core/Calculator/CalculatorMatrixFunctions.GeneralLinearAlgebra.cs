@@ -5,7 +5,7 @@ namespace StockAnalyzer.Core.Calculator;
 
 /// <summary>
 /// DSL v5 general linear algebra (<c>vec_*</c>, <c>cross3d</c>, <c>mat_transpose</c> .. <c>mat_svd_vt</c>, <c>mat_rot2d</c>).
-/// Matrices are row-major 1D arrays with explicit integer dimensions (<c>1..16</c>); vectors are 1D arrays of <c>1..512</c> elements.
+/// Matrices are row-major 1D arrays with explicit integer dimensions. General dimensions use the active arena; dedicated operations retain their own guards.
 /// Every result is computed in <see cref="double"/> by <see cref="DslLinearAlgebraMath"/> and narrowed exactly once to <see cref="decimal"/>.
 /// </summary>
 internal static partial class CalculatorMatrixFunctions
@@ -138,9 +138,7 @@ internal static partial class CalculatorMatrixFunctions
         => DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' expects {expected}.", name);
 
     internal static int GetMaxMatrixDim(in DslArrayArena arena)
-        => arena.ExpansionMode == DslExpansionMode.ProfileExpanded
-            ? arena.EffectiveMaxArrayLength
-            : DslLinearAlgebraMath.MaxMatrixDim;
+        => CalculatorLimits.GetGeneralMatrixAxisGuard(arena.ExpansionMode, arena.EffectiveMaxArrayLength);
 
     internal static bool HasRemainingOpsFor(in DslExecutionBudget budget, long opCount)
     {
@@ -349,10 +347,17 @@ internal static partial class CalculatorMatrixFunctions
     {
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !args[3].IsArray ||
-            !TryReadDimension(args[1], maxDim, out int rowsA) || !TryReadDimension(args[2], maxDim, out int colsA) ||
-            !TryReadDimension(args[4], maxDim, out int rowsB) || !TryReadDimension(args[5], maxDim, out int colsB))
+            !TryReadDimension(args[1], int.MaxValue, out int rowsA) || !TryReadDimension(args[2], int.MaxValue, out int colsA) ||
+            !TryReadDimension(args[4], int.MaxValue, out int rowsB) || !TryReadDimension(args[5], int.MaxValue, out int colsB))
         {
             return FailMath(MathErrorCode.DomainError, position, name);
+        }
+
+        if (rowsA > maxDim || colsA > maxDim || rowsB > maxDim || colsB > maxDim)
+        {
+            return arena.ExpansionMode == DslExpansionMode.StandardContract
+                ? DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' exceeds the standard matrix axis limit of {maxDim}.", name)
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> sourceA = arena.GetSlice(args[0].Array);

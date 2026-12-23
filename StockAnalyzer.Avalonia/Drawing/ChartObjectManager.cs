@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using Avalonia;
 using SkiaSharp;
+using StockAnalyzer.Core.Models.Drawing;
 using StockAnalyzer.Avalonia.Views.Chart;
 
 namespace StockAnalyzer.Avalonia.Drawing;
@@ -31,6 +32,83 @@ public enum ChartDrawingContextType
 /// </summary>
 public class ChartObjectManager
 {
+    // UI-thread ownership, separate from render lifetime and notification batching.
+    internal sealed record GroupHost(Func<DrawingDocumentState> Capture,
+        Func<DrawingDocumentState,AiDrawingGroupGraph.AdoptionDraft,Core.Services.Drawing.AiDrawingWriteService,Core.Services.SymbolLookupSnapshot?,System.Threading.CancellationToken,
+            System.Threading.Tasks.Task<Services.Drawing.ChartDrawingRepository.GroupCommit>> Commit,
+        Action<DrawingDocumentState,Drawing.Serialization.MaterializedDrawingDocument,Services.Drawing.ChartDrawingRepository.GroupCommit> Publish);
+    internal sealed record AdoptionHost(Func<bool> IsCurrent,Action Release,Func<System.Threading.Tasks.Task> PersistAccepted,GroupHost? Group=null);
+    internal Func<StockAnalyzer.Core.Models.Drawing.DrawingDocumentKey,AdoptionHost?>? ReserveAdoptionHost { get; set; }
+    internal Func<DrawingDocumentKey,AdoptionHost?>? ReserveGroupHost {get;set;}
+    internal AdoptionLease? Adoption { get; private set; }
+    private long _contextGeneration;
+
+    internal AdoptionLease? TryBeginAdoption(StockAnalyzer.Core.Models.Drawing.DrawingDocumentKey key,
+        ChartDrawingContextType context,long revision,System.Threading.CancellationToken ct,bool group=false)
+    {
+        if (Adoption is not null || CurrentContext!=context || Revision!=revision) return null;
+        var reserve=group?ReserveGroupHost:ReserveAdoptionHost;
+        var host=reserve?.Invoke(key);
+        if ((group || reserve is not null) && host is null) return null;
+        return Adoption=new AdoptionLease(this,context,host,ct);
+    }
+
+    internal sealed class AdoptionLease : IDisposable
+    {
+        private readonly ChartObjectManager _manager;
+        private readonly ChartDrawingContextType _context;
+        private readonly long _generation;
+        private readonly AdoptionHost? _host;
+        private readonly System.Threading.CancellationTokenSource _lifetime;
+        private readonly List<(string? Slot,bool OriginBound,Action Operation)> _requests=new();
+        private Action? _close;
+        internal IChartObject? Copy { get; set; }
+        internal bool Removing { get; private set; }
+        internal System.Threading.CancellationToken Token => _lifetime.Token;
+        internal bool Closing => _close is not null;
+        private readonly System.Threading.Tasks.TaskCompletionSource _released=new(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        internal System.Threading.Tasks.Task Released=>_released.Task;
+        internal long? PersistedAtRevision { get; set; }
+        internal AdoptionLease(ChartObjectManager manager,ChartDrawingContextType context,AdoptionHost? host,System.Threading.CancellationToken ct)
+        { _manager=manager;_context=context;_generation=manager._contextGeneration;_host=host;_lifetime=System.Threading.CancellationTokenSource.CreateLinkedTokenSource(ct); }
+
+        internal GroupHost? Group => _host?.Group;
+        internal bool AtOrigin => _manager._contextGeneration==_generation && _manager.CurrentContext==_context && (_host?.IsCurrent()??true);
+        internal bool IsRegistered => AtOrigin && Copy is not null && ReferenceEquals(_manager.GetObject(Copy.Id),Copy);
+        internal System.Threading.Tasks.Task PersistAccepted() => _host?.PersistAccepted()??System.Threading.Tasks.Task.CompletedTask;
+        internal void Defer(string? slot,Action action,bool originBound=true)
+        {
+            if (Closing) return;
+            if (slot is not null) _requests.RemoveAll(x=>x.Slot==slot);
+            _requests.Add((slot,originBound,action));
+        }
+        internal void RequestClose(Action close)
+        {
+            if (Closing) return;
+            _close=close;_requests.Clear();_lifetime.Cancel();
+        }
+        internal bool RemoveTransferred()
+        {
+            if (!IsRegistered) return false;
+            Removing=true;
+            try { return _manager.RemoveObject(Copy!.Id); }
+            finally { Removing=false; }
+        }
+        public void Dispose()
+        {
+            if (!ReferenceEquals(_manager.Adoption,this)) return;
+            _manager.Adoption=null;
+            _host?.Release();_lifetime.Dispose();
+            try
+            {
+                if (_close is not null) { _close();return; }
+                foreach(var (_,originBound,action) in _requests)
+                    if (!originBound || AtOrigin) action();
+            }
+            finally { _released.TrySetResult(); }
+        }
+    }
+
     // Context Storage
     private readonly Dictionary<ChartDrawingContextType, List<IChartObject>> _contextStore
         = new Dictionary<ChartDrawingContextType, List<IChartObject>>();
@@ -206,7 +284,9 @@ public class ChartObjectManager
     /// </summary>
     public void SwitchContext(ChartDrawingContextType newContext)
     {
+        if (Adoption is { } pending) { var target=newContext;pending.Defer("context",()=>SwitchContext(target),false);return; }
         if (_currentContext == newContext) return;
+        _contextGeneration++;
 
         // Deselect all before switching to avoid phantom selections
         DeselectAll();
@@ -258,10 +338,25 @@ public class ChartObjectManager
         return true;
     }
 
+    internal Action<string>? ReportGroupRefusal {get;set;}
+    internal bool RefuseGroupRemoval(Guid id) => GetObject(id) is {} obj && Serialization.DrawingDocumentCodec.IsGroupMember(obj) && ReportRefusal();
+    internal bool RefuseGroupRemoval(IEnumerable<Guid> ids) => ids.Any(RefuseGroupRemoval);
+    internal bool CanRestoreGroup(FrozenContextState state) =>
+        !_currentObjects.Any(o=>!Serialization.DrawingDocumentCodec.PreservesGroup(o,state)) || !ReportRefusal();
+    private bool ReportRefusal()
+    {
+        ReportGroupRefusal?.Invoke(Services.LocalizationManager.Instance["Objects_GroupLeafProtected"]);return true;
+    }
+
     /// <summary>Remove object by ID (Current Context). Locked objects cannot be deleted.</summary>
     public bool RemoveObject(Guid id)
     {
-        if (id == Guid.Empty) return false;
+        if (Adoption is { Removing:false, Copy:{ } target } pending && target.Id==id && ReferenceEquals(GetObject(id),target))
+        {
+            pending.Defer(null,()=>{if(ReferenceEquals(GetObject(target.Id),target)) RemoveObject(target.Id);});
+            return false; // not removed synchronously
+        }
+        if (id == Guid.Empty || RefuseGroupRemoval(id)) return false;
         int index = _currentObjects.FindIndex(o => o.Id == id);
         if (index < 0) return false;
 
@@ -532,7 +627,7 @@ public class ChartObjectManager
             if (targetPanelIndex.HasValue && obj.PanelIndex != targetPanelIndex.Value) continue;
             if (!IsVisible(obj.Id)) continue;
 
-            if (obj.HitTest(screenPoint, transform))
+            if (TransformedGroupRegistry.HitLeaf(obj,screenPoint,transform,Common.ChartConstants.DefaultHitTestTolerance))
             {
                 return obj;
             }
@@ -659,7 +754,7 @@ public class ChartObjectManager
                 // Same rule as IsVisible(id), read from the snapshot object (IsVisible(id) would enumerate the live list).
                 if (obj.PanelIndex == panelIndex && obj.IsVisible)
                 {
-                    obj.Render(canvas, transform);
+                    TransformedGroupRegistry.RenderLeaf(canvas,obj,transform);
                 }
             }
         }
@@ -1069,6 +1164,8 @@ public class ChartObjectManager
     /// <summary>Deletes all UNLOCKED objects in current context</summary>
     public void DeleteAll()
     {
+        if (RefuseGroupRemoval(_currentObjects.Where(o=>!IsLocked(o.Id)).Select(o=>o.Id))) return;
+        if (Adoption is { } pending) { var rev=Revision;var ctx=CurrentContext;pending.Defer("delete-all",()=>{if(rev==Revision && ctx==CurrentContext)DeleteAll();});return; }
         var retiredObjects = new List<IChartObject>();
         using (BeginBatch())
         {
@@ -1100,6 +1197,8 @@ public class ChartObjectManager
     /// <summary>Clear all objects in ALL contexts (e.g. on new data load). Does not fire Changed (fires Synced).</summary>
     public void Clear()
     {
+        if (Adoption is { } pending) { pending.Defer("clear",Clear);return; }
+        _contextGeneration++;
         var retiredObjects = new List<IChartObject>();
         foreach (var contextList in _contextStore.Values)
         {
@@ -1244,6 +1343,24 @@ public class ChartObjectManager
     /// </summary>
     public void LoadSnapshot(Dictionary<ChartDrawingContextType, List<IChartObject>> data)
     {
+        if (Adoption is { } pending)
+        {
+            var snapshot=data.ToDictionary(pair=>pair.Key,pair=>new List<IChartObject>(pair.Value));
+            pending.Defer("restore",()=>LoadSnapshot(snapshot));return;
+        }
+        LoadSnapshotCore(data,true);
+    }
+    internal void PublishGroup(AdoptionLease lease,Drawing.Serialization.MaterializedDrawingDocument staged,Action prepareLayers)
+    {
+        if(!ReferenceEquals(Adoption,lease) || !lease.AtOrigin || lease.Closing) throw new InvalidOperationException("The committed group tab changed.");
+        LoadSnapshotCore(staged.Objects,false);
+        foreach(var (context,links) in staged.LinkGroups) LoadLinkGroups(context,links,staged.PersistentToRuntimeIds);
+        prepareLayers();
+        Synced?.Invoke();
+    }
+    private void LoadSnapshotCore(Dictionary<ChartDrawingContextType,List<IChartObject>> data,bool ordinary)
+    {
+        if(ordinary) _contextGeneration++;
         var retiredObjects = new List<IChartObject>();
         foreach (var kv in data)
         {
@@ -1284,7 +1401,7 @@ public class ChartObjectManager
         {
             Revision++;
         }
-        Synced?.Invoke();
+        if(ordinary) Synced?.Invoke();
     }
 
     /// <summary>

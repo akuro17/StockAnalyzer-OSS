@@ -19,6 +19,41 @@ public enum RebalanceSortDirection
     Descending = 1
 }
 
+public enum RebalanceRankMode
+{
+    CompetitionRank = 0,
+    MidrankPercentile = 1
+}
+
+public readonly record struct RebalanceRankPopulation(int KeyIndex, RebalanceSortDirection Direction, int ValidCount);
+public readonly record struct RebalanceRankContribution(int KeyIndex, decimal Value, decimal Points, int CompetitionRank, decimal? RawPercentile);
+public sealed record RebalanceRankExplanation(string Symbol, int OrdinalRank, decimal SelectionScore, IReadOnlyList<RebalanceRankContribution> Keys);
+public sealed record RebalanceRankDetails(RebalanceRankMode Mode, int CandidateCount, int AllKeysValidCount,
+    IReadOnlyList<RebalanceRankPopulation> Keys, IReadOnlyList<RebalanceRankExplanation> Selected);
+
+public enum RebalanceShortfallMode { KeepCash, RedistributeSelected }
+public readonly record struct RebalancePolicy(RebalanceShortfallMode ShortfallMode, int BufferRanks);
+public enum RebalanceSelectionReason { RankSelected, RetainedWithinBuffer, NoRecentBar, FilteredOut, MissingRankValue, OutsideSelection }
+public enum RebalanceQuantityReason { NotSelected, NonPositiveReference, BudgetAtOrBelowFee, WholeSharesZero, WholeShares }
+public enum RebalanceOrderSide { Sell, Buy, None }
+public enum RebalanceExecutionStatus { Filled, PartialCash, StaleLiquidation, DeferredNoBar, DeferredNonPositivePrice,
+    DroppedNoBar, DroppedNonPositivePrice, SkippedCash, RoundedToZero, NoChange }
+
+public sealed record RebalanceHeldPosition(string Symbol, decimal Quantity, DateOnly CloseDate, decimal Close, decimal MarketValue);
+public sealed record RebalanceBefore(decimal Cash, decimal MarketValue, decimal Equity, IReadOnlyList<RebalanceHeldPosition> Positions);
+public sealed record RebalanceTarget(string Symbol, RebalanceSelectionReason SelectionReason, int? OrdinalRank, decimal TargetWeight,
+    DateOnly? ReferenceDate, decimal? ReferenceClose, decimal TargetQuantity, decimal HeldQuantity, RebalanceQuantityReason QuantityReason);
+public sealed record RebalanceExecution(DateOnly EvaluationId, string Symbol, RebalanceOrderSide Side, RebalanceExecutionStatus Status,
+    decimal RequestedQuantity, decimal FilledQuantity, DateOnly? FillDate, DateOnly? ReferenceDate, decimal? ReferencePrice,
+    decimal? FillPrice, decimal FixedFee, decimal PerUnitRate, decimal UnitFee, decimal Commission, decimal SlippageImpact, decimal CashDelta);
+public sealed record RebalanceCosts(decimal FixedFees, decimal UnitFees, decimal Commissions, decimal SlippageImpact);
+public sealed record RebalanceValuedPosition(string Symbol, decimal Quantity, DateOnly CloseDate, decimal Close, decimal MarketValue, decimal? Weight);
+public sealed record RebalanceReconciled(DateOnly Date, decimal Cash, decimal MarketValue, decimal Equity, decimal? CashWeight,
+    string? RatioReason, IReadOnlyList<RebalanceValuedPosition> Positions);
+public sealed record RebalancePolicyDetails(DateOnly EvaluationId, string WeightMode, RebalanceShortfallMode ShortfallMode, int BufferRanks,
+    int RequestedCount, int SelectedCount, decimal TargetCashWeight, RebalanceBefore Before, IReadOnlyList<RebalanceTarget> Targets,
+    IReadOnlyList<RebalanceExecution> Executions, RebalanceCosts Costs, RebalanceReconciled Reconciled);
+
 public enum RebalanceEquityCurveGranularity
 {
     None = 0,
@@ -55,7 +90,15 @@ public sealed record RebalanceBacktestRequest(
     RebalanceAccountSettings Account,
     RebalanceEquityCurveGranularity EquityCurveGranularity = RebalanceEquityCurveGranularity.None,
     int MaxReturnedRebalances = int.MaxValue,
-    int MaxEvaluationDates = int.MaxValue);
+    int MaxEvaluationDates = int.MaxValue)
+{
+    public RebalanceRankMode RankMode { get; init; }
+    public bool IncludeRankDetails { get; init; }
+    public RebalancePolicy Policy { get; init; }
+    public bool IncludePolicyDetails { get; init; }
+    // An adapter can impose a provable capacity for optional evidence; it never truncates a successful row.
+    public int MaxReturnedPolicyEntries { get; init; } = int.MaxValue;
+}
 
 public readonly record struct RebalanceDroppedCounts(
     int NoRecentBarCount,
@@ -69,14 +112,21 @@ public readonly record struct RebalanceDroppedCounts(
 public sealed record RebalanceSelectedEntry(
     string Symbol,
     decimal Score,
-    decimal TargetQuantity);
+    decimal TargetQuantity)
+{
+    public decimal? SelectionScore { get; init; }
+}
 
 public sealed record RebalanceEventSummary(
     DateOnly EvaluationDate,
     IReadOnlyList<RebalanceSelectedEntry> Selected,
     RebalanceDroppedCounts DroppedCounts,
     decimal Turnover,
-    IReadOnlyList<string> DelistedSymbols);
+    IReadOnlyList<string> DelistedSymbols)
+{
+    public RebalanceRankDetails? RankDetails { get; init; }
+    public RebalancePolicyDetails? PolicyDetails { get; init; }
+}
 
 public sealed record RebalanceBacktestResult(
     DateOnly StartDate,
@@ -95,6 +145,11 @@ public sealed record RebalanceBacktestResult(
     ImmutableArray<PeriodicReturn> YearlyReturns,
     ImmutableArray<EquityCurvePoint> EquityCurve,
     IReadOnlyList<string> Warnings);
+
+public sealed class RebalancePolicyEvidenceLimitException : InvalidOperationException
+{
+    public RebalancePolicyEvidenceLimitException() : base("Complete policy evidence exceeds the output budget.") { }
+}
 
 /// <summary>
 /// Thrown when the rebalance universe mixes multiple metadata currencies.

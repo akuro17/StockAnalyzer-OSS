@@ -86,6 +86,10 @@ internal sealed class MutateAiDrawingsTool : IDrawingsWriteTool
                 .String("typeName", "Drawing type name (e.g. HorizontalLine, TrendLine).")
                 .ObjectArray("points", "Control points.", pointSchema)
                 .FreeObject("styleAndParameters", "Style/parameter map.")
+                .FreeObject("path", "VectorPath controls.")
+                .FreeObject("freehand", "Freehand controls.")
+                .FreeObject("text", "Text declaration.")
+                .FreeObject("group", "Transformed group.")
                 .String("owner", "Optional owner check (only 'Ai' is valid; 'User' is rejected).")
                 .NestedObject("evidence", "Provenance and asOfDate metadata.", evidenceSchema);
 
@@ -337,6 +341,32 @@ internal sealed class MutateAiDrawingsTool : IDrawingsWriteTool
             }
 
             string? typeName = NormalizeStoredTypeName(ToolArgs.String(opEl, "typeName"));
+            DrawingDeclaration? declaration = null;
+            if (opEl.TryGetProperty("declaration", out _) || opEl.TryGetProperty("payload",out _))
+                throw new ToolException(ToolErrorCodes.InvalidArgument,"Unknown drawing declaration wrapper.",OperationsArgument);
+            foreach (JsonProperty field in opEl.EnumerateObject())
+            {
+                if (field.Name is not ("path" or "freehand" or "text" or "group")) continue;
+                if (declaration is not null || kind == AiDrawingOperationKind.Delete ||
+                    opEl.TryGetProperty("points",out _) || opEl.TryGetProperty("styleAndParameters",out _))
+                    throw new ToolException(ToolErrorCodes.InvalidArgument,"A drawing declaration cannot be combined with another payload.",OperationsArgument);
+                try
+                {
+                    declaration = new DrawingDeclaration(field.Name, field.Value);
+                    if (typeName != declaration.TypeName) throw new JsonException("Declaration and typeName do not match.");
+                }
+                catch (JsonException ex) { throw new ToolException(ToolErrorCodes.InvalidArgument,ex.Message,OperationsArgument); }
+            }
+            if (declaration is not null)
+            {
+                var seenFields = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var field in opEl.EnumerateObject())
+                    if (!seenFields.Add(field.Name) || field.Name is not ("kind" or "objectId" or "typeName" or "evidence" or "owner" or "path" or "freehand" or "text" or "group"))
+                        throw new ToolException(ToolErrorCodes.InvalidArgument,"Unknown or duplicate typed drawing operation field: " + field.Name,OperationsArgument);
+                if (kindRaw is null || !string.Equals(kind.ToString(),kindRaw,StringComparison.OrdinalIgnoreCase) ||
+                    (ownerRaw is not null && !string.Equals(ownerRaw,"Ai",StringComparison.OrdinalIgnoreCase)))
+                    throw new ToolException(ToolErrorCodes.InvalidArgument,"Operation enum values must be names.",OperationsArgument);
+            }
             List<DrawingStoredPoint>? points = null;
             DrawingCoordinateKind? coordKind = null;
             if (opEl.TryGetProperty("points", out JsonElement ptsEl) && ptsEl.ValueKind != JsonValueKind.Null)
@@ -400,7 +430,7 @@ internal sealed class MutateAiDrawingsTool : IDrawingsWriteTool
                 evidence = new AiEvidenceMetadata(createdBy, reason, refs, asOfDate, false, DateTime.UtcNow, DateTime.UtcNow);
             }
 
-            list.Add(new AiDrawingWriteOperation(kind, objectId, typeName, PanelKey.Main, coordKind, points, styleParams, evidence, requestedOwner));
+            list.Add(new AiDrawingWriteOperation(kind, objectId, typeName, PanelKey.Main, coordKind, points, styleParams, evidence, requestedOwner, declaration));
             index++;
         }
 

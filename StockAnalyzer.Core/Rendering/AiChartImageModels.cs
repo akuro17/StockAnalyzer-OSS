@@ -88,6 +88,7 @@ public enum AiChartDrawingKind
 
     /// <summary>Three points: the base edge from the first to the second point and the opposite edge through the third (see <see cref="AiChartDrawing.ChannelMode"/>).</summary>
     ParallelChannel,
+    Declaration,
 }
 
 /// <summary>A control point of a saved drawing: <paramref name="BarIndex"/> is a position in drawn-bar units (0 is the first drawn bar, 1.5 is half way between the second and the third; it can lie outside the drawn bars).</summary>
@@ -98,7 +99,10 @@ public sealed record AiChartDrawing(
     AiChartDrawingKind Kind,
     IReadOnlyList<AiChartDrawingPoint> Points,
     LineExtendMode Extend = LineExtendMode.None,
-    ChannelMode ChannelMode = ChannelMode.Parallel);
+    ChannelMode ChannelMode = ChannelMode.Parallel,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Models.Drawing.DrawingDeclaration? Declaration = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Models.Drawing.DrawingDeclarationPaint? UserPaint = null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Models.Drawing.DrawingGroupWorld? GroupWorld=null);
 
 /// <summary>
 /// What to draw. The size must have passed <see cref="AiChartLayout.CheckSize"/> for the number of bars, the volume panel, the oscillator panels, and any header height.
@@ -149,7 +153,8 @@ public sealed record AiChartPixelPoint(double XPx, double YPx);
 /// Where a drawing of the request went: its control points in pixels and whether any part of it lies inside the price panel (a drawing outside the panel leaves no pixels).
 /// <paramref name="Index"/> is the position in <see cref="AiChartImageRequest.Drawings"/>.
 /// </summary>
-public sealed record AiChartDrawingPlacement(int Index, IReadOnlyList<AiChartPixelPoint> Points, bool IsVisible);
+public sealed record AiChartDrawingPlacement(int Index, IReadOnlyList<AiChartPixelPoint> Points, bool IsVisible,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Models.Drawing.FontResolutionReport? FontReport = null);
 
 /// <summary>
 /// The PNG and the mapping that lets a reader turn pixels back into values. <paramref name="Legend"/> lists every line (price panel first, then each oscillator);

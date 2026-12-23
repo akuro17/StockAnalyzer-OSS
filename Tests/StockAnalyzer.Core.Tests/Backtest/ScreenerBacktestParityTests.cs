@@ -23,7 +23,7 @@ namespace StockAnalyzer.Core.Tests.Backtest;
 /// <c>CompleteBarsOnly == true</c>.
 /// </para>
 /// </summary>
-public sealed class ScreenerBacktestParityTests
+public sealed class ScreenerBacktestParityTests(Xunit.Abstractions.ITestOutputHelper log)
 {
     private static ImmutableArray<CandleData> BuildDailyHistory()
     {
@@ -122,12 +122,12 @@ public sealed class ScreenerBacktestParityTests
             ImmutableArray<CandleData> daily,
             IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>> foreignBars)
     {
-        ScreenerToBacktestConversionResult converted = ScreenerBacktestConditionBridge.Convert(
+        ScreenerToBacktestConversionResult converted = ScreenerBacktestConditionBridge.ConvertForParity(
             screenerRoot,
             TimeFrame.D1,
             BacktestConditionSection.Entry,
             TradeSide.Long,
-            new BacktestSettings());
+            new BacktestSettings(), completeBarsOnly: true);
         Assert.True(converted.Success, string.Join("; ", converted.Issues.Select(i => $"{i.Path}:{i.Code}:{i.Message}")));
         BacktestConditionTree tree = converted.Tree!;
         (IReadOnlyList<StrategyIndicatorRequest> requests, IReadOnlyDictionary<BacktestConditionSide, string> mapping) =
@@ -253,6 +253,74 @@ public sealed class ScreenerBacktestParityTests
         }
     }
 
+    [Theory]
+    [InlineData(TimeFrame.D1, 0)]
+    [InlineData(TimeFrame.D1, 1)]
+    [InlineData(TimeFrame.W1, 0)]
+    [InlineData(TimeFrame.W1, 1)]
+    [InlineData(TimeFrame.MN1, 0)]
+    [InlineData(TimeFrame.MN1, 1)]
+    public void Parity_BothSidesMatchAcrossEmptyWarmupWeekAndMonthBoundaries(TimeFrame frame, int offset)
+    {
+        var daily = BuildDailyHistory();
+        var foreign = new Dictionary<TimeFrame, IReadOnlyList<CandleData>>
+        {
+            [TimeFrame.W1] = TimeFrameAggregator.AggregateToPeriodStart(daily, TimeFrame.W1),
+            [TimeFrame.MN1] = TimeFrameAggregator.AggregateToPeriodStart(daily, TimeFrame.MN1),
+        };
+        var left = Side(IndicatorType.SMA, frame, offset, parameters: new() { ["Period"] = 3 });
+        var right = Side(IndicatorType.SMA, frame, 1 - offset, parameters: new() { ["Period"] = 5 });
+        var leaf = Leaf(left, ComparisonOperator.GreaterThan, RightHandTargetMode.Indicator, right: right);
+        var (tree, map, series) = PrepareBacktest(leaf, daily, foreign);
+        foreach (var asOf in new[] { new DateOnly(2025, 1, 2), new(2026, 3, 27), new(2026, 3, 30), new(2026, 3, 31) })
+        {
+            int bar = daily.IndexOf(daily.First(x => DateOnly.FromDateTime(x.Timestamp) == asOf));
+            var bars = BuildScreenerAsOfBarSet(daily, asOf, TimeFrame.D1, frame);
+            decimal? sl = EvalScreenerSide(left, bars), sr = EvalScreenerSide(right, bars);
+            bool sb = ScreenerConditionTreeEvaluator.EvaluateOnBars(leaf, bars, default);
+            var detail = Assert.Single(ConditionSeriesEvaluator.EvaluateLeaves(tree.EntryLong, map, series, bar));
+            bool bb = BacktestConditionTreeEvaluator.Evaluate(tree.EntryLong, map, series, bar);
+            log.WriteLine($"{asOf:yyyy-MM-dd} {frame} left=SMA(3)[{offset}] right=SMA(5)[{1-offset}] Screener=({sl?.ToString() ?? "null"},{sr?.ToString() ?? "null"},{sb}) Backtest=({detail.Left?.ToString() ?? "null"},{detail.Right?.ToString() ?? "null"},{bb})");
+            Assert.Equal((sl, sr, sb), (detail.Left, detail.Right, bb));
+            if (bar == 0) { Assert.Null(sl); Assert.Null(sr); }
+            else { Assert.NotNull(sl); Assert.NotNull(sr); }
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Parity_DailyPairUsesTheSameObservedCalendarOnBothEngines(int offset)
+    {
+        var daily = BuildDailyHistory().Take(12).ToImmutableArray();
+        var other = daily.Where((_, i) => i != 6).Select(b =>
+            new CandleData(b.Timestamp, b.Open / 2m, b.High / 2m, b.Low / 2m, b.Close / 2m, b.Volume)).ToImmutableArray();
+        var pair = Side(IndicatorType.PairRatio, TimeFrame.D1, offset, parameters: new() { ["ComparisonSymbol"] = "OTHER" });
+        var leaf = Leaf(pair, ComparisonOperator.GreaterThan, RightHandTargetMode.NumericValue, 1m);
+        var result = ScreenerBacktestConditionBridge.ConvertForParity(leaf, TimeFrame.D1, BacktestConditionSection.Entry, TradeSide.Long, new(), true);
+        Assert.True(result.Success);
+        var root = result.Tree!.EntryLong;
+        var (requests, map) = ConditionSeriesEvaluator.BuildIndicatorRequests(root);
+        var data = new BacktestComparisonData(new Dictionary<string, ImmutableArray<CandleData>> { ["OTHER"] = other }, CrossTickerAlignmentSettings.DefaultMaxGapBars);
+        var series = ConditionSeriesEvaluator.PrepareIndicators(IndicatorFactory.Default, daily, TimeFrame.D1, requests, comparisonData: data);
+        for (int i = 0; i < daily.Length; i++)
+        {
+            var date = daily[i].Timestamp;
+            var bars = BuildScreenerAsOfBarSet(daily, DateOnly.FromDateTime(date), TimeFrame.D1);
+            var secondary = new ScreenerSecondaryCandles(new Dictionary<string, IReadOnlyList<CoreCandleData?>>
+            {
+                ["OTHER"] = other.Where(b => b.Timestamp <= date).Select(b => (CoreCandleData?)new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray(),
+            });
+            var sv = ScreenerValueExtractor.Default.ExtractValueNullableOnSideFrame(pair, bars.GetCore(TimeFrame.D1), default, secondary);
+            var bv = Assert.Single(ConditionSeriesEvaluator.EvaluateLeaves(root, map, series, i)).Left;
+            bool sb = ScreenerConditionTreeEvaluator.EvaluateOnBars(leaf, bars, default, secondary);
+            bool bb = BacktestConditionTreeEvaluator.Evaluate(root, map, series, i);
+            log.WriteLine($"{date:yyyy-MM-dd} PairRatio[{offset}] Screener={sv?.ToString() ?? "null"}/{sb} Backtest={bv?.ToString() ?? "null"}/{bb}");
+            Assert.Equal((sv, sb), (bv, bb));
+            if (i == 4) { Assert.Equal(2m, sv); Assert.True(sb); }
+        }
+    }
+
     [Fact]
     public void NegativeControl_SameTreeWithBaseBarOffsetUnit_DiffersFromScreener()
     {
@@ -296,6 +364,7 @@ public sealed class ScreenerBacktestParityTests
         IScreenerBarSet barSetTue = BuildScreenerAsOfBarSet(daily, new DateOnly(2026, 3, 31), TimeFrame.D1, TimeFrame.W1);
         decimal? screenerW1 = EvalScreenerSide(w1Leaf.Entry.LeftHand, barSetTue);
         decimal? baseBarW1 = ConditionSeriesEvaluator.EvaluateLeaves(handBuiltBaseBarW1.EntryLong, mapW1, seriesW1, idx2026_03_31_w1)[0].Left;
+        log.WriteLine($"2026-03-31 W1 Close[1]: Screener={screenerW1}, deliberately wrong BaseBar={baseBarW1}");
         Assert.NotEqual(screenerW1, baseBarW1);
 
         // Case 2: MN1 Offset=0 on month-end trading day 2026-03-31 (CalendarPeriodEnd vs StrictNextPeriodStart)
@@ -329,6 +398,7 @@ public sealed class ScreenerBacktestParityTests
         IScreenerBarSet barSetMonthEnd = BuildScreenerAsOfBarSet(daily, new DateOnly(2026, 3, 31), TimeFrame.D1, TimeFrame.MN1);
         decimal? screenerMn1 = EvalScreenerSide(mn1Leaf.Entry.LeftHand, barSetMonthEnd);
         decimal? baseBarMn1 = ConditionSeriesEvaluator.EvaluateLeaves(handBuiltBaseBarMn1.EntryLong, mapMn1, seriesMn1, idx2026_03_31)[0].Left;
+        log.WriteLine($"2026-03-31 MN1 Close[0]: Screener={screenerMn1}, deliberately wrong BaseBar={baseBarMn1}");
         Assert.NotEqual(screenerMn1, baseBarMn1);
     }
 

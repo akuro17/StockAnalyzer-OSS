@@ -1,16 +1,112 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services.Drawing;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models.Drawing;
 using Xunit;
+using StockAnalyzer.Avalonia.Drawing.Serialization;
+using StockAnalyzer.Core.Rendering;
+using StockAnalyzer.Core.Services.ChartSpec;
+using SkiaSharp;
+using System.Text.Json;
 
 namespace StockAnalyzer.Avalonia.Tests.Drawing;
 
 public sealed class TransformedGroupRegistryTests
 {
+    [Fact]
+    public void GroupTripletProjection_OriginalGraphAndSkiaMask()
+    {
+        var a=Guid.NewGuid();var b=Guid.NewGuid();var g=Guid.NewGuid();
+        var instant=new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc);
+        const GroupCoordinateDomain dom=GroupCoordinateDomain.NormalizedScreenOverlay;
+        var key=new DrawingDocumentKey("MSFT",Core.Models.TimeframeType.Daily);
+        var p=DrawingStoredPoint.CreateViewportNormalized(.2m,.3m);
+        var sample=new[]{new DrawingObjectRecord(a,"TextObject",PanelKey.Main,p.Kind,null,null,DrawingDeclaration.CaptureText(p,"label",new())){StoredLineage=new(Guid.NewGuid(),1,instant,a)},
+            new DrawingObjectRecord(b,"FreehandObject",PanelKey.Main,p.Kind,null,null,DrawingDeclaration.CaptureFreehand(new[]{p,DrawingStoredPoint.CreateViewportNormalized(.7m,.8m)},StrokeSmoothingSettings.Default)){StoredLineage=new(Guid.NewGuid(),1,instant,b)}};
+        var ctx=new DrawingContextState("Standard",null,sample,null,new[]{new AdoptedTransformedGroup(new(g,"group",DrawingOwnerKind.User,dom,new(.5,.5,.1,.1,15,.8,.9),
+            new[]{new TransformedGroupChildRef(a,false,dom),new(b,false,dom)}),new(Guid.NewGuid(),1,instant,g))});
+        var state=new DrawingDocumentState(2,key,1,new[]{ctx});
+        if(Environment.GetEnvironmentVariable("SA_GROUP_CAPTURED_USER") is {} capture)
+        {
+            var approved=Environment.GetEnvironmentVariable(Core.Common.PathDiscovery.UiTestDataRootEnvironmentVariable)??throw new InvalidOperationException();
+            Assert.StartsWith(Path.GetFullPath(approved)+Path.DirectorySeparatorChar,Path.GetFullPath(capture),StringComparison.OrdinalIgnoreCase);
+            state=DrawingDocumentCodec.DeserializeFromJson(File.ReadAllText(capture));
+        }
+        using var m=DrawingDocumentCodec.Materialize(state);
+        var manager=new ChartObjectManager();manager.LoadSnapshot(m.Objects);m.DetachObjects();
+        try
+        {
+            var app=WorkspaceChartSpecAdapter.CreateDefaultAppearanceSnapshot();
+            var workspace=new Core.Models.Settings.WorkspaceSettings{Name="Group",SelectedTicker=state.Key.Ticker,SelectedTimeframe="Daily",MaxCandleCount=30,ChartType="Candlestick"};
+            var spec=WorkspaceChartSpecAdapter.FromWorkspace(workspace,app,drawings:state,options:new(WidthPx:400,HeightPx:240,IncludeSavedDrawings:true)).Value!;
+            var opts=Core.Models.ChartSpec.ChartSpecJsonOptions.Create();
+            var round=JsonSerializer.Deserialize<Core.Models.ChartSpec.ChartSpecV1>(JsonSerializer.Serialize(spec,opts),opts)!;
+            Assert.Equal(spec.TransformedGroups!.Select(x=>x.GroupId),round.TransformedGroups!.Select(x=>x.GroupId));
+            var candles=Enumerable.Range(0,30).Select(i=>new Core.Models.CandleData(instant.AddDays(i),100,110,90,105,100)).ToArray();
+            var projection=ChartSpecImageProjector.Project(round,candles,app);
+            Assert.True(projection.IsSuccess);var request=projection.Value!.Request;Assert.Equal(2,request.Drawings!.Count);
+            Assert.NotEmpty(AiChartImageRenderer.Render(request).Png);
+            using var gui=new SKBitmap(256,192);using var png=new SKBitmap(256,192);
+            using var gc=new SKCanvas(gui);using var ic=new SKCanvas(png);gc.Clear(SKColors.Transparent);ic.Clear(SKColors.Transparent);
+            manager.RenderPanel(gc,-1,new ScreenSpaceCoordinateTransform(256,192));
+            var placements=AiChartImageRenderer.DrawGroupedSaved(ic,new(AiChartPanelKind.Price,0,192),new(0,0,256,192,0,100,30),request.Drawings!,SKColors.Black,default,candles);
+            Assert.Equal(2,placements.Count);Assert.True(gui.Pixels.Count(v=>v.Alpha!=0)>25);
+            Assert.Equal(gui.Pixels,png.Pixels);
+        }finally{manager.Clear();}
+    }
+
+    [Theory]
+    [InlineData(63,true)] [InlineData(64,true)] [InlineData(65,false)]
+    public void Group19b_UserChildrenBoundaryDoesNotInheritAiLimit(int count,bool allowed)
+    {
+        var registry=new TransformedGroupRegistry();
+        var children=System.Linq.Enumerable.Range(0,count).Select(_=>new TransformedGroupChildRef(Guid.NewGuid(),false,GroupCoordinateDomain.NormalizedScreenOverlay)).ToArray();
+        var group=new TransformedGroupRecord(Guid.NewGuid(),"group",DrawingOwnerKind.User,GroupCoordinateDomain.NormalizedScreenOverlay,GroupTransform2D.Identity,children);
+        Assert.Equal(allowed,registry.TryAddOrUpdateGroup(group).IsValid);
+        Assert.Equal(allowed?1:0,registry.GroupCount);
+    }
+
+    [Theory]
+    [InlineData("depth",7,true)] [InlineData("depth",8,true)] [InlineData("depth",9,false)]
+    [InlineData("leaves",511,true)] [InlineData("leaves",512,true)] [InlineData("leaves",513,false)]
+    public void Group19b_UserGraphBoundary(string boundary,int n,bool allowed)
+    {
+        const GroupCoordinateDomain domain=GroupCoordinateDomain.NormalizedScreenOverlay;
+        var groups=new List<TransformedGroupRecord>();
+        TransformedGroupChildRef Leaf()=>new(Guid.NewGuid(),false,domain);
+        TransformedGroupRecord Group(IEnumerable<TransformedGroupChildRef> children)=>new(Guid.NewGuid(),"G",DrawingOwnerKind.User,domain,
+            GroupTransform2D.Identity,children.ToArray());
+        if(boundary=="depth")
+        {
+            groups.Add(Group(new[]{Leaf()}));
+            for(int i=0;i<n;i++) groups.Add(Group(new[]{new TransformedGroupChildRef(groups[^1].GroupId,true,domain)}));
+        }
+        else
+        {
+            for(int i=0;i<n;i+=TransformedGroupLimits.MaxChildrenPerGroup)
+                groups.Add(Group(Enumerable.Range(0,Math.Min(n-i,TransformedGroupLimits.MaxChildrenPerGroup)).Select(_=>Leaf())));
+            groups.Add(Group(groups.Select(x=>new TransformedGroupChildRef(x.GroupId,true,domain))));
+        }
+        var check=TransformedGroupValidator.ValidateGraph(groups);
+        Assert.Equal(allowed,check.IsValid);
+        if(allowed) Assert.Equal(n,boundary=="depth"?check.MaxDepthObserved:check.TotalFlattenedObjects);
+        else Assert.Contains(check.Errors,e=>e.Code==(boundary=="depth"?TransformedGroupValidator.MaxDepthExceededCode:TransformedGroupValidator.MaxFlattenedObjectsExceededCode));
+    }
+
+    [Fact]
+    public void Group19b_DeclaredMatrixMatchesColumnAndScreenConvention()
+    {
+        var transform=new GroupTransform2D(0,0,4,5,90,2,3);
+        var m=transform.ToMatrix(); var xy=m.TransformPoint(1,2);
+        Assert.InRange(Math.Abs(xy.X+2),0,1e-10); Assert.InRange(Math.Abs(xy.Y-7),0,1e-10);
+        var right=(GroupTransform2D.Identity with {RotationDeg=90}).ToMatrix().TransformPoint(1,0);
+        Assert.InRange(Math.Abs(right.X),0,1e-10);Assert.InRange(Math.Abs(right.Y-1),0,1e-10);
+    }
+
     [Fact]
     public void Registry_ComposesHierarchicalTransforms_InvertsForHitTesting_AndFlattensDeterministically()
     {

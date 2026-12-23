@@ -21,8 +21,12 @@ internal readonly record struct NormalizedComparisonSeries(
     int WindowStart,
     int WindowEnd,
     ImmutableArray<ComparisonObservation> Authority,
-    ChartNormalizationMode CommonUnit)
+    ChartNormalizationMode CommonUnit,
+    IndicatorColor? CustomColor = null,
+    bool Visible = true)
 {
+    internal IndicatorColor ResolveColor(int order, bool dark) => CustomColor ?? StockAnalyzer.Core.Theme.ChartColorPalette.Get(order, dark);
+
     internal int VisibleObservationCount => Omission is null ? WindowEnd - WindowStart : 0;
 
     // Access real bars only; no dense symbols×dates matrix, synthetic candle, or forward filling.
@@ -39,17 +43,18 @@ internal readonly record struct NormalizedComparisonSeries(
     }
 
     internal static ImmutableArray<ComparisonObservation> BuildHeikinAshiAuthority(
-        ImmutableArray<ComparisonObservation> chronological)
+        ImmutableArray<ComparisonObservation> chronological, int? endExclusive = null)
     {
         if (chronological.IsDefaultOrEmpty)
         {
             return chronological;
         }
 
-        var builder = ImmutableArray.CreateBuilder<ComparisonObservation>(chronological.Length);
+        int count = endExclusive ?? chronological.Length;
+        var builder = ImmutableArray.CreateBuilder<ComparisonObservation>(count);
         decimal prevHaOpen = 0m;
         decimal prevHaClose = 0m;
-        for (int i = 0; i < chronological.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             ComparisonObservation obs = chronological[i];
             CandleData c = obs.Candle;

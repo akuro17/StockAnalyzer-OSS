@@ -264,10 +264,16 @@ public static class AiVectorPathRenderer
         PriceScaleType priceScale = PriceScaleType.Linear,
         CancellationToken cancellationToken = default)
     {
+        return RenderProjected(canvas,document,viewportRect,candles,dataTransform,priceScale,cancellationToken,null);
+    }
+
+    internal static VectorPathValidationResult RenderProjected(SKCanvas canvas,VectorPathDocument document,SKRect viewportRect,
+        IReadOnlyList<CandleData>? candles,AiChartPlotTransform? dataTransform,PriceScaleType priceScale,CancellationToken cancellationToken,DrawingGroupWorld? group)
+    {
         ArgumentNullException.ThrowIfNull(canvas);
 
         using var path = new SKPath();
-        var projector = new HeadlessProjector(document.Domain, document.Transform, viewportRect, candles, dataTransform);
+        var projector = new HeadlessProjector(document.Domain, document.Transform, viewportRect, candles, dataTransform,group);
 
         if (!VectorPathSkiaBuilder.TryBuildPath(document, ref projector, priceScale, path, out var validation, cancellationToken))
         {
@@ -279,6 +285,18 @@ public static class AiVectorPathRenderer
             return validation;
         }
 
+        if(group is {Domain:GroupCoordinateDomain.DataTimePriceLinear} && priceScale==PriceScaleType.Log)
+        {
+            var logProjector=new HeadlessProjector(document.Domain,document.Transform,viewportRect,candles,dataTransform,group,true);
+            if(!VectorPathSkiaBuilder.TryBuildPath(document,ref logProjector,priceScale,path,out validation,cancellationToken) || cancellationToken.IsCancellationRequested) return validation;
+        }
+        else if(group is not null)
+        {
+            var matrix=group.Domain==GroupCoordinateDomain.NormalizedScreenOverlay
+                ?group.ForViewport(viewportRect.Left,viewportRect.Top,viewportRect.Width,viewportRect.Height)
+                :group.ForAxes(dataTransform!.CenterXPx(-1d*group.WindowStart),dataTransform.YPx(0),dataTransform.BarSpacingPx,dataTransform.YPx(1)-dataTransform.YPx(0));
+            path.Transform(matrix);
+        }
         VectorPathStyle style = document.Style;
         if (style.IsFilled && style.FillOpacity > 0.0)
         {
@@ -343,14 +361,17 @@ public static class AiVectorPathRenderer
         private readonly SKRect _viewportRect;
         private readonly IReadOnlyList<CandleData>? _candles;
         private readonly AiChartPlotTransform? _dataTransform;
+        private readonly DrawingGroupWorld? _group;
+        private readonly bool _projectWorldBeforeLog;
 
         public HeadlessProjector(
             VectorPathCoordinateDomain domain,
             VectorPathTransform transform,
             SKRect viewportRect,
             IReadOnlyList<CandleData>? candles,
-            AiChartPlotTransform? dataTransform)
+            AiChartPlotTransform? dataTransform,DrawingGroupWorld? group=null,bool projectWorldBeforeLog=false)
         {
+            _group=group;_projectWorldBeforeLog=projectWorldBeforeLog;
             _domain = domain;
             _transform = transform;
             _viewportRect = viewportRect;
@@ -378,8 +399,15 @@ public static class AiVectorPathRenderer
             }
 
             double barPos = ResolveBarPosition(_candles, point.Time.Value);
+            decimal price=point.Price.Value;
+            if(_projectWorldBeforeLog)
+            {
+                var w=_group!;
+                if(!w.TryData(w.FullTimeMap,barPos+w.WindowStart,price,out var fullX,out price)){px=py=0;return false;}
+                barPos=fullX-w.WindowStart;
+            }
             double xPx = _dataTransform.CenterXPx(barPos);
-            double yPx = _dataTransform.YPx(point.Price.Value);
+            double yPx = _dataTransform.YPx(price);
 
             if (!_transform.IsIdentity)
             {
@@ -443,8 +471,9 @@ public static class AiVectorPathRenderer
             }
         }
 
-        private static double ResolveBarPosition(IReadOnlyList<CandleData> candles, DateTime utcTime)
+        private double ResolveBarPosition(IReadOnlyList<CandleData> candles, DateTime utcTime)
         {
+            if(_group is {Domain:GroupCoordinateDomain.DataTimePriceLinear,FullTimeMap:{} full}) return AiChartTimeAxis.BarPosition(full,utcTime)-_group.WindowStart;
             int count = candles.Count;
             if (count == 1)
             {

@@ -645,6 +645,8 @@ public class ChartDataCoordinator
             viewModel.VisibleStartIndex = _startIndex;
             viewModel.VisibleCandleCount = _visibleCandleCount;
             viewModel.IndicatorResults = indicatorValues;
+            viewModel.ExportViewport = new(_currentSnapshot, viewModel.DataRevision,
+                Viewport.VisibleStartUnit, Viewport.VisibleEndUnit, _reverseWatchViewport);
             viewModel.CurrentSnapshot = _currentSnapshot;
             viewModel.CurrentReverseWatchData = _reverseWatchData;
 
@@ -2197,9 +2199,7 @@ public class ChartDataCoordinator
 
         decimal flatFallback = cmp.Unit == Core.Rendering.ChartNormalizationMode.Index100 ? 100m : 0m;
         var primarySeries = cmp.Series[0];
-        Core.Rendering.NormalizedComparisonSeries effectivePrimary = primarySeries.Omission is null && primarySeries.Chart.ChartType == ChartType.HeikinAshi
-            ? primarySeries with { Authority = Core.Rendering.NormalizedComparisonSeries.BuildHeikinAshiAuthority(primarySeries.Authority) }
-            : primarySeries;
+        var effectivePrimary = cmp.DisplayMember(0);
 
         for (int t = 0; t < cmp.Dates.Count; t++)
         {
@@ -2224,10 +2224,8 @@ public class ChartDataCoordinator
         for (int m = 0; m < cmp.Series.Count; m++)
         {
             var member = cmp.Series[m];
-            if (member.Omission is not null) continue;
-            var effectiveMember = member.Chart.ChartType == ChartType.HeikinAshi
-                ? member with { Authority = Core.Rendering.NormalizedComparisonSeries.BuildHeikinAshiAuthority(member.Authority) }
-                : member;
+            if (!member.Visible || member.Omission is not null) continue;
+            var effectiveMember = cmp.DisplayMember(m);
             bool usesHighLow = member.Chart.ChartType is ChartType.Candlestick or ChartType.HeikinAshi or ChartType.OHLCBar or ChartType.Invisible;
 
             for (int k = 0; k < visibleSliceCount; k++)
@@ -2252,11 +2250,8 @@ public class ChartDataCoordinator
             globalMax += 1m;
         }
 
-        IReadOnlyDictionary<string, IIndicatorResult> scaledResults = BuildScaledComparisonIndicatorResults(
-            cmp,
-            viewModel.Candles,
-            indicatorResults,
-            viewModel.Indicators);
+        // Already calculated against actual member candles and mapped onto this comparison generation, never the host gap buffer.
+        IReadOnlyDictionary<string, IIndicatorResult> scaledResults = viewModel.ComparisonOutputs;
 
         var yRange = ResolveManualYRange(
             viewModel,
@@ -2287,65 +2282,8 @@ public class ChartDataCoordinator
             manualPanelRanges: viewModel.CreateManualPanelRangesSnapshot())
         {
             SameAxisComparison = cmp,
+            ComparisonSavedDrawings = viewModel.ComparisonSavedDrawings,
         };
-    }
-
-    private static IReadOnlyDictionary<string, IIndicatorResult> BuildScaledComparisonIndicatorResults(
-        Core.Rendering.PreparedNormalizedComparison cmp,
-        IReadOnlyList<CoreCandleData> primaryCandles,
-        IReadOnlyDictionary<string, IIndicatorResult> rawResults,
-        IReadOnlyList<CoreIndicatorSettings> settings)
-    {
-        if (rawResults.Count == 0 || settings.Count == 0 || cmp.Series[0].Omission is not null || cmp.Series[0].Basis is not { } basis)
-        {
-            return rawResults;
-        }
-
-        var dateToRawIdx = new Dictionary<DateOnly, int>(primaryCandles.Count);
-        for (int i = 0; i < primaryCandles.Count; i++)
-        {
-            dateToRawIdx[DateOnly.FromDateTime(primaryCandles[i].Timestamp)] = i;
-        }
-
-        var scaledDict = new Dictionary<string, IIndicatorResult>(rawResults.Count, StringComparer.Ordinal);
-        foreach (var setting in settings)
-        {
-            if (setting.TypeEnum is not { } indType || !rawResults.TryGetValue(setting.Id, out var rawResult) || !rawResult.IsSuccessful)
-            {
-                continue;
-            }
-
-            var scaledSeries = new Dictionary<string, IReadOnlyList<decimal?>>(StringComparer.OrdinalIgnoreCase);
-            foreach (string sName in rawResult.SeriesNames)
-            {
-                var kind = IndicatorOutputUnitCatalog.ClassifyForComparison(indType, sName, setting.IsOverlay);
-                if (kind == ComparisonIndicatorTransformKind.Unknown)
-                {
-                    continue;
-                }
-
-                IReadOnlyList<decimal?>? src = rawResult.GetSeries(sName);
-                var mapped = new decimal?[cmp.Dates.Count];
-                if (src != null)
-                {
-                    for (int t = 0; t < cmp.Dates.Count; t++)
-                    {
-                        if (dateToRawIdx.TryGetValue(cmp.Dates[t], out int rawIdx) && rawIdx < src.Count && src[rawIdx] is { } v)
-                        {
-                            mapped[t] = Core.Rendering.NormalizedComparisonSeries.RebaseIndicatorValue(v, basis.Close, cmp.Unit, kind);
-                        }
-                    }
-                }
-
-                scaledSeries[sName] = mapped;
-            }
-
-            var result = IndicatorResult.Success(scaledSeries, rawResult.CustomData, rawResult.SignalProvider);
-            result.ApplyMetadata(setting.DisplayName ?? setting.Id);
-            scaledDict[setting.Id] = result;
-        }
-
-        return scaledDict;
     }
 
     private ChartDataSnapshot CreateThreeLineBreakSnapshot(
@@ -2477,7 +2415,7 @@ public class ChartDataCoordinator
         return alignedResults;
     }
 
-    private class IndexAlignedIndicatorResult : IIndicatorResult, IPrimitiveAwareIndicatorResult
+    private class IndexAlignedIndicatorResult : IIndicatorResult, IPrimitiveAwareIndicatorResult, IExtremeDisplayEvidence, IChartResultProjection
     {
         private readonly IIndicatorResult _original;
         private readonly int[] _indexMapping;
@@ -2489,6 +2427,10 @@ public class ChartDataCoordinator
             _indexMapping = indexMapping;
         }
 
+        IIndicatorResult IChartResultProjection.ProjectionSource => _original;
+        ExtremeObservation? IExtremeDisplayEvidence.ReadExtreme(int index, bool upper)
+            => (uint)index < (uint)_indexMapping.Length && _original is IExtremeDisplayEvidence evidence
+                ? evidence.ReadExtreme(_indexMapping[index], upper) : null;
         public bool IsSuccessful => _original.IsSuccessful;
         public string? ErrorMessage => _original.ErrorMessage;
         public IReadOnlyList<decimal?> MainValues => GetSeries("Main");

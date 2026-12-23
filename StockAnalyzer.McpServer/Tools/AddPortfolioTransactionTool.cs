@@ -43,10 +43,11 @@ internal sealed class AddPortfolioTransactionTool : IPortfolioWriteTool
             .String(PortfolioWriteToolSupport.TransactionIdArgument, "Caller UUID for idempotent retry (alreadyExists).")
             .String(PortfolioWriteToolSupport.TickerArgument, "Ticker symbol (trades only; omit for Deposit/Withdrawal)."),
         isUpdate: false)
-        .Build();
+        .WithFailureDetails().Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        bool details = PortfolioWriteToolSupport.WantsFailureDetails(arguments);
         Guid? id = PortfolioWriteToolSupport.OptionalTransactionId(arguments);
         TransactionType type = PortfolioWriteToolSupport.RequiredType(arguments);
         DateTimeOffset executedAt = PortfolioWriteToolSupport.RequiredExecutedAt(arguments);
@@ -77,6 +78,6 @@ internal sealed class AddPortfolioTransactionTool : IPortfolioWriteTool
             stopLoss);
 
         PortfolioWriteResult result = await _writer.AddAsync(request, _identity.Label, cancellationToken).ConfigureAwait(false);
-        return PortfolioWriteToolSupport.Answer(result);
+        return PortfolioWriteToolSupport.Answer(result, details);
     }
 }

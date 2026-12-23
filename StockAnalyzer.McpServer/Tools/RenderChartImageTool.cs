@@ -203,6 +203,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             arguments,
             1 + _limits.MaxComparisonTargets,
             isUserSettings);
+        string? savedTarget = ChartImageToolSupport.SavedTarget(arguments, comparisonRaw is not null, includeSavedDrawings);
         string? backgroundRaw = ToolArgs.String(arguments, BackgroundArgument);
         ChartBackgroundSpec? explicitBackgroundSpec = ChartImageToolSupport.ParseChartBackground(backgroundRaw, isUserSettings);
         AiChartBackground? explicitBackground = explicitBackgroundSpec?.ToAiChartBackground();
@@ -245,7 +246,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     SeriesTypeArgument);
             }
 
-            if (includeSavedDrawings)
+            if (includeSavedDrawings && savedTarget is null)
             {
                 throw new ToolException(
                     ToolErrorCodes.InvalidArgument,
@@ -332,6 +333,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         var colorOverrides = new List<(string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors)>(bindItems.Count);
         for (int i = 0; i < bindItems.Count; i++)
         {
+            _ = ChartImageToolSupport.ComparisonTarget(bindItems[i].item, "targetSymbol", bindItems[i].Item2 + ".targetSymbol", comparisonRaw is not null);
             colorOverrides.Add(ChartImageToolSupport.ReadIndicatorColorOverrides(bindItems[i].item, bindItems[i].Item2));
         }
 
@@ -422,6 +424,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             {
                 return await InvokeComparisonImageAsync(
                     comparisonRaw,
+                    savedTarget,
                     symbol,
                     timeFrame,
                     startDate,
@@ -697,7 +700,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             ImageSavedDrawingSelection savedSelection = ImageSavedDrawingSelection.Empty;
             if (includeSavedDrawings)
             {
-                savedSelection = await ReadSavedDrawingsAsync(symbol, timeFrame, loaded, windowStart, endDate, notes, warnings, cancellationToken).ConfigureAwait(false);
+                savedSelection = await ReadSavedDrawingsAsync(symbol, timeFrame, loaded.Select(c => c.Timestamp).ToList(), windowStart, endDate, notes, warnings, cancellationToken).ConfigureAwait(false);
             }
 
             IReadOnlyList<ImageSavedDrawing> savedDrawings = savedSelection.Drawings;
@@ -877,7 +880,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
     private async Task<ImageSavedDrawingSelection> ReadSavedDrawingsAsync(
         string symbol,
         TimeFrame timeFrame,
-        IReadOnlyList<CandleData> loaded,
+        IReadOnlyList<DateTime> barTimes,
         int firstDrawnIndex,
         DateOnly? endDate,
         List<string> notes,
@@ -900,7 +903,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             throw new ToolException(ToolErrorCodes.DataUnavailable, "The drawing file is temporarily unreadable.", hint: "Retry in a moment, or omit includeSavedDrawings.");
         }
 
-        return ImageSavedDrawings.Select(read, loaded.Select(c => c.Timestamp).ToList(), firstDrawnIndex, _limits.MaxImageSavedDrawings, endDate, notes, warnings);
+        return ImageSavedDrawings.Select(read, barTimes, firstDrawnIndex, _limits.MaxImageSavedDrawings, endDate, notes, warnings);
     }
 
     private sealed record UserSettingsVerification(
@@ -931,6 +934,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
 
     private async Task<ToolImageResult> InvokeComparisonImageAsync(
         IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem> comparisonRaw,
+        string? savedTarget,
         string primarySymbol,
         TimeFrame timeFrame,
         DateOnly? startDate,
@@ -1024,6 +1028,15 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     new AiChartRenderException(errCode, "Comparison preparation did not produce drawable observations."));
             }
 
+            ImageSavedDrawingSelection selectedDrawings = ImageSavedDrawingSelection.Empty;
+            ComparisonDrawingAxis? drawingAxis = null;
+            if (savedTarget is not null)
+            {
+                int index;
+                try { index = ComparisonMemberProjection.MemberIndex(bundle.Comparison, savedTarget); }
+                catch (ArgumentException e) { throw new ToolException(ToolErrorCodes.InvalidArgument, e.Message, "savedDrawingsTargetSymbol"); }
+                drawingAxis = new ComparisonDrawingAxis(bundle.Comparison, index);
+            }
             ChartImageToolSupport.AddUniqueWarnings(warnings, bundle.Warnings);
             CheckSize(width, height, bundle.Comparison.Dates.Count, includeVolume, oscillatorCount, userProfile.HeaderHeightPx, comparisonLayout);
 
@@ -1115,6 +1128,8 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     DataAsOf: dataAsOf);
             }
 
+            if (drawingAxis is not null)
+                selectedDrawings = await ReadSavedDrawingsAsync(drawingAxis.Symbol, timeFrame, drawingAxis, 0, endDate, notes, warnings, cancellationToken).ConfigureAwait(false);
             AiChartImageResult image;
             try
             {
@@ -1129,7 +1144,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     overlays,
                     oscillators,
                     markers,
-                    drawings: null,
+                    drawings: drawingAxis is null ? null : selectedDrawings.Drawings.Select(d => d.Drawing).ToList(),
                     headerMetadata,
                     comparisonLayout,
                     unionVolumeBars,
@@ -1150,7 +1165,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 effectiveIncludeHeader,
                 includeVolume,
                 includeHistogram,
-                includeSavedDrawings: false,
+                includeSavedDrawings: drawingAxis is not null,
                 width,
                 height,
                 bundle.Comparison.Dates.Count,
@@ -1166,7 +1181,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 defaultLookbackBars: _limits.MaxCandlesPerRequest,
                 effectiveBackgroundSpec: effectiveBackgroundSpec,
                 typedSeries: null,
-                comparisonSeriesKey: bundle.StyleKey);
+                comparisonSeriesKey: ComparisonMemberProjection.WithDrawingTarget(bundle.StyleKey, savedTarget));
 
             string resolvedFontFamily = string.IsNullOrWhiteSpace(_limits.ChartImageFontFamily)
                 ? DefaultResolvedFontFamily
@@ -1177,7 +1192,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 resolvedFontFamily,
                 dataAsOf,
                 drawnIndicatorSpecs.Select(spec => spec.Id).ToList(),
-                DrawnObjectCount: 0);
+                DrawnObjectCount: image.Drawings?.Count(x => x.IsVisible) ?? 0);
 
             string bgCondition = ChartRenderConditionsEvidence.FormatBackgroundToken(effectiveBackgroundSpec, palette);
             var renderConditions = new ChartRenderConditionsEvidence(
@@ -1189,12 +1204,12 @@ internal sealed class RenderChartImageTool : IMcpImageTool
 
             var extras = new ImageExtras(
                 includeHistogram,
-                IncludeSavedDrawings: false,
+                IncludeSavedDrawings: drawingAxis is not null,
                 oscillators.Where(o => o.HistogramValues is not null).Select(o => o.Id).ToList(),
                 overlays.Any(o => o.Cloud is not null),
-                Array.Empty<ImageSavedDrawing>(),
+                selectedDrawings.Drawings,
                 overlays.Any(o => o.Shape == AiChartLineShape.Dots),
-                SavedDrawingsAfterEndDate: null,
+                SavedDrawingsAfterEndDate: drawingAxis is not null && endDate.HasValue ? selectedDrawings.AfterEndDate : null,
                 includeBarCoordinates,
                 verification,
                 startDate,

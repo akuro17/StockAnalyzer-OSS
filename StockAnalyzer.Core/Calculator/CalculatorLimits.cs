@@ -4,6 +4,10 @@ using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Calculator;
 
+/// <summary>Shape representability for general matrix operations, independent of work and execution budgets.</summary>
+public readonly record struct GeneralMatrixShapeLimits(
+    DslExpansionMode ExpansionMode, int EffectiveMaxArrayLength, int MaxAxisLength, int MaxSquareDimension);
+
 /// <summary>
 /// Structural and evaluation safety bounds for <see cref="ExpressionCalculator"/>.
 /// Under <see cref="DslExpansionMode.StandardContract"/> (default &amp; MCP), enforces legacy fixed bounds (512 / 32,768).
@@ -93,6 +97,22 @@ public sealed record CalculatorLimits
     /// </summary>
     public static int ResolveMaxExecutionOps(ResolvedPerformanceResources? resources)
         => resources is null ? Default.MaxExecutionOps : CreateFromResources(resources).MaxExecutionOps;
+
+    /// <summary>Queries the general matrix shape contract without creating an arena or evaluating a function.</summary>
+    public GeneralMatrixShapeLimits GetGeneralMatrixShapeLimits()
+    {
+        Validate();
+        int length = MaxArrayLength;
+        int axis = GetGeneralMatrixAxisGuard(ExpansionMode, length);
+        long root = (long)Math.Sqrt(length);
+        // Check the integer boundary before applying the independent axis guard.
+        if (root * root > length) root--;
+        else if ((root + 1L) * (root + 1L) <= length) root++;
+        return new(ExpansionMode, length, axis, Math.Min(axis, (int)root));
+    }
+
+    internal static int GetGeneralMatrixAxisGuard(DslExpansionMode mode, int effectiveMaxArrayLength)
+        => mode == DslExpansionMode.ProfileExpanded ? effectiveMaxArrayLength : DslLinearAlgebraMath.MaxMatrixDim;
 
     /// <summary>
     /// Validates that every configured limit is within its allowed range for the active <see cref="ExpansionMode"/>.

@@ -16,6 +16,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
     public readonly struct PanelSceneEntry
     {
         public readonly IChartObject Object;
+        internal readonly TransformedGroupRegistry.GroupFrame? Group;
         public readonly Guid PersistentObjectId;
         public readonly Guid LayerId;
         public readonly bool IsLayerVisible;
@@ -28,10 +29,10 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             Guid layerId,
             bool isLayerVisible,
             bool isLayerEditLocked,
-            bool isScreenSpace = false)
+            bool isScreenSpace = false, bool includeGroups = false)
         {
-            Object = obj;
-            PersistentObjectId = persistentObjectId;
+            Object = obj;Group=includeGroups?TransformedGroupRegistry.Binding(obj):null;
+            PersistentObjectId = Group?.PersistentId??persistentObjectId;
             LayerId = layerId;
             IsLayerVisible = isLayerVisible;
             IsLayerEditLocked = isLayerEditLocked;
@@ -46,6 +47,9 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
     private long _cachedObjectRevision = -1;
     private long _cachedDocumentRevision = -1;
     private int _cachedPanelMapRevision = -1;
+    private bool _hasGroupSource;
+    private bool _hasBoundLeaves;
+    internal bool HasBoundLeaves {get {lock(_cacheLock)return _hasBoundLeaves;}}
 
     public long CachedLayerRevision
     {
@@ -159,7 +163,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
         int panelMapRevision,
         IReadOnlyList<DrawingLayerRecord> layers,
         IReadOnlyDictionary<Guid, IChartObject> objectsByPersistentId,
-        Func<PanelKey, bool>? isPanelPresent = null)
+        Func<PanelKey, bool>? isPanelPresent = null, bool includeGroups = false)
     {
         if (layers == null) throw new ArgumentNullException(nameof(layers));
         if (objectsByPersistentId == null) throw new ArgumentNullException(nameof(objectsByPersistentId));
@@ -169,7 +173,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             if (_cachedContext == contextType &&
                 _cachedLayerRevision == layerRevision &&
                 _cachedObjectRevision == objectRevision &&
-                _cachedPanelMapRevision == panelMapRevision)
+                _cachedPanelMapRevision == panelMapRevision && _hasGroupSource==includeGroups)
             {
                 return;
             }
@@ -217,7 +221,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
                                 layer.LayerId,
                                 layer.IsVisible,
                                 layer.IsEditLocked,
-                                layer.IsScreenSpace));
+                                layer.IsScreenSpace,includeGroups));
                         }
                     }
                 }
@@ -225,6 +229,10 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
                 _panelCache[panel] = entries.ToArray();
             }
 
+            _hasGroupSource=includeGroups;
+            _hasBoundLeaves=false;
+            if(includeGroups) foreach(var leaf in objectsByPersistentId.Values)
+                if(TransformedGroupRegistry.Binding(leaf) is not null){_hasBoundLeaves=true;break;}
             _cachedContext = contextType;
             _cachedLayerRevision = layerRevision;
             _cachedObjectRevision = objectRevision;
@@ -253,7 +261,8 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             if (entry.IsLayerVisible && entry.Object.IsVisible)
             {
                 var effectiveTransform = (entry.IsScreenSpace && screenSpaceTransform != null) ? screenSpaceTransform : transform;
-                entry.Object.Render(canvas, effectiveTransform);
+                if(entry.Group is {} group)group.Render(canvas,entry.Object,transform);
+                else entry.Object.Render(canvas, effectiveTransform);
             }
         }
     }
@@ -283,7 +292,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             if (entry.IsLayerVisible && entry.Object.IsVisible)
             {
                 var effectiveTransform = (entry.IsScreenSpace && screenSpaceTransform != null) ? screenSpaceTransform : transform;
-                if (entry.Object.HitTest(localPoint, effectiveTransform, tolerance))
+                if (entry.Group?.Hit(entry.Object,localPoint,transform,tolerance) ?? entry.Object.HitTest(localPoint, effectiveTransform, tolerance))
                 {
                     return entry.PersistentObjectId;
                 }
@@ -324,7 +333,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             if (entry.IsLayerVisible && entry.Object.IsVisible)
             {
                 var effectiveTransform = (entry.IsScreenSpace && screenSpaceTransform != null) ? screenSpaceTransform : transform;
-                if (entry.Object.HitTest(localPoint, effectiveTransform, tolerance))
+                if (entry.Group?.Hit(entry.Object,localPoint,transform,tolerance) ?? entry.Object.HitTest(localPoint, effectiveTransform, tolerance))
                 {
                     // Top-most hit object reached
                     if (entry.Object.IsLocked || entry.IsLayerEditLocked)
@@ -346,6 +355,13 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
     /// <summary>
     /// Gets the count of cached objects for the specified panel.
     /// </summary>
+    internal Guid RuntimeId(PanelKey panel,Guid id)
+    {
+        lock(_cacheLock) if(_panelCache.TryGetValue(panel,out var entries))
+            for(int i=0;i<entries.Length;i++) if(entries[i].PersistentObjectId==id)return entries[i].Object.Id;
+        return id;
+    }
+
     public int GetCachedObjectCount(PanelKey panel)
     {
         lock (_cacheLock)

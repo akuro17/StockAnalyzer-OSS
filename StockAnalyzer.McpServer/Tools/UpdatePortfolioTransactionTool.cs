@@ -43,10 +43,11 @@ internal sealed class UpdatePortfolioTransactionTool : IPortfolioWriteTool
             .String(PortfolioWriteToolSupport.CurrencyArgument, "Updated currency (non-USD requires exchangeRateToUsd).", allowedValues: PortfolioWriteToolSupport.SupportedCurrencyNames),
         isUpdate: true)
         .StringArray(PortfolioWriteToolSupport.ClearFieldsArgument, $"Fields to clear: {string.Join(", ", ClearableFields)} (exclusive with setting).")
-        .Build();
+        .WithFailureDetails().Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        bool details = PortfolioWriteToolSupport.WantsFailureDetails(arguments);
         Guid id = PortfolioWriteToolSupport.RequiredTransactionId(arguments);
         string expectedRevision = PortfolioWriteToolSupport.RequiredRevision(arguments);
         HashSet<string> clearFields = ReadClearFields(arguments);
@@ -101,7 +102,7 @@ internal sealed class UpdatePortfolioTransactionTool : IPortfolioWriteTool
             clearFields);
 
         PortfolioWriteResult result = await _writer.UpdateAsync(request, _identity.Label, cancellationToken).ConfigureAwait(false);
-        return PortfolioWriteToolSupport.Answer(result);
+        return PortfolioWriteToolSupport.Answer(result, details);
     }
 
     private static HashSet<string> ReadClearFields(JsonElement arguments)

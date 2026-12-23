@@ -27,6 +27,8 @@ public sealed class DrawingLayerService : IDrawingLayerService
             new(LayerId, Name, Panel, IsVisible, IsEditLocked, ObjectIds, IsScreenSpace);
     }
 
+    internal ChartObjectManager? GroupOwner {get;set;}
+    internal bool RefuseGroupLayer(Guid id) => GetLayer(id) is {} layer && GroupOwner?.RefuseGroupRemoval(layer.ObjectIds)==true;
     private readonly object _syncLock = new();
     private readonly Dictionary<Guid, LayerEntry> _layersById = new();
     private readonly Dictionary<PanelKey, List<Guid>> _panelLayerOrder = new();
@@ -82,6 +84,7 @@ public sealed class DrawingLayerService : IDrawingLayerService
 
     public DrawingCommandResult DeleteLayer(Guid layerId, bool confirmed = false, Func<Guid, bool>? isObjectLocked = null)
     {
+        if(RefuseGroupLayer(layerId)) return DrawingCommandResult.Fail(DrawingCommandStatus.Locked,LocalizationManager.Instance["Objects_GroupLeafProtected"]);
         lock (_syncLock)
         {
             if (!_layersById.TryGetValue(layerId, out var layer))
@@ -424,6 +427,7 @@ public sealed class DrawingLayerService : IDrawingLayerService
 
     public DrawingCommandResult RemoveObjectFromLayer(Guid objectId)
     {
+        if(GroupOwner?.RefuseGroupRemoval(objectId)==true) return DrawingCommandResult.Fail(DrawingCommandStatus.Locked,LocalizationManager.Instance["Objects_GroupLeafProtected"]);
         lock (_syncLock)
         {
             if (_objectToLayerMap.TryGetValue(objectId, out var layerId) &&

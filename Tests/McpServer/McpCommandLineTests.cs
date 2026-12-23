@@ -182,6 +182,7 @@ public sealed class McpCommandLineTests : IDisposable
             .String("frame", "The frame.", allowedValues: new[] { "D1", "W1" })
             .Integer("count", "How many.", defaultValue: 200, minimum: 1, maximum: 10000)
             .Boolean("flag", "A flag.")
+            .NullableObject("policy", ToolSchema.Object().Integer("bufferRanks","Ranks."))
             .Build();
         var registry = new McpToolRegistry(new IMcpTool[] { new FakeTool("sa_demo", Noop, schema) });
 
@@ -195,6 +196,7 @@ public sealed class McpCommandLineTests : IDisposable
         Assert.Contains("  frame (string, optional, allowed D1|W1) The frame.", lines);
         Assert.Contains("  count (integer, optional, default 200, minimum 1, maximum 10000) How many.", lines);
         Assert.Contains("  flag (boolean, optional) A flag.", lines);
+        Assert.Contains(lines,line=>line.TrimEnd()=="  policy (object|null, optional)");
     }
 
     [Fact]
@@ -420,7 +422,7 @@ public sealed class McpCommandLineTests : IDisposable
 
             foreach (JsonProperty property in registered.Schema.GetProperty("properties").EnumerateObject())
             {
-                if (property.Value.GetProperty("type").GetString() == "integer")
+                if (property.Value.GetProperty("type") is { ValueKind: JsonValueKind.String } kind && kind.ValueEquals("integer"))
                 {
                     Assert.True(
                         requiredProps.Contains(property.Name)

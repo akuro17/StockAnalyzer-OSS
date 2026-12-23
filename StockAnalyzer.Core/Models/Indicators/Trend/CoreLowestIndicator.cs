@@ -4,9 +4,11 @@ using StockAnalyzer.Core.Models.Parameters;
 namespace StockAnalyzer.Core.Models.Indicators.Trend
 {
     [StockAnalyzerIndicator(IndicatorType.Lowest)]
-    public class CoreLowestIndicator : CoreIndicatorBase
+    public class CoreLowestIndicator : CoreIndicatorBase, ICaptureExtremeWinners
     {
         public override string Name => $"Lowest ({Period})";
+
+        ExtremeWinnerCapture? ICaptureExtremeWinners.Capture { get; set; }
 
         public int Period { get; set; } = 20;
 
@@ -23,7 +25,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Trend
         protected override IIndicatorResult CalculateSeriesCore(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
         {
             _values.Clear();
-            _values.AddRange(RollingExtremeHelper.CalculateRollingMin(series, Period));
+            _values.AddRange(RollingExtremeHelper.CalculateRollingExtreme(series, Period, false, ((ICaptureExtremeWinners)this).Capture?.Allocate(series.Count, false)));
 
             return IndicatorResult.Success(_values);
         }

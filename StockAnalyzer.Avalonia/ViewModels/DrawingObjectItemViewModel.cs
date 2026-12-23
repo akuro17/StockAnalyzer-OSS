@@ -516,20 +516,18 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDelete))]
     private void Delete()
     {
-        if (!EffectiveEditAllowed) return;
+        if (!EffectiveEditAllowed || _manager.RefuseGroupRemoval(Model.Id)) return;
         var coord = _coordinatorProvider?.Invoke();
         if (coord != null)
         {
             coord.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.Delete, () =>
             {
-                _manager.RemoveObject(Model.Id);
-                _layerService?.RemoveObjectFromLayer(Model.Id);
+                if(_manager.RemoveObject(Model.Id)) _layerService?.RemoveObjectFromLayer(Model.Id);
             });
         }
         else
         {
-            _manager.RemoveObject(Model.Id);
-            _layerService?.RemoveObjectFromLayer(Model.Id);
+            if(_manager.RemoveObject(Model.Id)) _layerService?.RemoveObjectFromLayer(Model.Id);
         }
     }
 

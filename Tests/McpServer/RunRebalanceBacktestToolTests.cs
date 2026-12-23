@@ -43,6 +43,29 @@ public sealed class RunRebalanceBacktestToolTests : IDisposable
         _fixture.Dispose();
     }
 
+    [Theory]
+    [InlineData("\"policy\":{\"bufferRanks\":2147483648}", "LIMIT_EXCEEDED","policy.bufferRanks")]
+    [InlineData("\"policy\":{\"bufferRanks\":9223372036854775807,\"bufferRanks\":0}", "INVALID_ARGUMENT","policy.bufferRanks")]
+    [InlineData("\"policy\":{\"bufferRanks\":0,\"bufferRanks\":9223372036854775807}", "INVALID_ARGUMENT","policy.bufferRanks")]
+    [InlineData("\"policy\":{\"bufferRanks\":9223372036854775807},\"policy\":null", "INVALID_ARGUMENT","policy")]
+    [InlineData("\"policy\":null,\"policy\":{\"bufferRanks\":9223372036854775807}", "INVALID_ARGUMENT","policy")]
+    [InlineData("\"policy\":{\"bufferRanks\":9223372036854775807,\"shortfallMode\":null}", "INVALID_ARGUMENT","policy.shortfallMode")]
+    [InlineData("\"policy\":{\"bufferRanks\":9223372036854775807},\"includePolicyDetails\":false,\"includePolicyDetails\":false", "INVALID_ARGUMENT","includePolicyDetails")]
+    [InlineData("\"policy\":{\"bufferRanks\":-1}", "INVALID_ARGUMENT","policy.bufferRanks")]
+    [InlineData("\"policy\":{\"shortfallMode\":null}", "INVALID_ARGUMENT","policy.shortfallMode")]
+    [InlineData("\"policy\":{\"bufferRanks\":1,\"bufferRanks\":1}", "INVALID_ARGUMENT","policy.bufferRanks")]
+    [InlineData("\"policy\":null,\"policy\":{}", "INVALID_ARGUMENT","policy")]
+    [InlineData("\"includePolicyDetails\":false,\"includePolicyDetails\":false", "INVALID_ARGUMENT","includePolicyDetails")]
+    [InlineData("\"policy\":{\"account\":{}}", "INVALID_ARGUMENT","policy.account")]
+    public async Task PolicyInputRejectedBeforeUniverseRead(string fragment,string code,string path)
+    {
+        var api=await StartAsync();
+        string args="{\"symbols\":[\"NOTREGISTERED\"],\"rankBy\":[{\"price\":\"Close\"}],\"holdings\":1,\"startDate\":\"2024-01-01\",\"endDate\":\"2024-03-01\","+fragment+"}";
+        using var response=await McpTestSupport.CallAsync(api,"sa_run_rebalance_backtest",args);
+        Assert.Equal(code,McpTestSupport.ErrorCodeOf(response!));
+        Assert.Equal(path,McpTestSupport.Structured(response!).GetProperty("param").GetString());
+    }
+
     private async Task<McpMessageDispatcher> StartAsync(params (string Key, string Value)[] limitOverrides)
     {
         Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(_fixture);
@@ -205,6 +228,67 @@ public sealed class RunRebalanceBacktestToolTests : IDisposable
             $$$"""{"symbolsFromResultId":"{{{mixedResultId}}}","rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"startDate":"{{{start:yyyy-MM-dd}}}","endDate":"{{{end:yyyy-MM-dd}}}"}""");
         Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(mixedFromHandle!));
         Assert.Equal("symbolsFromResultId", McpTestSupport.Structured(mixedFromHandle!).GetProperty("param").GetString());
+    }
+
+    [Theory]
+    [InlineData("\"rankMode\":null", "rankMode")]
+    [InlineData("\"rankMode\":\"competitionrank\"", "rankMode")]
+    [InlineData("\"rankMode\":\"1\"", "rankMode")]
+    [InlineData("\"rankMode\":1", "rankMode")]
+    [InlineData("\"rankMode\":\"CompetitionRank\",\"rankMode\":\"MidrankPercentile\"", "rankMode")]
+    [InlineData("\"includeRankDetails\":null", "includeRankDetails")]
+    [InlineData("\"includeRankDetails\":1", "includeRankDetails")]
+    [InlineData("\"includeRankDetails\":true,\"includeRankDetails\":false", "includeRankDetails")]
+    public async Task NewRankScalars_RejectBeforeMissingUniverseLookup(string fields,string path)
+    {
+        var dispatcher=await StartAsync();
+        string args="{"+fields+""", "symbols":["NOTREGISTERED"],"rankBy":[{"price":"Close"}],"holdings":1,"startDate":"2024-01-01","endDate":"2024-10-26"}""";
+        using var result=await McpTestSupport.CallAsync(dispatcher,"sa_run_rebalance_backtest",args);
+        Assert.Equal("INVALID_ARGUMENT",McpTestSupport.ErrorCodeOf(result!));
+        Assert.Equal(path,McpTestSupport.Structured(result!).GetProperty("param").GetString());
+    }
+
+    [Fact]
+    public async Task RankModes_ScoreWholePerKeyPopulation_AndOnlyDiscloseReturnedDate()
+    {
+        DateOnly yearEnd = new(2023, 12, 31);
+        DateOnly filed = new(2024, 1, 10);
+        foreach (string symbol in new[] { "AAPL", "MSFT", "7203-T" })
+        {
+            await _fixture.SeedMetadataAsync(symbol, new TickerMetadata { Currency = "USD" });
+        }
+
+        SeedFacts("AAPL", ("TotalAssets", 30m, yearEnd, filed), ("Revenue", 1m, yearEnd, filed));
+        SeedFacts("MSFT", ("TotalAssets", 20m, yearEnd, filed), ("Revenue", 2m, yearEnd, filed));
+        SeedFacts("7203-T", ("TotalAssets", 10m, yearEnd, filed));
+        const string fields = """
+            "symbols":["7203-T","MSFT","AAPL"],"rankBy":[{"column":"FiledTotalAssets"},{"column":"FiledRevenue","direction":null}],"holdings":1,"frequency":"Monthly","startDate":"2024-01-01","endDate":"2024-04-15"
+            """;
+        var dispatcher = await StartAsync(("MaxReturnedTrades", "1"));
+        async Task<JsonDocument> Run(string options)
+            => (await McpTestSupport.CallAsync(dispatcher, "sa_run_rebalance_backtest", "{" + fields + options + "}"))!;
+        using var legacy = await Run("");
+        using var explicitLegacy = await Run(""","rankMode":"CompetitionRank","includeRankDetails":false""");
+        Assert.False(McpTestSupport.IsError(legacy), legacy.RootElement.GetRawText());
+        Assert.Equal(legacy.RootElement.GetRawText(), explicitLegacy.RootElement.GetRawText());
+        using var diagnostic = await Run(""","rankMode":"MidrankPercentile","includeRankDetails":true""");
+        Assert.False(McpTestSupport.IsError(diagnostic), diagnostic.RootElement.GetRawText());
+        var payload = McpTestSupport.Structured(diagnostic);
+        var returned = Assert.Single(payload.GetProperty("rebalances").EnumerateArray());
+        Assert.True(payload.GetProperty("totalRebalanceRows").GetInt32() > 1);
+        Assert.True(payload.GetProperty("rebalanceRowsTruncated").GetBoolean());
+        Assert.Equal("DisadvantagePointSum", payload.GetProperty("rankScoring").GetProperty("unit").GetString());
+        var selected = Assert.Single(returned.GetProperty("selected").EnumerateArray());
+        Assert.Equal("MSFT", selected.GetProperty("symbol").GetString());
+        Assert.Equal(3m, selected.GetProperty("score").GetDecimal());
+        Assert.Equal(50m, selected.GetProperty("selectionScore").GetDecimal());
+        var details = returned.GetProperty("rankDetails");
+        Assert.Equal(3, details.GetProperty("candidateCount").GetInt32());
+        Assert.Equal(2, details.GetProperty("allKeysValidCount").GetInt32());
+        Assert.Equal(1, details.GetProperty("missingAnyKeyCount").GetInt32());
+        Assert.Equal(new[] { 3, 2 }, details.GetProperty("keys").EnumerateArray().Select(k => k.GetProperty("denominatorCount").GetInt32()));
+        Assert.Equal("ValueUnavailable", details.GetProperty("keys")[1].GetProperty("missingReasons")[0].GetProperty("reason").GetString());
+        Assert.Equal(1, Assert.Single(details.GetProperty("selected").EnumerateArray()).GetProperty("ordinalRank").GetInt32());
     }
 
     private void SeedFacts(string symbol, params (string Item, decimal Value, DateOnly PeriodEnd, DateOnly FiledDate)[] rows)

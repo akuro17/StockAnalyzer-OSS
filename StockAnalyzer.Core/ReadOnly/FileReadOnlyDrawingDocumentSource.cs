@@ -72,13 +72,14 @@ public sealed class FileReadOnlyDrawingDocumentSource : IReadOnlyDrawingDocument
         string path = Path.Combine(_drawingsDirectory, fileName);
         try
         {
-            if (!File.Exists(path))
+            var guard=GroupAdoptionFileTransaction.FromUserPath(path);
+            var captured=await Task.Run(()=>guard.Guard(()=>
             {
-                return new DrawingDocumentReadResult(DrawingDocumentReadStatus.NotFound);
-            }
-
+                guard.EnsureOrdinary(requireStablePair:true);
+                return new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete,4096,useAsync:true);
+            },cancellationToken),cancellationToken).ConfigureAwait(false);
             string json;
-            await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, useAsync: true))
+            await using (var stream = captured)
             {
                 // The size is read from the opened file, so the file that is measured is the file that is read.
                 if (stream.Length > _maxFileBytes)

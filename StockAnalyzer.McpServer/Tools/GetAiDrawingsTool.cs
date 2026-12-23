@@ -54,6 +54,7 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
         .String(ContextArgument, $"Drawing context (default {DrawingContextNames.Standard}).")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, SymbolResolver.AllowUnregisteredStoredBarsDescription)
         .Boolean(IncludeAuditArgument, "Include recent audit events. Default false.")
+        .Boolean("includeDeclarations", "Return original typed controls.")
         .Integer(AuditLimitArgument, "Maximum audit entries returned (1..500).", defaultValue: 50, minimum: 1, maximum: AiDrawingLimits.DefaultMaxAuditEntriesPerDocument)
         .Build();
 
@@ -67,6 +68,7 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
 
         string context = ToolArgs.String(arguments, ContextArgument) ?? DrawingContextNames.Standard;
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
+        bool includeDeclarations = ToolArgs.Boolean(arguments,"includeDeclarations") ?? false;
         bool includeAudit = ToolArgs.Boolean(arguments, IncludeAuditArgument) ?? false;
         int auditLimit = ToolArgs.PositiveWithin(arguments, AuditLimitArgument, 50, AiDrawingLimits.DefaultMaxAuditEntriesPerDocument);
 
@@ -78,9 +80,10 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
         }
 
         AiDrawingDocumentState? doc;
+        IReadOnlyList<AiDrawingAuditEntry> audit;
         try
         {
-            doc = await _writeService.ReadDocumentAsync(resolved.Symbol, timeFrame, snapshot, cancellationToken).ConfigureAwait(false);
+            (doc, audit) = await _writeService.ReadSnapshotAsync(resolved.Symbol, timeFrame, includeAudit ? auditLimit : 0, snapshot, cancellationToken).ConfigureAwait(false);
         }
         catch (DataUnavailableException ex)
         {
@@ -88,10 +91,6 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
         }
 
         AiDrawingContextState? ctx = doc?.Contexts.FirstOrDefault(c => string.Equals(c.ContextName, context, StringComparison.Ordinal));
-        IReadOnlyList<AiDrawingAuditEntry> audit = includeAudit
-            ? await _writeService.ReadAuditAsync(resolved.Symbol, timeFrame, auditLimit, snapshot, cancellationToken).ConfigureAwait(false)
-            : Array.Empty<AiDrawingAuditEntry>();
-
         return ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
@@ -106,6 +105,22 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
             {
                 foreach (AiDrawingRecord obj in ctx.Objects)
                 {
+                    if(obj.Declaration?.Key=="group") continue;
+                    WriteRecord(obj);
+                }
+            }
+            writer.WriteEndArray();
+
+            if(includeDeclarations && ctx is not null && ctx.Objects.Any(o=>o.Declaration?.Key=="group"))
+            {
+                writer.WriteStartArray("groups");
+                foreach(var group in ctx.Objects)
+                    if(group.Declaration?.Key=="group") WriteRecord(group);
+                writer.WriteEndArray();
+            }
+
+            void WriteRecord(AiDrawingRecord obj)
+            {
                     writer.WriteStartObject();
                     writer.WriteString("objectId", obj.ObjectId);
                     writer.WriteString("owner", obj.Owner.ToString());
@@ -116,6 +131,11 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
                         writer.WriteString("adoptedUserObjectId", userCopyId);
                     }
 
+                    if (includeDeclarations && obj.Declaration is { } typed)
+                    {
+                        writer.WritePropertyName(typed.Key);
+                        typed.Source.WriteTo(writer);
+                    }
                     writer.WriteString("coordinateKind", obj.CoordinateKind.ToString());
                     writer.WriteStartObject("evidence");
                     writer.WriteString("createdBy", obj.Evidence.CreatedBy);
@@ -128,10 +148,7 @@ internal sealed class GetAiDrawingsTool : IDrawingsWriteTool
 
                     writer.WriteEndObject();
                     writer.WriteEndObject();
-                }
             }
-
-            writer.WriteEndArray();
 
             if (includeAudit)
             {

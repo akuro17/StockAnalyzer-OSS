@@ -526,6 +526,9 @@
                                             IsSubWindowVisible="{Binding ChartViewModel.EffectiveIsSubWindowVisible}"
                                             HoveredCandle="{Binding ChartViewModel.CurrentHoveredCandle, Mode=TwoWay}"/>
                     
+                    <ContentControl Name="AxisHoldHintOverlay" Theme="{DynamicResource ChartAxisHoldHintStyle}"
+                                    IsHitTestVisible="False" Content="{Binding #ChartControl.AxisHoldHint}"/>
+
                     <!-- FR-39-15: Comparison Floating Tooltip Overlay -->
                     <Canvas IsHitTestVisible="False">
                         <Border IsVisible="{Binding DataWindowViewModel.IsComparisonTooltipVisible}"

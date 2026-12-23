@@ -16,6 +16,8 @@ None (pass `{}`).
 {}
 ```
 
+Workspace v2 does not embed drawing declarations. This tool does not read an isolated AI document implicitly. Request original controls explicitly with `sa_get_ai_drawings` and `includeDeclarations:true`.
+
 ## Common Errors
 
 - `DATA_UNAVAILABLE`: Required workspace, portfolio, notes, model, or drawing file is unavailable.

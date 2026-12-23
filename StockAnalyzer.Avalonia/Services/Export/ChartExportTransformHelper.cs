@@ -64,9 +64,13 @@ internal static class ChartExportTransformHelper
                 ? snapshot.AllCandles
                 : snapshot.Candles;
             transform.SetTimeMap(ExtractTimestamps(indexSource));
-            transform.SetIndexRange(
-                snapshot.StartIndex - ChartConstants.IndexSlotHalfWidth,
-                snapshot.StartIndex + snapshot.VisibleCandleCount + ChartConstants.IndexSlotHalfWidth);
+            if (snapshot.UseExportColumnBounds && snapshot.KagiColumnMap is { Count: > 0 } columns)
+                transform.SetIndexRange(columns[0] - ChartConstants.IndexSlotHalfWidth,
+                    columns[^1] + ChartConstants.IndexSlotHalfWidth);
+            else
+                transform.SetIndexRange(
+                    snapshot.StartIndex - ChartConstants.IndexSlotHalfWidth,
+                    snapshot.StartIndex + snapshot.VisibleCandleCount + ChartConstants.IndexSlotHalfWidth);
             transform.SetPriceRange(snapshot.MinPrice, snapshot.MaxPrice);
             return transform;
         }

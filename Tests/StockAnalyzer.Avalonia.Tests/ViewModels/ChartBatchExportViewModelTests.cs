@@ -43,6 +43,108 @@ public sealed class ChartBatchExportViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task NormalAndComparisonSelectionsAreIndependentAndRestoreVolume()
+    {
+        using var vm = new ChartBatchExportViewModel(initialSaveDirectory: _tempRoot);
+        var normal = vm.BatchChartTypes;
+        Assert.Null(vm.BatchChartType!.Value);
+        Assert.Equal(Enum.GetValues<ChartType>(), normal.Skip(1).Select(o => o.Value!.Value));
+        foreach (var option in normal)
+        {
+            vm.BatchChartType = option;
+            var volume = option.Value is null || StockAnalyzer.Core.Rendering.ChartTypeRenderContract.AllowsVolume(option.Value.Value);
+            Assert.Equal(volume, vm.CanSelectVolume);
+            Assert.Equal(volume, vm.IncludeVolume);
+        }
+
+        vm.BatchChartType = normal.Single(o => o.Value == ChartType.Renko);
+        vm.IncludeVolume = false;
+        vm.UseComparisonMode = true;
+        Assert.True(vm.IncludeVolume);
+        Assert.Equal(ChartType.Candlestick, vm.PrimaryChartType!.Value);
+        Assert.Equal(new[] { ChartType.Candlestick, ChartType.HeikinAshi, ChartType.Line, ChartType.Area,
+            ChartType.Dot, ChartType.OHLCBar, ChartType.Invisible }, vm.PrimaryChartTypes.Select(o => o.Value!.Value));
+        vm.PrimaryChartType = vm.PrimaryChartTypes.Single(o => o.Value == ChartType.Area);
+        vm.UseComparisonMode = false;
+        Assert.Equal(ChartType.Renko, vm.BatchChartType!.Value);
+        Assert.False(vm.IncludeVolume);
+        vm.UseComparisonMode = true;
+        Assert.Equal(ChartType.Area, vm.PrimaryChartType!.Value);
+        vm.PrimaryChartType = normal.Single(o => o.Value == ChartType.Area);
+        await vm.StartBatchAsync();
+        Assert.True(vm.HasError);
+        Assert.Null(vm.LastResult);
+        Assert.Empty(Directory.GetFiles(_tempRoot));
+    }
+
+    [Theory]
+    [InlineData(ChartType.Candlestick)]
+    [InlineData(ChartType.OHLCBar)]
+    [InlineData(ChartType.HeikinAshi)]
+    [InlineData(ChartType.Line)]
+    [InlineData(ChartType.Area)]
+    [InlineData(ChartType.Dot)]
+    [InlineData(ChartType.Invisible)]
+    public async Task ComparisonUsesPerSymbolTypesWithoutTopLevelType(ChartType primary)
+    {
+        var appearance = new FakeAppearanceSource();
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        using var vm = new ChartBatchExportViewModel(
+            gateway: CreateMockGateway(new[] { "AAPL", "MSFT" }).Object, resourceBudget: budget,
+            appearanceSource: appearance, initialSymbol: "AAPL, MSFT", initialSaveDirectory: _tempRoot);
+        vm.UseComparisonMode = true;
+        vm.PrimaryChartType = vm.PrimaryChartTypes.Single(o => o.Value == primary);
+        vm.BarCount = 40;
+        await vm.StartBatchAsync();
+        Assert.Null(appearance.RequestedType);
+        Assert.True(vm.LastResult?.Succeeded == 1, $"{vm.ValidationMessage} {vm.StatusMessage}");
+    }
+
+    [Fact]
+    public async Task EveryExplicitBatchTypeReachesCoreWithoutDefaultFallback()
+    {
+        var gateway = CreateMockGateway(new[] { "AAPL" });
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        foreach (var type in Enum.GetValues<ChartType>())
+        {
+            var appearance = new FakeAppearanceSource();
+            using var vm = new ChartBatchExportViewModel(gateway: gateway.Object, resourceBudget: budget,
+                appearanceSource: appearance, initialSymbol: "AAPL", initialSaveDirectory: Path.Combine(_tempRoot, type.ToString()));
+            vm.BatchChartType = vm.BatchChartTypes.Single(o => o.Value == type);
+            vm.IncludeW1 = true;
+            vm.BarCount = 40;
+            await vm.StartBatchAsync();
+            Assert.Equal(type, appearance.RequestedType);
+            Assert.Equal(0, appearance.DefaultLoads);
+            // Some converted series need more history or configured comparison targets.
+            Assert.NotNull(vm.LastResult);
+            Assert.Equal(2, vm.LastResult.Requested);
+            Assert.Equal(2, vm.LastResult.Succeeded + vm.LastResult.Failed);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(ChartType.Candlestick)]
+    [InlineData(ChartType.Line)]
+    [InlineData(ChartType.HeikinAshi)]
+    public async Task BatchUsesSelectedAppearanceForEachRun(ChartType? type)
+    {
+        var appearance = new FakeAppearanceSource();
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        using var vm = new ChartBatchExportViewModel(
+            gateway: CreateMockGateway(new[] { "AAPL", "MSFT" }).Object, resourceBudget: budget,
+            appearanceSource: appearance, initialSymbol: "AAPL, MSFT", initialSaveDirectory: _tempRoot);
+        vm.BatchChartType = vm.BatchChartTypes.Single(o => o.Value == type);
+        vm.BarCount = 40;
+        await vm.StartBatchAsync();
+        Assert.Equal(type, appearance.RequestedType);
+        Assert.NotNull(vm.LastResult);
+        Assert.Equal(2, vm.LastResult.Succeeded);
+        Assert.True(File.Exists(Path.Combine(_tempRoot, "AAPL_D1.png")));
+    }
+
+    [Fact]
     public async Task StartBatchAsync_ForbiddenRootOverlap_RefusesWithoutFallback()
     {
         string dailyDir = Path.Combine(_tempRoot, "Data", "Daily");
@@ -360,10 +462,20 @@ public sealed class ChartBatchExportViewModelTests : IDisposable
             new Dictionary<IndicatorType, CoreIndicatorSettings>(),
             Array.Empty<string>());
 
+        public int DefaultLoads { get; private set; }
+
         public Task<ChartAppearanceSnapshot> LoadSnapshotAsync(ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current, CancellationToken cancellationToken = default)
-            => Task.FromResult(Snapshot);
+        {
+            DefaultLoads++;
+            return Task.FromResult(Snapshot);
+        }
+
+        public ChartType? RequestedType { get; private set; }
 
         public Task<ChartAppearanceSnapshot> LoadTypedSnapshotAsync(ChartType chartType, ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current, CancellationToken cancellationToken = default)
-            => Task.FromResult(Snapshot);
+        {
+            RequestedType = chartType;
+            return Task.FromResult(Snapshot);
+        }
     }
 }

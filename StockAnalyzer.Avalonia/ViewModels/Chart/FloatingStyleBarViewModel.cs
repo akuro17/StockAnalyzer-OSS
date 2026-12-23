@@ -382,14 +382,17 @@ public partial class FloatingStyleBarViewModel : ObservableObject
         var manager = _chartViewModel.ObjectManager;
         var layerService = _chartViewModel.LayerService;
         var objectsToDelete = _currentSelectedObjects.ToList();
+        if(manager.RefuseGroupRemoval(objectsToDelete.Select(o=>o.Id))) return;
+        long rev=manager.Revision;var ctx=manager.CurrentContext;
 
         void Action()
         {
+            if(manager.Revision!=rev || manager.CurrentContext!=ctx ||
+                objectsToDelete.Any(o=>!ReferenceEquals(manager.GetObject(o.Id),o))) return;
             for (int i = 0; i < objectsToDelete.Count; i++)
             {
                 var obj = objectsToDelete[i];
-                manager.RemoveObject(obj.Id);
-                layerService?.RemoveObjectFromLayer(obj.Id);
+                if(manager.RemoveObject(obj.Id)) layerService?.RemoveObjectFromLayer(obj.Id);
             }
             manager.DeselectAll();
         }

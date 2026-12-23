@@ -7,7 +7,7 @@ namespace StockAnalyzer.Core.Models.Indicators;
 /// <summary>
 /// Default implementation of IIndicatorResult.
 /// </summary>
-public class IndicatorResult : IIndicatorResult
+public class IndicatorResult : IIndicatorResult, IExtremeDisplayEvidence
 {
     public IEnumerator<decimal?> GetEnumerator() => MainValues.GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -30,6 +30,8 @@ public class IndicatorResult : IIndicatorResult
     public IEnumerable<string> SeriesNames => SeriesNamesList;
     public IReadOnlyList<string> SeriesNamesList => _seriesNamesList;
     public IReadOnlyDictionary<string, string> SeriesLabels => _seriesLabels ??= new Dictionary<string, string>();
+    internal IExtremeDisplayEvidence? ExtremeEvidence { get; set; }
+    ExtremeObservation? IExtremeDisplayEvidence.ReadExtreme(int index, bool upper) => ExtremeEvidence?.ReadExtreme(index, upper);
     public object? CustomData { get; }
     public IConfluenceSignalProvider? SignalProvider { get; private set; }
     public IReadOnlyList<decimal?>? EffectiveDynamicPeriods { get; private set; }

@@ -205,7 +205,8 @@ public static class WorkspaceChartSpecAdapter
             Provenance: new ChartSpecProvenance(
                 StyleHash: styleHash,
                 WorkspaceName: workspace.Name,
-                WorkspaceSavedAtUtc: savedAtUtc));
+                WorkspaceSavedAtUtc: savedAtUtc),
+            TransformedGroups: drawings?.Contexts.FirstOrDefault(c=>c.ContextName==(opts.DrawingContextName??DrawingContextNames.Standard)).TransformedGroups?.Select(g=>g.Group).ToArray());
 
         ChartSpecProjectionResult<ChartSpecV1> validation = ChartSpecValidator.Validate(spec, symbolSnapshot);
         if (!validation.IsSuccess)
@@ -597,6 +598,7 @@ public static class WorkspaceChartSpecAdapter
             }
 
             var refs = new List<ChartSpecDrawingRef>(ctx.Objects.Count);
+            var members=ctx.TransformedGroups?.SelectMany(g=>g.Group.Children).Where(ch=>!ch.IsSubgroup).Select(ch=>ch.ChildId).ToHashSet();
             foreach (DrawingObjectRecord obj in ctx.Objects)
             {
                 bool isVisible = DrawingStoredOptions.IsVisible(obj.StyleAndParameters);
@@ -611,13 +613,38 @@ public static class WorkspaceChartSpecAdapter
                     ChartSpecDrawingOwner.User,
                     isVisible,
                     extend,
-                    channel));
+                    channel,
+                    obj.Declaration, ReadUserPaint(obj,members?.Contains(obj.ObjectId)==true)));
             }
 
             return refs;
         }
 
         return Array.Empty<ChartSpecDrawingRef>();
+    }
+
+    private static DrawingDeclarationPaint? ReadUserPaint(DrawingObjectRecord obj,bool groupLeaf)
+    {
+        if ((obj.Declaration is not { Path:null } && !(groupLeaf && obj.Declaration is null)) || !obj.StyleAndParameters.TryGetValue("Color",out var color) ||
+            !obj.StyleAndParameters.TryGetValue("Thickness",out var thickness)) return null;
+        string? text=color is System.Text.Json.JsonElement {ValueKind:System.Text.Json.JsonValueKind.String} element ? element.GetString() : color as string;
+        if (text is null) throw new ArgumentException("Invalid saved declaration stroke color.");
+        if (!SkiaSharp.SKColor.TryParse(text,out var stroke))
+        {
+            // Pre-canonical GUI metadata can contain an Avalonia named color.
+            if (!Enum.TryParse<System.Drawing.KnownColor>(text,true,out var known) ||
+                !string.Equals(known.ToString(),text,StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Invalid saved declaration stroke color.");
+            stroke=new SkiaSharp.SKColor(unchecked((uint)System.Drawing.Color.FromKnownColor(known).ToArgb()));
+        }
+        double width = thickness switch
+        {
+            System.Text.Json.JsonElement {ValueKind:System.Text.Json.JsonValueKind.Number} n when n.TryGetDouble(out var v) => v,
+            double d => d, float f => f, decimal m => (double)m, int i => i, _ => double.NaN
+        };
+        if (!double.IsFinite(width) || width<0 || width>float.MaxValue)
+            throw new ArgumentException("Invalid saved declaration stroke width.");
+        return new((uint)stroke,width);
     }
 
     private static WorkspaceSettings CloneBaseWorkspace(WorkspaceSettings? baseSettings)

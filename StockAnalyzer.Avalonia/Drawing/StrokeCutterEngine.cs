@@ -224,7 +224,7 @@ public static class StrokeCutterEngine
         IDrawingEditCoordinator? coordinator)
     {
         if (target == null || manager == null || transform == null) return false;
-        if (target.IsLocked || manager.IsLocked(target.Id)) return false;
+        if (target.IsLocked || manager.IsLocked(target.Id) || manager.RefuseGroupRemoval(target.Id)) return false;
 
         if (layerService != null)
         {
@@ -241,7 +241,7 @@ public static class StrokeCutterEngine
         {
             var layerRecord = layerService?.GetLayerForObject(target.Id);
 
-            manager.RemoveObject(target.Id);
+            if(!ReferenceEquals(manager.GetObject(target.Id),target) || !manager.RemoveObject(target.Id)) return;
             layerService?.RemoveObjectFromLayer(target.Id);
 
             for (int i = 0; i < resultStrokes.Count; i++)

@@ -21,6 +21,19 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.ViewModels;
 
+/// <summary>Function-list tooltips follow the applied catalog without changing the canonical row identity.</summary>
+public sealed class DslCatalogRowTipConverter : global::Avalonia.Data.Converters.IMultiValueConverter
+{
+    public static readonly DslCatalogRowTipConverter Instance = new();
+    public object? Convert(IList<object?> values, Type targetType, object? parameter, CultureInfo culture)
+    {
+        if (values.Count != 2 || values[0] is not CalculatorFunctionInfo row || values[1] is not LocalizedDslFunctionCatalog catalog)
+            return null;
+        var entry = catalog[row.Name];
+        return string.Concat(entry.Summary, Environment.NewLine, entry.Example);
+    }
+}
+
 public sealed partial class DslScalarVariableItem : ObservableObject
 {
     [ObservableProperty]
@@ -299,6 +312,16 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     private readonly IDialogService? _dialogService;
     private readonly ILocalizationService? _localizationService;
     private readonly IDispatcherService? _dispatcherService;
+    private LocalizedDslFunctionCatalog? _displayCatalog;
+    public LocalizedDslFunctionCatalog? DisplayCatalog => _displayCatalog;
+
+    [ObservableProperty]
+    private string _catalogLocaleInput = "en";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCatalogLocaleMessage))]
+    private string _catalogLocaleMessage = string.Empty;
+    public bool HasCatalogLocaleMessage => CatalogLocaleMessage.Length != 0;
     private readonly IDslWorkbenchFileService _fileService;
     private readonly IMarketDataProvider? _marketDataProvider;
     private readonly CancellationTokenSource _tickerLoadCts = new();
@@ -351,6 +374,7 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         PropertyChanged += OnEffectiveDateFormChanged;
         RefreshEffectiveDateInputObservers();
 
+        LoadDisplayCatalog();
         AvailableFunctionCategories = BuildFunctionCategoryOptions();
         _selectedFunctionCategoryOption = AvailableFunctionCategories[0];
 
@@ -441,15 +465,9 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     public bool HasSelectedFunction => SelectedFunction is not null;
     public string SelectedFunctionSignature => SelectedFunction?.Signature ?? string.Empty;
 
-    public string SelectedFunctionSummary => SelectedFunction is not null &&
-        DslFunctionMetadataCatalog.TryGetMetadata(SelectedFunction.Name, out DslFunctionMetadata meta)
-            ? GetLocalizedOrDefault($"DslFunc_Summary_{SelectedFunction.Name}", meta.Summary)
-            : string.Empty;
+    public string SelectedFunctionSummary => SelectedFunction is null ? string.Empty : DisplaySummary(SelectedFunction.Name);
 
-    public string SelectedFunctionExample => SelectedFunction is not null &&
-        DslFunctionMetadataCatalog.TryGetMetadata(SelectedFunction.Name, out DslFunctionMetadata meta)
-            ? meta.Example
-            : string.Empty;
+    public string SelectedFunctionExample => SelectedFunction is null ? string.Empty : _displayCatalog?[SelectedFunction.Name].Example ?? string.Empty;
 
     public string SelectedFunctionCategoryLabel => SelectedFunction is not null &&
         DslFunctionMetadataCatalog.TryGetMetadata(SelectedFunction.Name, out DslFunctionMetadata meta)
@@ -764,9 +782,59 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private void LoadDisplayCatalog()
+    {
+        _displayCatalog = null;
+        CatalogLocaleMessage = string.Empty;
+        if (!LocalizedDslFunctionCatalog.IsValidLocale(CatalogLocaleInput))
+        {
+            CatalogLocaleMessage = LocalizationManager.Instance.Get("DslWorkbench_CatalogLocaleInvalid");
+        }
+        else
+        {
+            try
+            {
+                _displayCatalog = LocalizedDslFunctionCatalog.Load(CatalogLocaleInput);
+                if (_displayCatalog.MissingKeys.Count != 0)
+                    CatalogLocaleMessage = string.Format(CultureInfo.CurrentCulture,
+                        LocalizationManager.Instance.Get("DslWorkbench_CatalogLocaleMissing"), _displayCatalog.MissingKeys.Count);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                CatalogLocaleMessage = LocalizationManager.Instance.Get("DslWorkbench_CatalogLocaleUnavailable");
+            }
+        }
+        OnPropertyChanged(nameof(DisplayCatalog));
+    }
+
+    private string DisplaySummary(string name)
+    {
+        if (_displayCatalog is null) return string.Empty;
+        // Custom host summaries retain the existing key convention. General GUI strings may be stale
+        // after a missing locale and must not supply catalog text in the standard host.
+        string text = _displayCatalog[name].Summary;
+        return _localizationService is null or LocalizationService || !_displayCatalog.Locale.Equals("en", StringComparison.OrdinalIgnoreCase) ? text
+            : GetLocalizedOrDefault(LocalizedDslFunctionCatalog.SummaryKey(name), text);
+    }
+
+    [RelayCommand]
+    private void ApplyCatalogLocale()
+    {
+        if (_disposed) return;
+        LoadDisplayCatalog();
+        RefreshFunctionFilter();
+        NotifySelectedFunctionDetailsChanged();
+    }
+
     private void RefreshFunctionFilter()
     {
+        var previous = SelectedFunction;
         FilteredFunctions.Clear();
+        if (_displayCatalog is null)
+        {
+            SelectedFunction = null;
+            return;
+        }
         DslFunctionCategory activeCategory = SelectedFunctionCategory;
         string query = FunctionSearchText?.Trim() ?? string.Empty;
         foreach (CalculatorFunctionInfo fn in ExpressionCalculator.Functions)
@@ -780,11 +848,14 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             if (query.Length == 0 ||
                 fn.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 fn.Signature.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (hasMetadata && GetLocalizedOrDefault($"DslFunc_Summary_{fn.Name}", meta.Summary).Contains(query, StringComparison.OrdinalIgnoreCase)))
+                (hasMetadata && (DisplaySummary(fn.Name).Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || _displayCatalog[fn.Name].Example.Contains(query, StringComparison.OrdinalIgnoreCase))))
             {
                 FilteredFunctions.Add(fn);
             }
         }
+        if (previous is not null)
+            SelectedFunction = FilteredFunctions.FirstOrDefault(f => string.Equals(f.Name, previous.Name, StringComparison.Ordinal));
     }
 
     private IReadOnlyList<DslFunctionCategoryOption> BuildFunctionCategoryOptions()
@@ -1289,7 +1360,8 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     [RelayCommand(CanExecute = nameof(HasSelectedFunction))]
     private void InsertFunctionExample()
     {
-        string example = SelectedFunctionExample;
+        string example = SelectedFunction is not null && DslFunctionMetadataCatalog.TryGetMetadata(SelectedFunction.Name, out var meta)
+            ? meta.Example : string.Empty;
         if (string.IsNullOrWhiteSpace(example))
         {
             return;

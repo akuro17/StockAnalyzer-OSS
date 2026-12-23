@@ -98,6 +98,17 @@ public sealed class DrawingDocumentSession
         _limits = limits ?? new DrawingInteractionSettings();
     }
 
+    internal void PublishAdoptedGraph(DrawingDocumentState document,Guid owner,IReadOnlyDictionary<Guid,Guid> runtimeToPersistent)
+    {
+        lock(_lock)
+        {
+            if(Key!=document.Key || _activeOwnerToken!=owner) throw new InvalidOperationException("Group publication lost its session owner.");
+            foreach(var (runtime,persistent) in runtimeToPersistent) {_runtimeToPersistent[runtime]=persistent;_persistentToRuntime[persistent]=runtime;}
+            Revision=document.Revision;CurrentDocument=document;IsDirty=false;
+        }
+        DocumentChanged?.Invoke(this,document);
+    }
+
     public void RegisterIdMapping(Guid runtimeId, Guid persistentId)
     {
         lock (_lock)

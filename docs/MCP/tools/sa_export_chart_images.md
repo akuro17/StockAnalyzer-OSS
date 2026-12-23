@@ -89,6 +89,11 @@ Renders and writes a batch of PNG chart images and a JSON manifest under the can
 
 ## Extended discovery notes
 
+- `/inputSchema/properties/seriesType/description`: Primary series type.
+- `/inputSchema/properties/normalize/description`: Series normalization.
+- `/inputSchema/properties/yAxisScaleMode/description`: Indicator Y-axis: IndicatorAuto or PriceRange.
+- `/inputSchema/properties/minimal/description`: Chrome/padding options.
+
 Direct `tools/list` summarizes the baseline and overlay parents and externalizes exactly these 33 input annotations. Types, validation keywords and examples remain on the wire. For the complete current registered schema, use `sa_search_tools` with the exact tool name and `includeSchema: true` in progressive mode. This reference is also available via `resources/read` at `stockanalyzer://docs/tools/sa_export_chart_images`.
 
 - `/inputSchema/properties/baseline/properties/mode/description`: Baseline mode: Off, Auto, FirstClose, or Value.
@@ -130,8 +135,8 @@ Other extended explanations and examples:
 The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
 
 - `/inputSchema/properties/aspectRatioPer100/description`: Aspect ratio R as Width 100 : Height R (10..1000).
-- `/inputSchema/properties/seriesType/description`: Primary series: Candlestick, CloseLine, CloseArea, None.
-- `/inputSchema/properties/normalize/description`: Normalization: None, Index100, PercentChange.
+- Legacy guidance for seriesType: Primary series: Candlestick, CloseLine, CloseArea, None.
+- Legacy guidance for normalize: Normalization: None, Index100, PercentChange.
 - `/inputSchema/properties/minBarsToRender/description`: Minimum bars for normalized series (2..60).
 - `/inputSchema/properties/compactVerticalPaddingPercent/description`: Compact vertical padding percent (0..20).
 - `/inputSchema/properties/overlays/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB).
@@ -144,3 +149,11 @@ The compact catalog keeps operational constraints on the wire. Longer descriptio
 ## Typed chart batch result (UserSettings)
 
 An explicit `chartType` and its applicable `parameters` use the same typed chart and axes as `sa_render_chart_image`; `seriesType` remains exclusive. The batch reply adds `renderedCharts` only on this path. Each record is tied to a newly written file by `relativeKey`, symbol and timeframe, and reports its `axisKind`, causal source and actual element counts, visible slice, effective parameters and source-to-pixel mapping. This reply data does not change persisted manifest v1. Skipped existing images and failed images do not receive metadata from the new request. The reply mappings are checked against the existing response budget before the affected image is published.
+
+## Comparing member styles, indicators and user drawings
+
+In `comparisonSeries` (style `UserSettings`), each item accepts optional `color` (`#RRGGBB`; otherwise the ordered theme palette) and `visible` (boolean, default true). Hiding a member does not change other members' dates or bases. This flag differs from chart type `Invisible`.
+
+Each overlay or oscillator can specify a string `targetSymbol`. Omission selects the primary. An explicit target must be a canonical comparison member that is visible and not omitted. Indicators use that member's actual OHLCV, not carried-forward values. Price levels and differences use that member's basis; invariant quantities are unchanged. An overflowing output is omitted with a warning; other outputs remain eligible.
+
+For saved drawings, both `includeSavedDrawings: true` and a single top-level `savedDrawingsTargetSymbol` are required in comparison mode. Select one eligible canonical member. Only its visible user-saved horizontal/vertical lines, trend lines, rays and parallel channels in the requested timeframe are eligible. Missing observation dates are not snapped. Omit both fields to load nothing. A target with false/omitted inclusion, a target in single-symbol mode, or comparison inclusion without a target is rejected.

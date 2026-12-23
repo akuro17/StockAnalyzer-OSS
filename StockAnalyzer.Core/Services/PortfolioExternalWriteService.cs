@@ -620,7 +620,8 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
         }
         catch (JsonException)
         {
-            return PortfolioWriteStatus.NotReady;
+            // An existing malformed marker is not an invitation to initialize the ledger.
+            return PortfolioWriteStatus.Unavailable;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -637,7 +638,15 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
         bool isShort = IsShortSide(type);
         bool isExit = type is TransactionType.ExitLong or TransactionType.ExitShort;
 
-        Portfolio rebuilt = new PortfolioManager().RebuildPortfolio(0m, currentHistory, PortfolioAccountingDefaults.CostBasis);
+        Portfolio rebuilt;
+        try
+        {
+            rebuilt = new PortfolioManager().RebuildPortfolio(0m, currentHistory, PortfolioAccountingDefaults.CostBasis);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or OverflowException)
+        {
+            return (Failed(PortfolioWriteStatus.LedgerInvalid), string.Empty);
+        }
         var openSpellings = rebuilt.Positions.Values
             .Where(p => p.IsShort == isShort && string.Equals(TickerSymbol.Canonicalize(p.Ticker), canonicalSymbol, StringComparison.OrdinalIgnoreCase))
             .Select(p => p.Ticker)

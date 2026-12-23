@@ -507,6 +507,48 @@ public sealed class NormalizedComparisonSeriesTests(ITestOutputHelper log)
         return largest;
     }
 
+    [Theory]
+    [InlineData(ChartNormalizationMode.Index100,100,110,90)]
+    [InlineData(ChartNormalizationMode.PercentChange,0,10,-10)]
+    public void MemberProjectionUsesRealDatesZeroVolumeAndIsolatesOverflows(ChartNormalizationMode mode, int origin, int ap, int bp)
+    {
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes:1_000_000);
+        var a = Source("EXT20A","USD",ChartType.Line, Obs(0,100), Obs(1,110,volume:0));
+        var b = Source("EXT20B","USD",ChartType.HeikinAshi, Obs(0,200), Obs(2,180), Obs(4,decimal.MaxValue)) with { Color = "#1a2B3c" };
+        using var result = ComparisonRenderContract.Prepare([a,b], Day, Day.AddDays(2), budget,mode);
+        Assert.Equal(new[]{Day,Day.AddDays(1),Day.AddDays(2)},result.Dates);
+        var ai = ComparisonMemberProjection.BuildIndices(result.Dates,result.Series[0]);
+        var bi = ComparisonMemberProjection.BuildIndices(result.Dates,result.Series[1]);
+        Assert.Equal(new[]{0,1,-1},ai);Assert.Equal(new[]{0,-1,1},bi);
+        Assert.Equal(0L,ComparisonMemberProjection.SourceCandles(result.Series[0])[1].Volume);
+        Assert.Equal(2,ComparisonMemberProjection.SourceCandles(result.Series[1]).Length);
+        Assert.Equal(2,result.DisplayMember(1).Authority.Length);
+        Assert.True(result.DisplayMember(1).Authority == result.DisplayMember(1).Authority);
+        Assert.True(ComparisonMemberProjection.TryScale(new decimal?[]{100,110},ai,100,mode,ComparisonIndicatorTransformKind.PriceLevel,out var av,out _));
+        Assert.True(ComparisonMemberProjection.TryScale(new decimal?[]{200,180},bi,200,mode,ComparisonIndicatorTransformKind.PriceLevel,out var bv,out _));
+        Assert.Equal(new decimal?[]{origin,ap,null},av); Assert.Equal(new decimal?[]{origin,null,bp},bv);
+        Assert.True(ComparisonMemberProjection.TryScale(new decimal?[]{10,10},bi,200,mode,ComparisonIndicatorTransformKind.PriceDifference,out var dif,out _));
+        Assert.Equal(new decimal?[]{5,null,5},dif);
+        Assert.True(ComparisonMemberProjection.TryScale(new decimal?[]{55,55},bi,200,mode,ComparisonIndicatorTransformKind.Invariant,out var inv,out _));
+        Assert.Equal(new decimal?[]{55,null,55},inv);
+        Assert.False(ComparisonMemberProjection.TryScale(new decimal?[]{200,decimal.MaxValue},bi,200,mode,ComparisonIndicatorTransformKind.PriceLevel,out var over,out var has));
+        Assert.False(has);Assert.Empty(over);
+        var axis = new ComparisonDrawingAxis(result,1);
+        Assert.True(axis.TryProject(Day.ToDateTime(TimeOnly.MinValue),220m,out var point));
+        Assert.Equal((decimal)(origin+10),point.Price); Assert.Equal(0d,point.BarIndex);
+        Assert.False(axis.TryProject(Day.AddDays(1).ToDateTime(TimeOnly.MinValue),220m,out _));
+        using var hidden = ComparisonRenderContract.Prepare([a,b with {Visible=false}],Day,Day.AddDays(2),budget,mode);
+        Assert.Equal(result.Dates,hidden.Dates); Assert.Equal(result.Series[0].Basis,hidden.Series[0].Basis);
+        Assert.Throws<ArgumentException>(()=>ComparisonMemberProjection.MemberIndex(hidden,"EXT20B"));
+        Assert.Throws<ArgumentException>(()=>ComparisonMemberProjection.MemberIndex(result,"NOTMEMBER"));
+        Assert.Equal(0,ComparisonMemberProjection.MemberIndex(hidden,null));
+        Assert.Equal(1,ComparisonMemberProjection.MemberIndex(result,"EXT20B"));
+        string legacy = "unchanged";Assert.Same(legacy,ComparisonMemberProjection.StyleKey(legacy,new (string?,bool)[]{(null,true)}));
+        Assert.NotEqual(legacy,ComparisonMemberProjection.StyleKey(legacy,new (string?,bool)[]{(b.Color,false)}));
+        Assert.Null(JsonSerializer.Deserialize<ComparisonSeriesSettingItem>("""{"Symbol":"A","ChartType":0}""")!.Color);
+        Assert.True(JsonSerializer.Deserialize<ComparisonSeriesSettingItem>("""{"Symbol":"A","ChartType":0}""")!.Visible);
+    }
+
     private static (decimal Open, decimal High, decimal Low, decimal Close, long Volume) Values(CandleData? value)
     {
         CandleData c = value!.Value;
