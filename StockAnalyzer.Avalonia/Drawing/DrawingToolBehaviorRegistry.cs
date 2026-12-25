@@ -146,6 +146,9 @@ public static class DrawingToolBehaviorRegistry
 
         // --- Patterns (plan 07) ---
         [DrawingTool.ElliottWave] = new ElliottWaveBehavior(),
+
+        // --- Analysis (Relative Performance Vertical Line) ---
+        [DrawingTool.RelativePerformanceLine] = new RelativePerformanceLineBehavior(),
     };
 
     /// <summary>

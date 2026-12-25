@@ -12,6 +12,19 @@ namespace StockAnalyzer.Core.Tests.Services;
 
 public sealed class IndicatorOutputUnitCatalogTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LiquidityMapTransformDependsOnIntrinsicUnitNotPanel(bool overlay)
+    {
+        const IndicatorType t = IndicatorType.LiquidityMap;
+        foreach (string key in new[] { "Main", "BuyLevel", "SellLevel" })
+            Assert.Equal(ComparisonIndicatorTransformKind.PriceLevel, IndicatorOutputUnitCatalog.ClassifyForComparison(t,key,overlay));
+        foreach (string key in new[] { "EqualHigh", "EqualLow" })
+            Assert.Equal(ComparisonIndicatorTransformKind.Invariant, IndicatorOutputUnitCatalog.ClassifyForComparison(t,key,overlay));
+        Assert.Equal(ComparisonIndicatorTransformKind.Unknown, IndicatorOutputUnitCatalog.ClassifyForComparison(t,"Illiquidity",overlay));
+    }
+
     private static readonly HashSet<string> CanonicalTokens = new(StringComparer.Ordinal)
     {
         "same_as_input",
@@ -28,6 +41,7 @@ public sealed class IndicatorOutputUnitCatalogTests
         "boolean",
         "signal",
         "dimensionless",
+        "inverse_traded_value",
     };
 
     [Fact]
@@ -83,6 +97,8 @@ public sealed class IndicatorOutputUnitCatalogTests
     }
 
     [Theory]
+    [InlineData(IndicatorType.LiquidityMap, "mixed")]
+    [InlineData(IndicatorType.AmihudIlliquidity, "dimensionless")]
     [InlineData(IndicatorType.SMA, "same_as_input")]
     [InlineData(IndicatorType.ATR, "price")]
     [InlineData(IndicatorType.ROC, "percent")]

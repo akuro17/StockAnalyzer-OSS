@@ -17,7 +17,7 @@
         <vm:TickersSettingsViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <!-- Section: Auto Play (all text styles come from the global Theme/Fonts resources, SA_UI_INTERACTION section 12) -->

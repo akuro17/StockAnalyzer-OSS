@@ -1080,6 +1080,47 @@ public class TickerListViewModelTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScreenerTemplateFilter_RefusalPreservesAppliedSelectionUnlessSuperseded(bool superseded)
+    {
+        var queue = new TestHelpers.QueuedDispatcherService();
+        var evaluator = new FakeScreenerTemplateEvaluator(new HashSet<string> { "AAA" });
+        var toast = new Mock<IToastNotificationService>();
+        var watchlists = new Mock<IWatchlistManager>();
+        watchlists.Setup(m => m.GetAllProfiles()).Returns(new List<StockAnalyzer.Core.Models.Watchlist.WatchlistProfile>());
+        using var vm = new TickerListViewModel(null!, null!, new WeakReferenceMessenger(), queue, watchlists.Object,
+            null!, null!, null!, new MockChartSettingsManager(), NullLogger<TickerListViewModel>.Instance,
+            screenerTemplateEvaluator: evaluator, toastService: toast.Object);
+        queue.RunAll();
+        var previous = new ScreenerIndicatorTemplate { Id = Guid.NewGuid(), Name = "Daily" };
+        var pair = new ScreenerIndicatorTemplate { Id = Guid.NewGuid(), Name = "Weekly" };
+        pair.SetEntries(new[]
+        {
+            new StockAnalyzer.Core.Models.Screener.ScreenerIndicatorEntry
+            {
+                IsEnabled = true,
+                LeftHand = new StockAnalyzer.Core.Models.Screener.ScreenerIndicatorSideConfig
+                {
+                    IndicatorType = IndicatorType.Correlation, TimeFrame = TimeFrame.W1,
+                    Parameters = new Dictionary<string, object> { ["ComparisonSymbol"] = "SPY" }
+                }
+            }
+        });
+        vm.SelectedScreenerTemplate = previous;
+        vm.SelectedScreenerTemplate = pair;
+        if (superseded) vm.SelectedScreenerTemplate = vm.ScreenerTemplateOff;
+        queue.RunAll();
+
+        Assert.Same(superseded ? vm.ScreenerTemplateOff : previous, vm.SelectedScreenerTemplate);
+        Assert.False(vm.IsEvaluatingScreenerTemplateFilter);
+        Assert.Equal(1, evaluator.PlainCalls);
+        Assert.Equal(0, evaluator.SideFrameCalls);
+        toast.Verify(t => t.ShowNotification(It.Is<string>(message => !string.IsNullOrWhiteSpace(message))),
+            superseded ? Times.Never() : Times.Once());
+    }
+
     // A template whose enabled entries read daily bars only keeps the plain evaluation; one with a weekly or monthly side is evaluated with every side on its own frame.
     [Theory]
     [InlineData(TimeFrame.D1, 1, 0)]

@@ -217,9 +217,11 @@ internal sealed class OptimizeBacktestTool : IMcpTool
 
         BacktestAdvisory.AppendSweepAdvisories(warnings, bound.Settings);
 
+        var periodRows = BacktestComparisonSupport.SumPeriodUnits(new[] { BacktestComparisonSupport.SweepUnit(inSample), BacktestComparisonSupport.SweepUnit(outOfSample) });
+        warnings.AddRange(BacktestComparisonSupport.PeriodWarnings(periodRows));
         return ToolJson.Build(writer => Write(
             writer, symbol, timeFrame, objective, minimize, grid, inSample, objectiveValues, ranked, outOfSample, effectiveStart, effectiveEnd, inSampleEnd,
-            outOfSampleStart, requestedStart is null || requestedEnd is null, valid, infinite, minTrades, belowMinimumCount, warnings, compactReport));
+            outOfSampleStart, requestedStart is null || requestedEnd is null, valid, infinite, minTrades, belowMinimumCount, warnings, compactReport, periodRows));
     }
 
     // ---- reading and checking the request ----------------------------------------------------------------------------------------------
@@ -265,9 +267,11 @@ internal sealed class OptimizeBacktestTool : IMcpTool
         int minTrades,
         int belowMinimumCount,
         IReadOnlyList<string> warnings,
-        bool compactReport)
+        bool compactReport,
+        System.Collections.Immutable.ImmutableArray<BacktestPeriodComparisonCoverage> periodRows)
     {
         writer.WriteStartObject();
+        BacktestComparisonSupport.WritePeriods(writer, periodRows);
         writer.WriteString("symbol", symbol);
         writer.WriteString("timeFrame", timeFrame.ToString());
         writer.WriteString("objective", objective.Name);

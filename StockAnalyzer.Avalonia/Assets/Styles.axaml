@@ -4,19 +4,32 @@
                     xmlns:common="using:StockAnalyzer.Avalonia.Common">
 
     <!-- 1. Semantic Color Palette -->
-    <Color x:Key="Color_ActionPrimary">#007ACC</Color>
-    <Color x:Key="Color_ActionPrimaryHover">#1C97EA</Color>
-    <Color x:Key="Color_ActionSecondary">#444444</Color>
-    <Color x:Key="Color_ActionSecondaryHover">#666666</Color>
+    <Color x:Key="Color_ActionPrimary">#006FB8</Color>
+    <Color x:Key="Color_ActionPrimaryHover">#0A66C2</Color>
+    <Color x:Key="Color_ActionSecondary">#2A2E39</Color>
+    <Color x:Key="Color_ActionSecondaryHover">#363A45</Color>
     <Color x:Key="Color_TextPrimary">#FFFFFF</Color>
-    <Color x:Key="Color_FocusVisual">#FF0067C0</Color>
+    <Color x:Key="Color_FocusVisual">#FFA78BFA</Color>
 
     <SolidColorBrush x:Key="Brush_ActionPrimary" Color="{DynamicResource Color_ActionPrimary}"/>
     <SolidColorBrush x:Key="Brush_ActionPrimaryHover" Color="{DynamicResource Color_ActionPrimaryHover}"/>
     <SolidColorBrush x:Key="Brush_ActionSecondary" Color="{DynamicResource Color_ActionSecondary}"/>
     <SolidColorBrush x:Key="Brush_ActionSecondaryHover" Color="{DynamicResource Color_ActionSecondaryHover}"/>
-    <SolidColorBrush x:Key="Brush_TextPrimary" Color="{StaticResource Color_TextPrimary}"/>
-    <SolidColorBrush x:Key="Brush_FocusVisual" Color="{StaticResource Color_FocusVisual}"/>
+    <SolidColorBrush x:Key="Brush_TextPrimary" Color="{DynamicResource Color_TextPrimary}"/>
+    <SolidColorBrush x:Key="Brush_FocusVisual" Color="{DynamicResource Color_FocusVisual}"/>
+
+    <!-- 1a. Strict 4px Subset Spacing & CornerRadius Tokens -->
+    <x:Double x:Key="Space.1">4</x:Double>
+    <x:Double x:Key="Space.2">8</x:Double>
+    <x:Double x:Key="Space.3">12</x:Double>
+    <x:Double x:Key="Space.4">16</x:Double>
+    <x:Double x:Key="Space.5">20</x:Double>
+    <x:Double x:Key="Space.6">24</x:Double>
+    <x:Double x:Key="Space.8">32</x:Double>
+
+    <CornerRadius x:Key="Radius.None">0</CornerRadius>
+    <CornerRadius x:Key="Radius.Sm">4</CornerRadius>
+    <CornerRadius x:Key="Radius.Md">8</CornerRadius>
 
     <FontFamily x:Key="Font_Mono">Consolas, Roboto Mono, JetBrains Mono, Courier New, Monospace</FontFamily>
 
@@ -38,8 +51,8 @@
          filter suggestion box (TickerTagFilterSuggestion) - both implement ISuggestionRow rather than
          each defining their own copy of this markup. -->
     <DataTemplate x:Key="SuggestionRowTemplate" x:DataType="vm:ISuggestionRow">
-        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2">
-            <PathIcon Data="{Binding IconGeometry}" Width="12" Height="12" Foreground="{DynamicResource Brush.Accent.Primary}"/>
+        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,4">
+            <PathIcon Data="{Binding IconGeometry}" Width="14" Height="14" Foreground="{DynamicResource Brush.Accent.Primary}"/>
             <TextBlock Text="{Binding DisplayText}" VerticalAlignment="Center"/>
             <TextBlock Text="{Binding KindLabel}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
         </StackPanel>
@@ -47,10 +60,11 @@
 
     <!-- 2. Base Button Theme -->
     <ControlTheme x:Key="BaseButtonStyle" TargetType="Button">
-        <Setter Property="Foreground" Value="{StaticResource Brush_TextPrimary}"/>
-        <Setter Property="FontSize" Value="16"/>
-        <Setter Property="Padding" Value="15,8"/>
-        <Setter Property="Margin" Value="5"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+        <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Padding" Value="16,8"/>
+        <Setter Property="Margin" Value="4"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="BorderBrush" Value="Transparent"/>
@@ -62,7 +76,7 @@
                         Background="{TemplateBinding Background}"
                         BorderThickness="{TemplateBinding BorderThickness}"
                         BorderBrush="{TemplateBinding BorderBrush}"
-                        CornerRadius="4"
+                        CornerRadius="{StaticResource Radius.Sm}"
                         Padding="{TemplateBinding Padding}">
                         <!-- Scale transform for animations -->
                         <Border.RenderTransform>
@@ -79,6 +93,7 @@
                                       Content="{TemplateBinding Content}"
                                       ContentTemplate="{TemplateBinding ContentTemplate}"
                                       RecognizesAccessKey="True"
+                                      RenderOptions.TextRenderingMode="Antialias"
                                       HorizontalAlignment="Center"
                                       VerticalAlignment="Center"/>
                 </Border>
@@ -99,7 +114,7 @@
         </Style>
         
         <Style Selector="^:focus /template/ Border#border">
-             <Setter Property="BorderBrush" Value="{StaticResource Brush_FocusVisual}"/>
+             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Focus}"/>
         </Style>
     </ControlTheme>
 
@@ -107,11 +122,38 @@
     <ControlTheme x:Key="PrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource BaseButtonStyle}">
         <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
         <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Button.Background}"/>
         <Style Selector="^:pointerover /template/ Border#border">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
         </Style>
         <Style Selector="^:pressed /template/ Border#border">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
+        </Style>
+    </ControlTheme>
+
+    <!-- Primary ToggleButton Style (identical button colors in both unchecked and checked states) -->
+    <ControlTheme x:Key="PrimaryToggleButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource BaseButtonStyle}">
+        <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Button.Background}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Style Selector="^:checked /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Button.Background}"/>
+        </Style>
+        <Style Selector="^:checked">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
+        </Style>
+        <Style Selector="^:pointerover /template/ Border#border, ^:checked:pointerover /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Button.Hover}"/>
+        </Style>
+        <Style Selector="^:pressed /template/ Border#border, ^:checked:pressed /template/ Border#border">
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Button.Pressed}"/>
+        </Style>
+        <Style Selector="^:disabled /template/ Border#border, ^:checked:disabled /template/ Border#border">
+            <Setter Property="Opacity" Value="0.5"/>
         </Style>
     </ControlTheme>
 
@@ -138,15 +180,17 @@
         </Style>
     </ControlTheme>
 
-    <!-- Secondary Button Style -->
+    <!-- Secondary Button Style (neutral surface + WCAG 3.0:1 control border; separated from Primary Button Colors) -->
     <ControlTheme x:Key="SecondaryButtonStyle" TargetType="Button" BasedOn="{StaticResource BaseButtonStyle}">
-        <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
-        <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
+        <Setter Property="Background" Value="{DynamicResource Brush.Background.Secondary}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Control}"/>
+        <Setter Property="BorderThickness" Value="1"/>
         <Style Selector="^:pointerover /template/ Border#border">
-            <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
         </Style>
         <Style Selector="^:pressed /template/ Border#border">
-            <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Tertiary}"/>
         </Style>
     </ControlTheme>
 
@@ -206,7 +250,7 @@
             <ControlTemplate>
                 <Canvas Name="HintSurface" ClipToBounds="True" IsHitTestVisible="False">
                     <Border Canvas.Right="0" Canvas.Top="0" MaxWidth="{Binding #HintSurface.Bounds.Width}"
-                            Background="{DynamicResource Brush.Background.Secondary}" Padding="4,2">
+                            Background="{DynamicResource Brush.Background.Secondary}" Padding="4">
                         <TextBlock Name="AxisHoldHintText" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
                                    TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
                                    Foreground="{DynamicResource Brush.Foreground.Secondary}"/>
@@ -281,7 +325,7 @@
     <!-- Inactive Mode Button Style (Transparent background with visible border frame) -->
     <ControlTheme x:Key="InactiveModeButtonStyle" TargetType="Button" BasedOn="{StaticResource BaseButtonStyle}">
         <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Control}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
         <Style Selector="^:pointerover /template/ Border#border">
@@ -295,17 +339,15 @@
 
     <!-- Active Mode Button Style (Highlighted selection for 123 vs Ind & AND vs OR toggle) -->
     <ControlTheme x:Key="ActiveModeButtonStyle" TargetType="Button" BasedOn="{StaticResource BaseButtonStyle}">
-        <Setter Property="Background" Value="{DynamicResource Brush.Accent.Primary}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+        <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Button.Background}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
         <Style Selector="^:pointerover /template/ Border#border">
-            <Setter Property="Background" Value="{DynamicResource Brush.Accent.Primary}"/>
-            <Setter Property="Opacity" Value="0.9"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
         </Style>
         <Style Selector="^:pressed /template/ Border#border">
-            <Setter Property="Background" Value="{DynamicResource Brush.Accent.Primary}"/>
-            <Setter Property="Opacity" Value="0.8"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
         </Style>
     </ControlTheme>
 

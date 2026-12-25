@@ -181,6 +181,7 @@ internal sealed class ToolExecutor : IDisposable
             writer.WriteBoolean("notesWrite", _catalogStatus.NotesWriteEnabled);
             writer.WriteBoolean("portfolioWrite", _catalogStatus.PortfolioWriteEnabled);
             writer.WriteBoolean("chartExport", _catalogStatus.ChartExportEnabled);
+            writer.WriteBoolean("watchlistWrite", _catalogStatus.WatchlistWriteEnabled);
             writer.WriteBoolean("drawingsWrite", _catalogStatus.DrawingsWriteEnabled);
             writer.WriteEndObject();
             writer.WriteBoolean("reconnectRequiredForDisabledFeatures", true);

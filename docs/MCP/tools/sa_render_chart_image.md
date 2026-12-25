@@ -175,6 +175,8 @@ Kagi can place multiple segments in one column. Reverse Watch uses volume (or th
 
 ## Comparing member styles, indicators and user drawings
 
+The comparison legend lists visible members with data first. The image draws only the consecutive whole entries that fit the price panel, without wrapping or shrinking labels. The ordinary eight-entry limit may be exceeded for member entries. The response keeps the full `legend`; `legendEntriesInImage` is the number drawn, including zero if disabled or the first entry does not fit.
+
 In `comparisonSeries` (style `UserSettings`), each item accepts optional `color` (`#RRGGBB`; otherwise the ordered theme palette) and `visible` (boolean, default true). Hiding a member does not change other members' dates or bases. This flag differs from chart type `Invisible`.
 
 Each overlay or oscillator can specify a string `targetSymbol`. Omission selects the primary. An explicit target must be a canonical comparison member that is visible and not omitted. Indicators use that member's actual OHLCV, not carried-forward values. Price levels and differences use that member's basis; invariant quantities are unchanged. An overflowing output is omitted with a warning; other outputs remain eligible.

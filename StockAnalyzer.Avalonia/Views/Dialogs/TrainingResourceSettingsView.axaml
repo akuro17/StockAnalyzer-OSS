@@ -4,7 +4,7 @@
              xmlns:l="using:StockAnalyzer.Avalonia.Markup"
              x:Class="StockAnalyzer.Avalonia.Views.Dialogs.TrainingResourceSettingsView"
              x:DataType="vm:TrainingResourceSettingsViewModel">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="16" Margin="16">
             <TextBlock Text="{l:Localize Settings_TrainingWizard_Intro}" TextWrapping="Wrap"
                        FontSize="{DynamicResource HelperFontSize}"
@@ -34,7 +34,7 @@
                        AutomationProperties.AutomationId="TrainingResourceSettings_Error"
                        FontSize="{DynamicResource HelperFontSize}"
                        TextWrapping="Wrap" Foreground="{DynamicResource Brush.Semantic.Error}"/>
-            <StackPanel Spacing="18" IsEnabled="{Binding IsEditable}">
+            <StackPanel Spacing="16" IsEnabled="{Binding IsEditable}">
                 <Border Background="{DynamicResource Brush.Background.Secondary}" Padding="16" CornerRadius="8">
                     <StackPanel Spacing="8">
                         <CheckBox Content="{l:Localize Settings_TrainingWizard_MaxChannels}"

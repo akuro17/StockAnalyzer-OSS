@@ -72,7 +72,10 @@ public class DataWindowPatternFlagRowsTests : IDisposable
         List<CoreCandleData> candles = Swings();
         CoreIndicatorSettings setting = DefaultCoreIndicatorSettings.GetDefault().Single(d => d.TypeEnum == type);
         setting.IsEnabled = true;
-        IIndicatorResult result = IndicatorFactory.CreateStatic(type, setting.ParameterObject!)!.Calculate(candles);
+        IReadOnlyList<CoreCandleData> input = IndicatorTimeframePolicy.RequiresCanonicalDaily(type)
+            ? CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(candles, candles, TimeFrame.D1)
+            : candles;
+        IIndicatorResult result = IndicatorFactory.CreateStatic(type, setting.ParameterObject!)!.Calculate(input);
         Assert.True(result.IsSuccessful, result.ErrorMessage);
 
         _chartViewModel.Candles = candles;

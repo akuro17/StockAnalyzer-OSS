@@ -142,7 +142,7 @@
         <Style Selector="Border.TableCell">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
             <Setter Property="BorderThickness" Value="0,0,1,1"/>
-            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Padding" Value="8,4"/>
         </Style>
         <Style Selector="Border.GroupHeaderBanner">
             <Setter Property="Background" Value="{DynamicResource Brush.Background.Tertiary}"/>
@@ -156,7 +156,8 @@
         </Style>
         <Style Selector="Thumb.ColumnResizer">
             <Setter Property="Width" Value="8"/>
-            <Setter Property="Margin" Value="0,-4,-8,-4"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="RenderTransform" Value="translateX(4px)"/>
             <Setter Property="HorizontalAlignment" Value="Right"/>
             <Setter Property="VerticalAlignment" Value="Stretch"/>
             <Setter Property="Cursor" Value="SizeWestEast"/>
@@ -193,8 +194,8 @@
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="3"/>
-            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="8,0"/>
             <Setter Property="FontSize" Value="{DynamicResource HelperFontSize}"/>
             <Setter Property="MinHeight" Value="24"/>
             <Setter Property="MinWidth" Value="24"/>
@@ -206,8 +207,8 @@
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="3"/>
-            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="8,0"/>
             <Setter Property="FontSize" Value="{DynamicResource HelperFontSize}"/>
             <Setter Property="MinHeight" Value="24"/>
             <Setter Property="MinWidth" Value="24"/>
@@ -222,7 +223,7 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
         </Style>
         <Style Selector="TextBlock.SortIndicator">
-            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="FontSize" Value="{DynamicResource HelperFontSize}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Foreground" Value="{DynamicResource Brush.Accent.Primary}"/>
         </Style>
@@ -283,33 +284,33 @@
                                     BorderThickness="1"
                                     CornerRadius="4"
                                     Background="{DynamicResource Brush.Background.Secondary}"
-                                    Padding="12,10"
-                                    Margin="0,0,6,0"
+                                    Padding="12"
+                                    Margin="0,0,8,0"
                                     VerticalAlignment="Top"
                                     IsVisible="{Binding IsEquityDataPanelExpanded}"
                                     AutomationProperties.AutomationId="Backtest_Results_EquityDataPanel">
                                 <StackPanel Width="140" Spacing="8">
-                                    <StackPanel Spacing="2">
+                                    <StackPanel Spacing="4">
                                         <TextBlock Classes="DataLabel" Text="{l:Localize Backtest_EquityHover_Date}"/>
                                         <TextBlock Classes="DataValue" Text="{Binding DisplayEquityDate}"
                                                    AutomationProperties.AutomationId="Backtest_Results_DisplayDate"/>
                                     </StackPanel>
-                                    <StackPanel Spacing="2">
+                                    <StackPanel Spacing="4">
                                         <TextBlock Classes="DataLabel" Text="{l:Localize Backtest_EquityHover_Equity}"/>
                                         <TextBlock Classes="DataValue" Text="{Binding DisplayEquityValue}"
                                                    AutomationProperties.AutomationId="Backtest_Results_DisplayEquity"/>
                                     </StackPanel>
-                                    <StackPanel Spacing="2">
+                                    <StackPanel Spacing="4">
                                         <TextBlock Classes="DataLabel" Text="{l:Localize Backtest_EquityHover_Cash}"/>
                                         <TextBlock Classes="DataValue" Text="{Binding DisplayEquityCash}"
                                                    AutomationProperties.AutomationId="Backtest_Results_DisplayCash"/>
                                     </StackPanel>
-                                    <StackPanel Spacing="2">
+                                    <StackPanel Spacing="4">
                                         <TextBlock Classes="DataLabel" Text="{l:Localize Backtest_EquityHover_MarketValue}"/>
                                         <TextBlock Classes="DataValue" Text="{Binding DisplayEquityMarketValue}"
                                                    AutomationProperties.AutomationId="Backtest_Results_DisplayMarketValue"/>
                                     </StackPanel>
-                                    <StackPanel Spacing="2">
+                                    <StackPanel Spacing="4">
                                         <TextBlock Classes="DataLabel" Text="{l:Localize Backtest_EquityHover_HeldMargin}"/>
                                         <TextBlock Classes="DataValue" Text="{Binding DisplayEquityHeldMargin}"
                                                    AutomationProperties.AutomationId="Backtest_Results_DisplayHeldMargin"/>
@@ -366,7 +367,7 @@
                                 AutomationProperties.AutomationId="Backtest_Results_ExportButton"
                                 FontSize="{DynamicResource BaseFontSize}"
                                 HorizontalAlignment="Right" HorizontalContentAlignment="Center"
-                                Theme="{StaticResource SecondaryButtonStyle}"
+                                Theme="{DynamicResource SecondaryButtonStyle}"
                                 Command="{Binding ExportReportCommand}"/>
                     </Grid>
                     <!-- Vertical separator line (1-DIP visible line, centered) -->
@@ -465,7 +466,7 @@
                                                   AutomationProperties.AutomationId="Backtest_Results_TradesPaginationTokens">
                                         <ItemsControl.ItemsPanel>
                                             <ItemsPanelTemplate>
-                                                <StackPanel Orientation="Horizontal" Spacing="2"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="4"/>
                                             </ItemsPanelTemplate>
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
@@ -543,7 +544,7 @@
                     IsVisible="{Binding HasWarnings}"
                     Background="{DynamicResource Brush.Background.Secondary}"
                     AutomationProperties.AutomationId="Backtest_Results_WarningsBanner">
-                <StackPanel Spacing="6">
+                <StackPanel Spacing="8">
                     <TextBlock Classes="SectionTitle" Margin="0" Text="{l:Localize Backtest_Section_Warnings}"/>
                     <SelectableTextBlock Classes="CellValue"
                                          TextWrapping="Wrap"

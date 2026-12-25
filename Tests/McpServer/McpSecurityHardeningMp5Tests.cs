@@ -157,9 +157,16 @@ public sealed class McpSecurityHardeningMp5Tests : IDisposable
 
         var tokens = settings.BuildLaunchArgumentList();
         Assert.Equal(
-            new[] { "--enable-discussion", "--toolset", "core,screener", "--response-format", "text-only", "--compact-defaults", "--progressive-discovery" },
+            new[] { "--enable-discussion", "--toolset", "core,screener", "--response-format", "text-only", "--compact-defaults" },
             tokens);
         Assert.Equal(string.Join(" ", tokens), settings.BuildLaunchArguments());
+
+        settings.ProgressiveDiscovery = false;
+        var optOutTokens = settings.BuildLaunchArgumentList();
+        Assert.Equal(
+            new[] { "--enable-discussion", "--toolset", "core,screener", "--response-format", "text-only", "--compact-defaults", "--no-progressive-discovery" },
+            optOutTokens);
+        Assert.Equal(string.Join(" ", optOutTokens), settings.BuildLaunchArguments());
     }
 
     private sealed class SpyExecutionGateway : ISandboxedExecutionGateway

@@ -218,6 +218,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
             BoundScreenerCondition bound = _binder.BindForRunScreener(tree, ConditionArgument);
             leaves = bound.Leaves;
             sizing = bound.Condition;
+            RequireDailySides(arguments, timeFrame, bound.Leaves);
             nodeCount = bound.NodeCount;
             depth = bound.Depth;
             if (asOf is not null)
@@ -259,6 +260,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
             sizing = new ScreenerConditionTreeCondition(new ScreenerConditionGroup(
                 LogicalOperator.And, leaves.Select(leaf => (IScreenerConditionNode)new ScreenerConditionLeaf(leaf.Entry)).ToImmutableArray()));
             ScreenerIndicatorTemplate loaded = template;
+            RequireDailySides(arguments, timeFrame, leaves);
             ScreenerConditionBinder.RejectFiledRelativeTemplateColumns(leaves);
             if (asOf is not null)
             {
@@ -276,6 +278,13 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
                         "This scan reads the time frames stored in the template (or named by sortBy), so a tool-level timeFrame other than D1 has no side to apply to.",
                         TimeFrameArgument,
                         "Omit timeFrame, and give the frame of the ranking as sortBy.timeFrame.");
+                }
+
+                if (ScreenerScanRules.SideFrameTemplateViolation(template) is { } refusal)
+                {
+                    throw new ToolException(ToolErrorCodes.InvalidArgument,
+                        $"Template requires two-symbol data unavailable in per-side screening ({refusal.Reason}). Run it in the GUI screener.",
+                        TemplateArgument);
                 }
 
                 comparisonSymbols = Array.Empty<string>();
@@ -304,6 +313,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         if (arguments.TryGetProperty(SortByArgument, out JsonElement sortBy))
         {
             sortSide = _binder.BindSortSideForRunScreener(sortBy, SortByArgument);
+            RequireDailySide(arguments, timeFrame, sortSide.Side, SortByArgument);
             if (sideFrames)
             {
                 _binder.ApplyLiteralFrame(sortSide, timeFrame, SortByArgument);
@@ -392,7 +402,26 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
 
         ScreenerBarsResult screened;
         ScreenerSideFramesResult? framesResult = null;
-        if (runSideFrames is not null)
+        if (universe.Count != 0 && ScreenerHistoryRequirements.HasCanonicalDailyIndicator(sizing))
+        {
+            if (_gateway is not ICanonicalDailyScreenerGateway dailyGateway)
+                throw new ToolException(ToolErrorCodes.InvalidArgument, IndicatorTimeframePolicy.CanonicalDailyRequired, TimeFrameArgument);
+            try
+            {
+                (screened, framesResult) = await dailyGateway.RunCanonicalDailyScreenerAsync(universe, sizing, template, timeFrame,
+                    comparisonSymbols, sideFrames ? sideSelection : source.Selection, sideFrames, evaluationContext,
+                    _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
+            }
+            catch (CanonicalDailyHistoryLimitException ex)
+            {
+                throw new ToolException(ToolErrorCodes.LimitExceeded, ex.Message, TimeFrameArgument);
+            }
+            catch (CanonicalDailyHistoryProofException ex)
+            {
+                throw new ToolException(ToolErrorCodes.DataUnavailable, ex.Message, TimeFrameArgument);
+            }
+        }
+        else if (runSideFrames is not null)
         {
             framesResult = universe.Count == 0
                 ? new ScreenerSideFramesResult(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<ScreenerFrameReport>())
@@ -808,7 +837,8 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         foreach (string symbol in symbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            candles[symbol] = await LoadBarsAsync(source, symbol, count, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadBarsAsync(source, symbol, count, cancellationToken).ConfigureAwait(false);
+            candles[symbol] = await WithDailyProofAsync(source, symbol, loaded, sizing, cancellationToken).ConfigureAwait(false);
             metadata[symbol] = await _gateway.GetStoredTickerMetadataAsync(symbol, cancellationToken).ConfigureAwait(false);
         }
 
@@ -832,7 +862,8 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
             var bars = new Dictionary<TimeFrame, IReadOnlyList<CandleData>>();
             foreach (TimeFrame frame in frames)
             {
-                bars[frame] = await _gateway.GetScreenerBarsAsync(symbol, frame, selection, count, cancellationToken).ConfigureAwait(false);
+                var loaded = await _gateway.GetScreenerBarsAsync(symbol, frame, selection, count, cancellationToken).ConfigureAwait(false);
+                bars[frame] = await WithDailyProofAsync(new BarSource(frame, selection), symbol, loaded, sizing, cancellationToken).ConfigureAwait(false);
             }
 
             byFrame[symbol] = bars;
@@ -843,9 +874,29 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
     }
 
     /// <summary>The number of bars the Screener loads for a condition (0 = the whole history), capped by the request limit.</summary>
+    private static void RequireDailySides(JsonElement arguments, TimeFrame frame, IReadOnlyList<ScreenerLeaf> leaves)
+    {
+        foreach (var leaf in leaves)
+        {
+            RequireDailySide(arguments, frame, leaf.Entry.LeftHand, leaf.Path);
+            if (leaf.Entry.TargetMode == RightHandTargetMode.Indicator)
+                RequireDailySide(arguments, frame, leaf.Entry.RightHand, leaf.Path);
+        }
+    }
+
+    private static void RequireDailySide(JsonElement arguments, TimeFrame frame, ScreenerIndicatorSideConfig side, string path)
+    {
+        if (side.CategoryType != ScreenerItemCategoryType.Indicator || !IndicatorTimeframePolicy.RequiresCanonicalDaily(side.IndicatorType)) return;
+        if (!ToolArgs.HasNonNullProperty(arguments, TimeFrameArgument, out _))
+            throw new ToolException(ToolErrorCodes.InvalidArgument, IndicatorTimeframePolicy.ExplicitDailyRequestRequired, TimeFrameArgument);
+        if (frame != TimeFrame.D1 || side.TimeFrame != TimeFrame.D1)
+            throw new ToolException(ToolErrorCodes.UnsupportedTimeFrame, IndicatorTimeframePolicy.CanonicalDailyRequired, path);
+    }
+
     private int HistoryCount(IScreeningCondition sizing)
     {
-        int required = ScreenerHistoryRequirements.GetRequiredCandleCount(sizing);
+        int required = ScreenerHistoryRequirements.HasCanonicalDailyIndicator(sizing)
+            ? ScreenerHistoryRequirements.GetLegacyWindowCount(sizing) : ScreenerHistoryRequirements.GetRequiredCandleCount(sizing);
         return required <= 0 ? _limits.MaxCandlesPerRequest : Math.Min(required, _limits.MaxCandlesPerRequest);
     }
 
@@ -872,6 +923,20 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
     }
 
     /// <summary>The latest <paramref name="count"/> bars of the symbol that the scan evaluated: those of the selection when there is one (date, frame, partial-period rule), else the latest stored bars.</summary>
+    private async Task<IReadOnlyList<CandleData>> WithDailyProofAsync(BarSource source, string symbol, IReadOnlyList<CandleData> window, IScreeningCondition sizing, CancellationToken token)
+    {
+        if (source.TimeFrame != TimeFrame.D1 || !ScreenerHistoryRequirements.HasCanonicalDailyIndicator(sizing)) return window;
+        if (window.Count == 0) return window;
+        int limit = _limits.MaxCandlesPerRequest;
+        var whole = await LoadBarsAsync(source, symbol, limit < int.MaxValue ? limit + 1 : limit, token).ConfigureAwait(false);
+        if (whole.Count > limit)
+            throw new ToolException(ToolErrorCodes.LimitExceeded, IndicatorTimeframePolicy.CanonicalDailyRequired, TimeFrameArgument);
+        var proven = CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(window, whole, source.TimeFrame);
+        if (proven is not CanonicalDailyIndicatorInput<CandleData>)
+            throw new ToolException(ToolErrorCodes.DataUnavailable, IndicatorTimeframePolicy.CanonicalDailyRequired, TimeFrameArgument);
+        return proven;
+    }
+
     private async Task<IReadOnlyList<CandleData>> LoadBarsAsync(BarSource source, string symbol, int count, CancellationToken cancellationToken)
         => source.Selection is { } selection
             ? await _gateway.GetScreenerBarsAsync(symbol, source.TimeFrame, selection, count, cancellationToken).ConfigureAwait(false)
@@ -892,6 +957,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         {
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<CandleData> bars = await LoadBarsAsync(source, symbol, count, cancellationToken).ConfigureAwait(false);
+            bars = await WithDailyProofAsync(source, symbol, bars, sort.Sizing, cancellationToken).ConfigureAwait(false);
             TickerMetadata metadata = readsMetadata
                 ? await _gateway.GetStoredTickerMetadataAsync(symbol, cancellationToken).ConfigureAwait(false) ?? TickerMetadata.Unknown
                 : TickerMetadata.Unknown;
@@ -917,6 +983,7 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
         {
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<CandleData> bars = await _gateway.GetScreenerBarsAsync(symbol, frame, selection, count, cancellationToken).ConfigureAwait(false);
+            bars = await WithDailyProofAsync(new BarSource(frame, selection), symbol, bars, sort.Sizing, cancellationToken).ConfigureAwait(false);
             TickerMetadata metadata = readsMetadata
                 ? await _gateway.GetStoredTickerMetadataAsync(symbol, cancellationToken).ConfigureAwait(false) ?? TickerMetadata.Unknown
                 : TickerMetadata.Unknown;

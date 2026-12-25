@@ -11,7 +11,7 @@
         Icon="avares://StockAnalyzer.Avalonia/Assets/avalonia-logo.ico"
         Title="{l:Localize SyncWindow_Title}"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Secondary}"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="-1">
@@ -31,6 +31,13 @@
         </Style>
         <Style Selector="TextBlock.count">
             <Setter Property="FontSize" Value="{DynamicResource TitleFontSize}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="DataGrid DataGridCell">
+            <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
+        </Style>
+        <Style Selector="DataGrid DataGridColumnHeader">
+            <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
     </Window.Styles>
@@ -55,7 +62,8 @@
             </Border>
 
             <!-- Main Body -->
-            <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*,Auto" Margin="20,16,20,12">
+            <ScrollViewer Grid.Row="1" AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="20,16,20,12">
                 <!-- Header Summary Dashboard -->
                 <Grid Grid.Row="0" ColumnDefinitions="*,*,*" Margin="0,0,0,12">
                     <Border Grid.Column="0" Classes="card" Margin="0,0,8,0">
@@ -114,7 +122,7 @@
                         <!-- Parameter Tuning Column (Right) -->
                         <StackPanel Grid.Column="1" Spacing="16" Margin="16,0,0,0" VerticalAlignment="Center">
                             <!-- Delay Seconds Option -->
-                            <StackPanel Spacing="6">
+                            <StackPanel Spacing="8">
                                 <TextBlock Text="{l:Localize SyncWindow_DelayLabel}" FontWeight="Medium" ToolTip.Tip="{l:Localize SyncWindow_DelayDesc}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <NumericUpDown Value="{Binding DelayMinSeconds}" Minimum="3.0" Maximum="60.0" Increment="0.1" FormatString="F1" Width="130" VerticalAlignment="Center" ToolTip.Tip="{l:Localize SyncWindow_DelayDesc}"/>
@@ -125,7 +133,7 @@
                             </StackPanel>
 
                             <!-- Delete Latest Records Option -->
-                            <StackPanel Spacing="6">
+                            <StackPanel Spacing="8">
                                 <TextBlock Text="{l:Localize SyncWindow_DeleteLatestBarsLabel}" FontWeight="Medium" ToolTip.Tip="{l:Localize SyncWindow_DeleteLatestBarsDesc}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <NumericUpDown Value="{Binding DeleteLatestBarsCount}" Minimum="0" Maximum="1000" Increment="1" FormatString="F0" Width="130" VerticalAlignment="Center" ToolTip.Tip="{l:Localize SyncWindow_DeleteLatestBarsDesc}"/>
@@ -134,7 +142,7 @@
                             </StackPanel>
 
                             <!-- Years Option -->
-                            <StackPanel Spacing="6" IsEnabled="{Binding !IsFullHistoryEnabled}">
+                            <StackPanel Spacing="8" IsEnabled="{Binding !IsFullHistoryEnabled}">
                                 <TextBlock Text="{l:Localize SyncWindow_YearsLabel}" FontWeight="Medium" ToolTip.Tip="{l:Localize SyncWindow_YearsDesc}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <NumericUpDown Value="{Binding StartSyncPeriodYears}" AutomationProperties.AutomationId="SyncWindow_LookbackYears" Minimum="1" Maximum="50" Increment="1" FormatString="F0" Width="130" VerticalAlignment="Center" ToolTip.Tip="{l:Localize SyncWindow_YearsDesc}"/>
@@ -146,11 +154,12 @@
                 </Expander>
 
                 <!-- Main Progress Grid -->
-                <Border Grid.Row="2" Classes="card" Padding="0">
+                <Border Grid.Row="2" Classes="card" Padding="0" MinHeight="180">
                     <DataGrid ItemsSource="{Binding Items}"
                               SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
+                              ScrollViewer.AllowAutoHide="False"
                               GridLinesVisibility="Horizontal"
                               Background="Transparent">
                         <DataGrid.Columns>
@@ -164,6 +173,7 @@
                                                          Foreground="{DynamicResource Stock.Brush.Accent}"/>
                                             <TextBlock Text="{Binding ProgressText}"
                                                        FontSize="{DynamicResource HelperFontSize}"
+                                                       FontFeatures="tnum"
                                                        HorizontalAlignment="Right"
                                                        Margin="0,4,0,0"
                                                        TextTrimming="CharacterEllipsis"
@@ -200,7 +210,7 @@
                 </Border>
 
                 <!-- Error Details (Non-collapsible, fixed max height) -->
-                <Border Grid.Row="3" Classes="card" Margin="0,10,0,0" Padding="10,8"
+                <Border Grid.Row="3" Classes="card" Margin="0,12,0,0" Padding="12,8"
                         BorderBrush="{DynamicResource Brush.Semantic.Error}"
                         IsVisible="{Binding HasErrorDetail}">
                     <StackPanel Spacing="4">
@@ -222,6 +232,7 @@
                     </StackPanel>
                 </Border>
             </Grid>
+            </ScrollViewer>
 
             <!-- Footer Batch Controls (64px) -->
             <Border Grid.Row="2"
@@ -241,9 +252,9 @@
                                 Foreground="{DynamicResource Brush.Text.Secondary}"/>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                        <Button Content="{l:Localize SyncWindow_StartSync}" AutomationProperties.AutomationId="SyncWindow_Btn_Start" Command="{Binding StartAllCommand}" Classes="accent" IsEnabled="{Binding !SyncingCount}" Width="100" Height="34" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
-                        <Button Content="{l:Localize SyncWindow_StopAll}" AutomationProperties.AutomationId="SyncWindow_Btn_Stop" Command="{Binding StopAllCommand}" Classes="accent" Width="100" Height="34" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
-                        <Button Content="{l:Localize SyncWindow_Close}" AutomationProperties.AutomationId="SyncWindow_Btn_Close" Command="{Binding CloseCommand}" Classes="accent" Width="100" Height="34" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                        <Button Content="{l:Localize SyncWindow_StartSync}" AutomationProperties.AutomationId="SyncWindow_Btn_Start" Command="{Binding StartAllCommand}" Classes="accent" IsEnabled="{Binding !SyncingCount}" Width="100" MinHeight="34" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                        <Button Content="{l:Localize SyncWindow_StopAll}" AutomationProperties.AutomationId="SyncWindow_Btn_Stop" Command="{Binding StopAllCommand}" Theme="{DynamicResource SecondaryButtonStyle}" Width="100" MinHeight="34" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                        <Button Content="{l:Localize SyncWindow_Close}" AutomationProperties.AutomationId="SyncWindow_Btn_Close" Command="{Binding CloseCommand}" Theme="{DynamicResource SecondaryButtonStyle}" Width="100" MinHeight="34" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                     </StackPanel>
                 </Grid>
             </Border>

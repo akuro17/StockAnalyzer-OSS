@@ -236,6 +236,7 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
     private readonly Action<Guid>? _unlink;
     private readonly Func<Guid, LinkRole>? _getLinkRole;
     private readonly Func<StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext>? _calculationContextProvider;
+    private readonly Action<IChartObject>? _onObjectCloned;
 
     public DrawingObjectItemViewModel(
         IChartObject model,
@@ -250,7 +251,8 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
         Func<Guid, bool>? canUnlink = null,
         Action<Guid>? unlink = null,
         Func<Guid, LinkRole>? getLinkRole = null,
-        Func<StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext>? calculationContextProvider = null)
+        Func<StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext>? calculationContextProvider = null,
+        Action<IChartObject>? onObjectCloned = null)
     {
         Model = model ?? throw new ArgumentNullException(nameof(model));
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
@@ -260,6 +262,7 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
         _layerService = layerService;
         _coordinatorProvider = coordinatorProvider;
         _calculationContextProvider = calculationContextProvider;
+        _onObjectCloned = onObjectCloned;
         _canLinkAsParent = canLinkAsParent;
         _linkAsParent = linkAsParent;
         _canUnlink = canUnlink;
@@ -501,6 +504,7 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
     {
         if (clone == null || _calculationContextProvider == null) return;
         StockAnalyzer.Avalonia.Drawing.DrawingRecalculation.AfterObjectsCreated(new[] { clone }, _calculationContextProvider());
+        _onObjectCloned?.Invoke(clone);
     }
 
     [RelayCommand]

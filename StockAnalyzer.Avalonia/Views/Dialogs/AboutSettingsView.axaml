@@ -12,7 +12,7 @@
         <vm:AboutSettingsViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <Border Background="{DynamicResource Brush.Background.Secondary}"
@@ -20,7 +20,7 @@
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="16">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="8">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock Text="StockAnalyzer" FontSize="{DynamicResource BaseFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Accent.Primary}"/>
                         <TextBlock Text="{Binding AppVersion}" FontSize="{DynamicResource BaseFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
@@ -31,7 +31,7 @@
                                 <TextBlock Text="{Binding}" 
                                            FontSize="{DynamicResource HelperFontSize}" 
                                            Foreground="{DynamicResource Brush.Text.Secondary}"
-                                           Margin="0,2"/>
+                                           Margin="0,4"/>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>

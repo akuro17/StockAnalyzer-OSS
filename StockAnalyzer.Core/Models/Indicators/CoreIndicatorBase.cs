@@ -350,6 +350,8 @@ public abstract class CoreIndicatorBase : ICoreIndicator
     protected IIndicatorResult CalculateGuarded(IReadOnlyList<CoreCandleData> candles, CancellationToken cancellationToken)
     {
         _values.Clear();
+        if (this is ICanonicalDailyIndicatorOutputs dailyOutputs) dailyOutputs.ResetDailyOutputs();
+        else if (candles is CanonicalDailyIndicatorInput<CoreCandleData> proof) candles = proof.Window;
 
         if (candles == null)
         {
@@ -429,6 +431,7 @@ public abstract class CoreIndicatorBase : ICoreIndicator
     public virtual IIndicatorResult CalculateSeries(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
     {
         _values.Clear();
+        if (this is ICanonicalDailyIndicatorOutputs dailyOutputs) dailyOutputs.ResetDailyOutputs();
 
         if (series == null)
         {

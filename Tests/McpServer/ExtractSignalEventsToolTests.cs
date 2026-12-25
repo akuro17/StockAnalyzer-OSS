@@ -19,6 +19,7 @@ using StockAnalyzer.Core.Services.Backtest.Reporting;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Protocol;
+using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
 using Xunit;
 
@@ -26,6 +27,62 @@ namespace StockAnalyzer.Tests.McpServer;
 
 public sealed class ExtractSignalEventsToolTests : IDisposable
 {
+    [Theory]
+    [InlineData(21,false)]
+    [InlineData(20,true)]
+    public async Task ResidualChannelSignalExtractionDoesNotInventTrueFromTruncatedHistory(int cap, bool rejects)
+    {
+        CalculateIndicatorsToolTests.SeedResidualChannel(_fixture,
+            Enumerable.Repeat(1m,21).Select((v,i)=>i==0 ? 1000000000000000m : v).ToArray());
+        var dispatcher=await StartAsync(("MaxCandlesPerRequest",cap.ToString()),("DefaultCandleCount","20"),("MaxOutputTailBars",cap.ToString()),("DefaultOutputTailBars","1"));
+        const string condition = """{"left":{"indicator":"ResidualChannel"},"comparison":"GreaterThan","right":0}""";
+        using var response=await ExtractAsync(dispatcher,condition,",\"startDate\":\"2024-01-21\",\"endDate\":\"2024-01-21\",\"includeBooleanSeries\":true");
+        if(rejects)
+            Assert.Equal(ToolErrorCodes.LimitExceeded,ErrorCode(response));
+        else
+        {
+            var result=Result(response);
+            Assert.Equal(0,result.GetProperty("eventCount").GetInt32());
+            Assert.False(result.GetProperty("booleanSeries").GetProperty("values")[0].GetBoolean());
+        }
+    }
+
+    [Theory]
+    [InlineData("W1","2024-05-22",7)]
+    [InlineData("MN1","2025-09-15",31)]
+    public async Task ResidualChannelSignalPeriodCutoffRetainsOverflowReset(string frame, string cutoff, int firstPeriodDays)
+    {
+        CalculateIndicatorsToolTests.SeedResidualChannel(_fixture,
+            Enumerable.Range(0,800).Select(i=>i<firstPeriodDays ? 1000000000000000m : 1m).ToArray());
+        var dispatcher=await StartAsync();
+        using var response=(await McpTestSupport.CallAsync(dispatcher,"sa_extract_signal_events",
+            $$"""{"symbol":"MSFT","timeFrame":"{{frame}}","condition":{"left":{"indicator":"ResidualChannel"},"comparison":"GreaterThan","right":0},"startDate":"{{(frame=="W1"?"2024-05-20":"2025-09-01")}}","endDate":"{{cutoff}}","includeBooleanSeries":true}"""))!;
+        var result=Result(response);
+        Assert.Equal(0,result.GetProperty("eventCount").GetInt32());
+        Assert.False(result.GetProperty("booleanSeries").GetProperty("values")[0].GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(false,"D1",true)]
+    [InlineData(false,"W1",true)]
+    [InlineData(false,"MN1",true)]
+    [InlineData(true,"W1",true)]
+    [InlineData(true,"MN1",true)]
+    [InlineData(false,"D1",false)]
+    public async Task G05FollowupSignalUsesHistoryBeforeEvaluationWindow(bool own,string frame,bool expected)
+    {
+        CalculateIndicatorsToolTests.SeedResidualChannel(_fixture,Enumerable.Range(0,800).Select(i=>100m+i).ToArray());
+        string right=expected ? "10" : "900";
+        string sideFrame=own ? $",\"frame\":\"{frame}\"" : "";
+        string runFrame=own ? "D1" : frame;
+        var dispatcher=await StartAsync();
+        using var response=(await McpTestSupport.CallAsync(dispatcher,"sa_extract_signal_events",
+            $$$"""{"symbol":"MSFT","timeFrame":"{{{runFrame}}}","condition":{"left":{"indicator":"ThrustContinuity","outputSeriesName":"UpRun"{{{sideFrame}}}},"comparison":"GreaterThan","right":{{{right}}}},"startDate":"2025-09-01","endDate":"2025-09-15","includeBooleanSeries":true}"""))!;
+        var values=Result(response).GetProperty("booleanSeries").GetProperty("values");
+        Assert.NotEmpty(values.EnumerateArray());
+        Assert.All(values.EnumerateArray(),v=>Assert.Equal(expected,v.GetBoolean()));
+    }
+
     private const int Days = 300;
     private const string SimpleCondition = """{"left":{"price":"Close"},"comparison":"GreaterThan","right":{"price":"Close","offset":1}}""";
     private const string Period = ",\"startDate\":\"2024-03-01\",\"endDate\":\"2024-09-30\"";

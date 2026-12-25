@@ -46,7 +46,7 @@ public class BacktestMetricsColumnChooserWindowTests
         try
         {
             Assert.True(window.ExtendClientAreaToDecorationsHint);
-            Assert.False(window.CanResize);
+            Assert.True(window.CanResize);
             Assert.Equal(740, window.Width);
             Assert.Equal(580, window.Height);
         }

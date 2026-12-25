@@ -15,7 +15,7 @@
         <vconv:EnumToLocalizedNameConverter x:Key="LocalizedEnumConverter"/>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
             
             <!-- Comparison Targets Section (2 Columns) -->
@@ -42,15 +42,15 @@
                                         <KeyBinding Gesture="Enter" Command="{Binding AddSymbolCommand}"/>
                                     </TextBox.KeyBindings>
                                 </TextBox>
-                                <Button Grid.Column="1" Command="{Binding AddSymbolCommand}" 
+                                <Button Grid.Column="1" Classes="RelPerfActionBtn" Command="{Binding AddSymbolCommand}"
                                         Background="{DynamicResource Brush.Button.Background}"
                                         Foreground="{DynamicResource Brush.Button.Text}"
                                         ToolTip.Tip="{l:Localize Tooltip_AddSymbol}">
                                     <Button.Styles>
-                                        <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                        <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                         </Style>
-                                        <Style Selector="Button:pressed /template/ ContentPresenter">
+                                        <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                         </Style>
                                     </Button.Styles>
@@ -80,7 +80,7 @@
                                                 <TextBlock Grid.Column="1" Text="{l:Localize AddTicker_SymbolSeparator}" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center"/>
                                                 <TextBlock Grid.Column="2" Text="{l:Localize AddTicker_SymbolDescription}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}"/>
                                                 
-                                                <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="6,2" CornerRadius="2" Margin="10,0">
+                                                <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="8,0" CornerRadius="4" Margin="8,0">
                                                     <TextBlock Text="{l:Localize AddTicker_MarketLabel}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontWeight="Bold"/>
                                                 </Border>
 
@@ -125,6 +125,7 @@
                                     <Grid ColumnDefinitions="*, Auto">
                                         <TextBlock Text="{Binding}" VerticalAlignment="Center" FontWeight="Medium"/>
                                         <Button Grid.Column="1" 
+                                                Classes="RelPerfActionBtn"
                                                 Command="{Binding $parent[ListBox].((vm:RelativePerformanceSettingsViewModel)DataContext).RemoveSymbolCommand}"
                                                 CommandParameter="{Binding}"
                                                 Padding="4"
@@ -132,10 +133,10 @@
                                                 Foreground="{DynamicResource Brush.Button.Text}"
                                                 ToolTip.Tip="{l:Localize Tooltip_RemoveSymbol}">
                                             <Button.Styles>
-                                                <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                                 </Style>
-                                                <Style Selector="Button:pressed /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                                 </Style>
                                             </Button.Styles>
@@ -161,15 +162,15 @@
                                         <KeyBinding Gesture="Enter" Command="{Binding SavePresetCommand}"/>
                                     </TextBox.KeyBindings>
                                 </TextBox>
-                                <Button Grid.Column="1" Command="{Binding SavePresetCommand}"
+                                <Button Grid.Column="1" Classes="RelPerfActionBtn" Command="{Binding SavePresetCommand}"
                                         Background="{DynamicResource Brush.Button.Background}"
                                         Foreground="{DynamicResource Brush.Button.Text}"
                                         ToolTip.Tip="{l:Localize Tooltip_SavePreset}">
                                     <Button.Styles>
-                                        <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                        <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                         </Style>
-                                        <Style Selector="Button:pressed /template/ ContentPresenter">
+                                        <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                         </Style>
                                     </Button.Styles>
@@ -192,6 +193,7 @@
                                         
                                         <!-- Load Button -->
                                         <Button Grid.Column="1"
+                                                Classes="RelPerfActionBtn"
                                                 Command="{Binding $parent[ListBox].((vm:RelativePerformanceSettingsViewModel)DataContext).LoadPresetCommand}"
                                                 CommandParameter="{Binding}"
                                                 Padding="4"
@@ -200,10 +202,10 @@
                                                 Foreground="{DynamicResource Brush.Button.Text}"
                                                 ToolTip.Tip="{l:Localize Tooltip_LoadPreset}">
                                             <Button.Styles>
-                                                <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                                 </Style>
-                                                <Style Selector="Button:pressed /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                                 </Style>
                                             </Button.Styles>
@@ -212,6 +214,7 @@
 
                                         <!-- Append Button -->
                                         <Button Grid.Column="2"
+                                                Classes="RelPerfActionBtn"
                                                 Command="{Binding $parent[ListBox].((vm:RelativePerformanceSettingsViewModel)DataContext).AppendPresetCommand}"
                                                 CommandParameter="{Binding}"
                                                 Padding="4"
@@ -220,10 +223,10 @@
                                                 Foreground="{DynamicResource Brush.Button.Text}"
                                                 ToolTip.Tip="{l:Localize Tooltip_AppendPreset}">
                                             <Button.Styles>
-                                                <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                                 </Style>
-                                                <Style Selector="Button:pressed /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                                 </Style>
                                             </Button.Styles>
@@ -232,6 +235,7 @@
 
                                         <!-- Delete Button -->
                                         <Button Grid.Column="3"
+                                                Classes="RelPerfActionBtn"
                                                 Command="{Binding $parent[ListBox].((vm:RelativePerformanceSettingsViewModel)DataContext).DeletePresetCommand}"
                                                 CommandParameter="{Binding}"
                                                 Padding="4"
@@ -239,10 +243,10 @@
                                                 Foreground="{DynamicResource Brush.Button.Text}"
                                                 ToolTip.Tip="{l:Localize Tooltip_DeletePreset}">
                                             <Button.Styles>
-                                                <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                                 </Style>
-                                                <Style Selector="Button:pressed /template/ ContentPresenter">
+                                                <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                                 </Style>
                                             </Button.Styles>

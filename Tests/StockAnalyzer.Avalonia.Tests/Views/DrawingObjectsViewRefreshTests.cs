@@ -17,6 +17,7 @@ using Avalonia.Interactivity;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services.Drawing;
 using StockAnalyzer.Avalonia.Tests.Services;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels;
 using StockAnalyzer.Avalonia.Views;
 using StockAnalyzer.Core.Common;
@@ -30,7 +31,8 @@ namespace StockAnalyzer.Avalonia.Tests.Views;
 /// Wiring of the drawing objects list: the pointer entering the panel must bring a stale tab up to date
 /// before any row command can target objects that another tab already replaced.
 /// </summary>
-public class DrawingObjectsViewRefreshTests : IDisposable
+[Collection("ReadOnlyDataRoot")]
+public class DrawingObjectsViewRefreshTests : IClassFixture<IsolatedUiDataRootFixture>, IDisposable
 {
     private const string Ticker = "ZZTEST-LISTWIRE";
     private readonly ChartDrawingRepository _repository = new();

@@ -158,7 +158,7 @@ public sealed class AIPredictionsButtonThemeTests
             var header = containers.Single(c => ((GenerationRow)c.DataContext!).IsHeader);
             Assert.False(header.IsEnabled, "a group header cannot be selected");
             var itemContainers = containers.Where(c => ((GenerationRow)c.DataContext!).IsItem).ToArray();
-            var rows = itemContainers.Select(item => item.GetVisualDescendants().OfType<Border>().First(b => b.Padding == new global::Avalonia.Thickness(6, 3)))
+            var rows = itemContainers.Select(item => item.GetVisualDescendants().OfType<Border>().First(b => global::Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PredictionModels_GenerationRowBorder"))
                 .ToArray();
             var texts = rows.Select(r => r.GetVisualDescendants().OfType<TextBlock>().ToArray()).ToArray();
             var boxes = rows.Select(r => r.GetVisualDescendants().OfType<CheckBox>().Single()).ToArray();

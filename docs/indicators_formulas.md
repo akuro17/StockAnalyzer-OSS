@@ -108,6 +108,25 @@ definition:
 | MansfieldRS | Mansfield RS (Mansfield Relative Strength) | Statistics/Econometrics | Sub-chart |
 | McClellanOscillator | McClellan Oscillator (Universe Breadth) | Statistics/Econometrics | Sub-chart |
 | MarketBreadth | Market Breadth (Universe Market Breadth) | Statistics/Econometrics | Sub-chart |
+| ThrustContinuity | Thrust Continuity | Trend | Sub-chart; BodyRatio in Data Window |
+| WilliamsFractal | Williams Fractal | Pattern recognition | Sub-chart (directional flags) |
+| RsiFailureSwing | RSI Failure Swing | Pattern recognition | Sub-chart (directional flags) |
+| GapRecovery | Gap Recovery | Trend | Sub-chart; NewestFillAge, MaturedHit and Probability in Data Window |
+| BreakoutPersistence | Breakout Persistence | Trend | Sub-chart (HighRate and LowRate); AdverseRatio in Data Window |
+| ConfirmedLegs | Confirmed Legs | Trend | Main chart (confirmed price dots); other series in Data Window |
+| OscillatorConfirmation | Oscillator Confirmation | Oscillator | Sub-chart |
+| ResidualChannel | Residual Channel | Trend | Main chart (Fit, Upper and Lower) |
+| ReturnHistogram | Return Histogram | Math | Sub-chart (Count); Frequency and CurrentBin in Data Window |
+| CausalHaar | Causal Undecimated Haar (One-Sided) | Math | Main chart (Approximation); Detail in Data Window |
+| CalendarReturns | Calendar Returns | Math | Sub-chart (Samples); Mean and WinRate in Data Window |
+| SwingChannel | Swing Channel | Trend | Main chart (Support and Upper); Break in Data Window |
+| FibonacciMap | Fibonacci Map | Trend | Main chart (Retrace and Extension); TimeHit in Data Window |
+| GannMap | Gann Map | Trend | Main chart (Ray, SquareUp and SquareDown); Balance and Cross in Data Window |
+| LiquidityMap | Liquidity Map | Volume | Price overlay (BuyLevel, SellLevel); five named outputs in Data Window |
+| RangeImpulse | Range Impulse | Trend | Main chart (Equilibrium); Position, PremiumSide and Impulse in Data Window |
+| SpreadVolume | Spread Volume | Pattern recognition | Sub-chart (directional flags) |
+| TripleReversal | Triple Reversal | Pattern recognition | Sub-chart (directional flags) |
+| BoundaryBreakout | Boundary Breakout | Trend | Sub-chart (seven individual shape histograms); Shape and Break retained in Data Window |
 
 ---
 
@@ -2177,7 +2196,10 @@ kind: formula
 scope: 17. MA Deviation Rate / 🧮 Formulas
 definition:
   items:
-  - value: SMA or EMA can be selected for MA.
+  - subject: Baseline type
+    value: 'MaType selects a member of MovingAverageType (13 choices, default SMA); Period defaults to 25 bars.'
+  - subject: Missing values
+    value: 'Null if the input or baseline is missing, the baseline is zero, or the history is insufficient.'
 ```
 
 ---
@@ -4209,7 +4231,7 @@ scope: Z-Score / Formulas
 definition:
   items:
   - subject: $\sigma$
-    value: Standard deviation
+    value: 'Population standard deviation over Period values. A complete zero-deviation window returns 0; a window with insufficient history, missing input or unrepresentable deviation returns null.'
   - value: A concept similar to Bollinger Bands %B or standard score.
 ```
 
@@ -5736,7 +5758,7 @@ definition:
   items:
   - clauses:
     - fact: Volume-weighted average price from a specific starting point (anchor).
-    - fact: Cumulative computation starting from AnchorIndex. Bars before the anchor are null, and if the index is invalid, all bars are null.
+    - fact: Cumulative computation from the anchor; AnchorIndex is used only when AnchorDate is empty. See indicators_formulas_0557 for date precedence, missing values and the anchor rules.
 ```
 
 ### Formulas
@@ -10926,7 +10948,8 @@ definition:
   name: "VarianceRatio"
   category: "Oscillator"
   panel: "Sub-chart (auto axis)"
-  description: "Lo-MacKinlay variance ratio VR(q) of the most recent Period log returns. 1 = random walk, greater than 1 = momentum persistence, less than 1 = mean reversion."
+  description: 'Lo-MacKinlay variance ratio VR(q) of the most recent Period log returns. The null reference is 1; a ratio greater than 1 indicates persistence, and less than 1 indicates mean reversion. Equality to 1 or failure to reject does not establish a random walk.'
+  diagnostic_boundary: 'VarianceRatio, ADF (unit-root null) and KPSS (level-stationarity null on the selected input) retain independent outputs; no joint verdict is provided.'
   implementation: "StockAnalyzer.Core/MathUtils/SerialDependenceMath.cs (calls HurstMath.VarianceRatio); StockAnalyzer.Core/Models/Indicators/Advanced/CoreVarianceRatioIndicator.cs"
   parameters:
     - {name: Period, type: int, default: 60, range: "[20, 500]"}
@@ -11139,6 +11162,741 @@ definition:
 ---
 
 ---
+
+## Causal OHLCV Expansion Indicators
+
+### Thrust Continuity
+
+```yaml
+id: indicators_formulas_ohlcv_thrust_continuity
+kind: formula
+scope: ThrustContinuity
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/ThrustContinuityMath.cs
+    symbol: ThrustContinuityMath.Fill
+  parameters:
+    owner: CoreThrustContinuityParameter
+    prior_body_bars: 20
+  outputs:
+    UpRun: PeriodCount
+    DownRun: PeriodCount
+    BodyRatio: Ratio
+  main_alias: UpRun
+  conditions:
+    - The runs use the previous valid bar within the same uninterrupted segment; an equal threshold is not a breakout.
+    - Both runs start at zero on the first valid bar. The median compares only the preceding bars, never the current body. The first eligible ratio is on the twenty-first valid bar of the segment.
+    - Insufficient history or a zero median leaves BodyRatio null without invalidating the runs.
+    - An invalid candle or decimal overflow leaves all values null at that bar and resets the segment without backfilling.
+  history: Full screener history for the consecutive runs; the body window is not a cap on those runs.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: UpRun and DownRun in the sub-chart; BodyRatio in the Data Window.
+```
+
+### Williams Fractal
+
+```yaml
+id: indicators_formulas_ohlcv_williams_fractal
+kind: formula
+scope: WilliamsFractal
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/WilliamsFractalMath.cs
+    symbol: WilliamsFractalMath.StrictAt
+  parameters:
+    owner: CoreWilliamsFractalParameter
+    window_bars: 5
+    direction_mode_default: Both
+  outputs:
+    Main: BooleanFlag
+    Direction: SignalFlag
+    BullishWilliamsFractal: SignalFlag
+    BearishWilliamsFractal: SignalFlag
+  conditions:
+    - The center is evaluated only on the fifth bar of the complete valid window; there is no retrospective signal on the center bar.
+    - Comparisons are strict against both bars on each side. A tied high or low cannot satisfy the corresponding flag.
+    - The center low is bullish and the center high is bearish. Direction filtering precedes aggregation. If both are retained, both side flags remain and Direction is positive.
+    - Invalid candles restart readiness. Before readiness the series are null; a ready bar with neither enabled direction present yields zero.
+  history: The existing pattern-flag warmup request of 500 bars is separate from the five-bar calculation minimum.
+```
+
+### RSI Failure Swing
+
+```yaml
+id: indicators_formulas_ohlcv_rsi_failure_swing
+kind: formula
+scope: RsiFailureSwing
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/RsiFailureSwingMath.cs
+    symbol: RsiFailureSwingMath.State.Advance
+  rsi_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Oscillators/CoreRsiIndicator.cs
+    symbol: CoreRsiIndicator.AdvanceWilder
+  parameters:
+    owner: CoreRsiFailureSwingParameter
+    rsi_period_bars: 14
+    direction_mode_default: Both
+    maximum_candidate_age_bars: 50
+  outputs:
+    Main: BooleanFlag
+    Direction: SignalFlag
+    BullishRsiFailureSwing: SignalFlag
+    BearishRsiFailureSwing: SignalFlag
+  conditions:
+    - The top and mirrored bottom use independent candidates and strict entry beyond 70 and 30 respectively. Returning to the boundary or beyond in the return or confirmation state discards the old candidate before other guards.
+    - A candidate is eligible through age 50; readiness starts on the eighteenth valid bar of a segment. Before readiness the series are null, not inactive zero flags.
+    - After direction filtering, enabled flags emit on the confirmation bar only. Invalid candles and decimal overflow null the affected bar and reset the RSI seed and both candidates.
+  history: Full screener history; the generic 500-bar flag warmup request and the 18-bar calculation minimum serve separate roles.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  compatibility: The existing RSI shares its fixed-period arithmetic without changing its public gap or overflow behavior.
+```
+
+### Gap Recovery
+
+```yaml
+id: indicators_formulas_ohlcv_gap_recovery
+kind: formula
+scope: GapRecovery
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/GapRecoveryMath.cs
+    symbol: GapRecoveryMath.Fill
+  parameters:
+    owner: CoreGapRecoveryParameter
+    maximum_age_bars: 20
+    configurable: false
+  outputs:
+    FilledCount: PeriodCount
+    NewestFillAge: PeriodCount
+    ActiveCount: PeriodCount
+    MaturedHit: BooleanFlag
+    Probability: Ratio
+  main_alias: FilledCount
+  conditions:
+    - Opening gaps use the previous valid close within one uninterrupted segment; an unchanged open is not a gap.
+    - An up gap is filled at or below its target and a down gap at or above its target. The origin bar is eligible; the twentieth subsequent bar is checked for a fill before expiry.
+    - FilledCount counts all fills on the current bar. NewestFillAge is the age of the most recent origin filled on that bar, or null if none. ActiveCount excludes filled or expired gaps.
+    - MaturedHit reports one or zero at maturity for a gap origin, and otherwise null. Probability uses only matured gaps in the current segment, is null before the first maturity, and is not backfilled.
+    - An invalid candle or nonpositive low nulls that bar and resets the segment. Null candle entries or non-increasing timestamps reject the calculation.
+  display: FilledCount and ActiveCount in the sub-chart; other series in the Data Window.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_canonical_daily_indicator_input
+```
+
+<a id="indicators_formulas_ohlcv_breakout_persistence"></a>
+
+### Breakout Persistence
+
+```yaml
+id: indicators_formulas_ohlcv_breakout_persistence
+kind: formula
+scope: BreakoutPersistence
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/BreakoutPersistenceMath.cs
+    symbol: BreakoutPersistenceMath.Fill
+  parameters:
+    owner: CoreBreakoutPersistenceParameter
+    event_window_bars: 20
+    comparison_lookback_bars: 20
+    configurable: false
+  outputs:
+    HighRate: Ratio
+    LowRate: Ratio
+    AdverseRatio: Ratio
+  main_alias: HighRate
+  conditions:
+    - HighRate and LowRate count strict highs and strict lows independently against each event bar's preceding lookback, then normalize by the event window. A tied threshold is not a breakout; no events yields zero when ready.
+    - AdverseRatio uses the maximum peak-to-later-trough close drawdown over the interval from the event window's preceding bar through its last bar, inclusive. The denominator is the net close rise over that interval; a nonpositive rise makes only AdverseRatio null.
+    - An invalid candle, nonpositive low or decimal overflow nulls all named outputs at the affected bar and restarts on the next valid bar without backfilling. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    normal_warmup_bars: 40
+    first_ready_index: 39
+    public_request_bars: 0
+    request_zero_means: Full history from the same origin through the cutoff; calculate before slicing, since clipping can hide a prior overflow reset.
+    path: StockAnalyzer.Core/Services/ScreenerHistoryRequirements.cs
+    symbol: ScreenerHistoryRequirements.RequiresFullHistory
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_canonical_daily_indicator_input
+  display: HighRate and LowRate in the sub-chart; AdverseRatio in the Data Window. Main is not displayed twice.
+```
+
+### Confirmed Legs
+
+```yaml
+id: indicators_formulas_ohlcv_confirmed_legs
+kind: formula
+scope: ConfirmedLegs
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/ConfirmedLegsMath.cs
+    symbol: ConfirmedLegsMath.LegState.Advance
+  pivot_reference:
+    path: StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+    symbol: CausalZigZag.State.Advance
+  parameters:
+    owner: CoreConfirmedLegsParameter
+    reversal_threshold_percent: 5
+    minimum_atr_multiplier: 0
+    fractal_bars: 0
+    symmetry_bounds_inclusive: [0.9, 1.1]
+    maximum_recovery_age_bars: 250
+  outputs:
+    PivotPrice: PriceNative
+    PivotSide: Dimensionless
+    PriceRatio: Ratio
+    TimeRatio: Ratio
+    Symmetric: BooleanFlag
+    Depth: Ratio
+    RecoveryBars: PeriodCount
+  main_alias: PivotPrice
+  conditions:
+    - PivotPrice and PivotSide appear only at confirmation, with positive side for highs and negative side for lows. Completed-leg ratios use original pivot positions.
+    - Symmetry is unavailable if either ratio is missing. Recovery uses the first qualifying close after the original pullback pivot, not a wick, and is not published before the pivot is confirmed.
+    - Publication age is counted from the original pullback pivot and must not exceed 250 bars; a timely close with late confirmation is not published.
+    - Invalid candles and decimal overflow null all outputs on that bar and reset both pivot and leg state. Prior confirmed values are never backfilled or discarded.
+  history: Full screener history.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: PivotPrice uses dots on the price chart; the other named series remain in the Data Window.
+  compatibility: The public batch CausalZigZag.Extract retains its existing results and exceptions.
+```
+
+### Oscillator Confirmation
+
+```yaml
+id: indicators_formulas_ohlcv_oscillator_confirmation
+kind: formula
+scope: OscillatorConfirmation
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/OscillatorConfirmationMath.cs
+    symbol: OscillatorConfirmationMath.Fill
+  pivot_reference:
+    path: StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+    symbol: CausalZigZag.State.Advance
+  rsi_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Oscillators/CoreRsiIndicator.cs
+    symbol: CoreRsiIndicator.AdvanceWilder
+  parameters:
+    owner: CoreOscillatorConfirmationParameter
+    rsi_period_bars: 14
+    lower_reentry_threshold: 20
+    upper_reentry_threshold: 80
+    pivot_settings_owner: CoreConfirmedLegsParameter
+  outputs:
+    Converges: BooleanFlag
+    Reentry: SignalFlag
+  main_alias: Converges
+  conditions:
+    - Converges is evaluated on a confirmed pivot against the immediately preceding pivot of the same side. The RSI samples are from the original pivot bars, not their confirmation bars.
+    - Missing comparison data leaves Converges null. Equal prices or RSI and unlike valid directions are non-agreement, not missing data.
+    - Reentry is independent of pivot availability. It uses consecutive RSI values and emits a signed crossing or zero when ready; missing RSI leaves Reentry null.
+    - Invalid candles and decimal overflow null both named outputs on that bar and reset all dependent state without backfilling.
+  history: Full screener history.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: The named series use the existing sub-chart; the Main alias is not duplicated in the chart or Data Window.
+```
+
+<a id="indicators_formulas_ohlcv_residual_channel"></a>
+
+### Residual Channel
+
+```yaml
+id: indicators_formulas_ohlcv_residual_channel
+kind: formula
+scope: ResidualChannel
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/ResidualChannelMath.cs
+    symbol: ResidualChannelMath.Fill
+  parameters:
+    owner: CoreResidualChannelParameter
+    window_bars: 20
+    deviation_multiplier: 2
+    configurable: false
+  outputs:
+    Fit: PriceNative
+    Upper: PriceNative
+    Lower: PriceNative
+  main_alias: Fit
+  conditions:
+    - The trailing close-only least-squares fit is evaluated at the current bar, without future inputs. The bands are the fit plus or minus the configured multiple of the population residual standard deviation; residual variance divides by the window length.
+    - Preserve the existing regression operation order. Squares are evaluated in decimal and added in order in double, then the square root is narrowed once with IndicatorCalculationHelper.ToDecimalOrNull. This accumulation exception is specific to ResidualChannel compatibility, not a general permission to use double.
+    - Invalid candles, nonpositive lows, arithmetic overflow and failed standard deviation narrowing null all three outputs on that bar and restart on the next valid bar without backfilling. Null entries or non-increasing timestamps reject the calculation.
+  compatibility:
+    drawing: Equivalent Fit and bands to RegressionTrendValues for the same valid 20 closes and multiplier; existing drawing behavior and exceptions remain unchanged.
+    linear_regression: Equivalent endpoint Fit to CoreLinearRegressionIndicator for the same valid close window, not a new output on that indicator.
+  history:
+    normal_warmup_bars: 20
+    first_ready_index: 19
+    public_request_bars: 0
+    request_zero_means: Full history from the same origin through the cutoff; not a 20-bar cap or an empty input.
+    path: StockAnalyzer.Core/Services/ScreenerHistoryRequirements.cs
+    symbol: ScreenerHistoryRequirements.RequiresFullHistory
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: Fit, Upper and Lower on the main chart, without duplicating Main.
+```
+
+### Return Histogram
+
+```yaml
+id: indicators_formulas_ohlcv_return_histogram
+kind: formula
+scope: ReturnHistogram
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/ReturnHistogramMath.cs
+    symbols: [ReturnHistogramMath.Fill, ReturnHistogramMath.CountBins]
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreReturnHistogramIndicator.cs
+    symbol: CoreReturnHistogramIndicator
+  parameters:
+    path: StockAnalyzer.Core/Models/Parameters/CoreReturnHistogramParameter.cs
+    owner: CoreReturnHistogramParameter
+    return_count: 100
+    bin_count: 10
+    selected_bin: {name: SelectedBin, default: 0, min: 0, max: 9}
+  outputs:
+    Count: PeriodCount
+    Frequency: Ratio
+    CurrentBin: Dimensionless
+  main_alias: Count
+  conditions:
+    - Uses the latest 100 simple close-to-close returns through the current bar, without volume weighting.
+    - Decimal bins move with the current window from low to high; each bin includes its lower edge, and only the highest bin includes its upper edge.
+    - A flat window places all returns in bin 0. Count and Frequency describe the selected bin; CurrentBin is the latest return's zero-based bin regardless of selection.
+    - An invalid candle, nonpositive low, or decimal overflow leaves all outputs null on that bar and resets the segment. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    normal_warmup_bars: 101
+    screener: Full history; a truncated window can hide an earlier overflow reset.
+    path: StockAnalyzer.Core/Services/ScreenerHistoryRequirements.cs
+    symbol: ScreenerHistoryRequirements.RequiresFullHistory
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: The sub-chart renders Count only; Frequency and CurrentBin remain in the result and Data Window.
+```
+
+<a id="indicators_formulas_ohlcv_causal_haar"></a>
+
+### Causal Undecimated Haar (One-Sided)
+
+```yaml
+id: indicators_formulas_ohlcv_causal_haar
+kind: formula
+scope: CausalHaar
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/CausalHaarMath.cs
+    symbol: CausalHaarMath.FillChunk
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreCausalHaarIndicator.cs
+    symbol: CoreCausalHaarIndicator
+  parameters:
+    path: StockAnalyzer.Core/Models/Parameters/CoreCausalHaarParameter.cs
+    owner: CoreCausalHaarParameter
+    level: {name: Level, default: 2, min: 1, max: 8}
+  outputs:
+    Approximation: PriceNative
+    Detail: PriceNative
+  main_alias: Approximation
+  comparison_units: {Approximation: PriceLevel, Detail: PriceDifference}
+  conditions:
+    - A causal undecimated Haar variant on close prices, not CWT. Each stage combines the current and an older approximation; detail uses the newest-minus-older sign.
+    - No centering, padding, decimation or wraparound. Chunks of at most 10000 bars carry the same state on to the next chunk.
+    - An invalid candle, nonpositive low or decimal overflow leaves both outputs null on that bar and restarts the segment. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    normal_warmup_bars: '2^Level consecutive valid bars after reset'
+    public_history: Same-origin full history; shorter windows can hide an overflow reset.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: Approximation on the main chart; Detail in the Data Window. Do not duplicate Main.
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/CausalHaarTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_calendar_returns"></a>
+
+### Calendar Returns
+
+```yaml
+id: indicators_formulas_ohlcv_calendar_returns
+kind: formula
+scope: CalendarReturns
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/CalendarReturnsMath.cs
+    symbol: CalendarReturnsMath.Fill
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreCalendarReturnsIndicator.cs
+    symbol: CoreCalendarReturnsIndicator
+  parameters:
+    path: StockAnalyzer.Core/Models/Parameters/CoreCalendarReturnsParameter.cs
+    owner: CoreCalendarReturnsParameter
+    joint_buckets: 84
+  outputs:
+    Samples: PeriodCount
+    Mean: Ratio
+    WinRate: Ratio
+  main_alias: Samples
+  conditions:
+    - Group simple one-bar close returns by the later bar's supplied trading-date month and weekday together; do not convert time zones or insert calendar bars.
+    - Read the prior observations in the current bucket before adding the current return. Mean is the arithmetic mean; WinRate is the fraction strictly above zero. This is not the complete-month seasonality matrix.
+    - The first valid bar and an unseen bucket give Samples 0 with Mean and WinRate null. An invalid candle, nonpositive low or decimal overflow leaves all outputs null on that bar and resets all buckets and the previous close. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    normal_warmup_bars: 1
+    published_history_request_bars: 0
+    public_history: Full canonical D1 history from the same origin through the effective cutoff.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_canonical_daily_indicator_input
+  display: Samples on the sub-chart; all three named series in the Data Window, without a duplicate Main.
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/CalendarReturnsTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_swing_channel"></a>
+
+### Swing Channel
+
+```yaml
+id: indicators_formulas_ohlcv_swing_channel
+kind: formula
+scope: SwingChannel
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/SwingChannelMath.cs
+    symbols: [SwingChannelMath.Fill, SwingChannelMath.Channel.Evaluate]
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreSwingChannelIndicator.cs
+    symbol: CoreSwingChannelIndicator
+  parameters:
+    path: StockAnalyzer.Core/Models/Parameters/CoreSwingChannelParameter.cs
+    owner: CoreSwingChannelParameter
+    max_older_anchor_age_bars: 250
+  pivot_reference:
+    path: StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+    symbol: CausalZigZag.State.Advance
+    parameters: StockAnalyzer.Core/Models/Parameters/CoreConfirmedLegsParameter.cs
+    settings: {threshold_percent: 5, min_atr_multiplier: 0, fractal_bars: 0}
+  outputs:
+    Support: PriceNative
+    Upper: PriceNative
+    Break: SignalFlag
+  main_alias: Support
+  conditions:
+    - Project Support through the last two causal swing lows confirmed strictly before the output bar. Over their inclusive anchor interval, reject the pair if any low is below Support; the channel width is the maximum height of a high above Support on that interval.
+    - Upper is Support plus that constant width. Use the same anchors and width to evaluate the previous and current bars. Break is +1 if the previous close was at or below its Upper and the current close is strictly above its Upper, -1 if the previous close was at or above its Support and the current close is strictly below its Support, otherwise 0.
+    - All outputs are null if the anchors are unavailable or invalid, the width is not positive, or the current bar is more than 250 bars after the older pivot index. Cache width only for the same pair inside the calculation.
+    - An invalid candle, nonpositive low or decimal overflow leaves all outputs null on that bar and resets both pivot and channel state. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    public_history: Same-origin full history; two eligible confirmed lows are required and the 250-bar anchor age is not a finite input-history requirement.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: Support and Upper on the main chart; Break in the Data Window. Do not duplicate Main.
+  training_default:
+    path: StockAnalyzer.Core/Models/Training/FeatureChannelNormalizationDefaults.cs
+    symbol: FeatureChannelNormalizationDefaults.ForIndicator
+    scope: Newly selected SwingChannel type; default only, does not change Break or existing feature settings.
+    normalization: WindowMinMax
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/SwingChannelTests.cs
+- Tests/StockAnalyzer.Core.Tests/Models/FeatureChannelNormalizationDefaultsTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_fibonacci_map"></a>
+
+### Fibonacci Map
+
+```yaml
+id: indicators_formulas_ohlcv_fibonacci_map
+kind: formula
+scope: FibonacciMap
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/FibonacciMapMath.cs
+    symbols: [FibonacciMapMath.Fill, FibonacciMapMath.IsTimeHit]
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreFibonacciMapIndicator.cs
+    symbol: CoreFibonacciMapIndicator
+  parameters:
+    path: StockAnalyzer.Core/Models/Parameters/CoreFibonacciMapParameter.cs
+    owner: CoreFibonacciMapParameter
+    retracement: {name: RetracementRatio, default: 0.618, allowed: [0.236, 0.382, 0.5, 0.618, 0.786]}
+    extension: {name: ExtensionRatio, default: 1.618, allowed: [1, 1.272, 1.618, 2.618]}
+  pivot_reference:
+    path: StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+    symbol: CausalZigZag.State.Advance
+    parameters: StockAnalyzer.Core/Models/Parameters/CoreConfirmedLegsParameter.cs
+    settings: {threshold_percent: 5, min_atr_multiplier: 0, fractal_bars: 0}
+  outputs: {Retrace: PriceNative, Extension: PriceNative, TimeHit: BooleanFlag}
+  main_alias: Retrace
+  conditions:
+    - Use the latest confirmed alternating A, B, C pivots. Update the triple on its confirmation bar before evaluation. Retrace is measured from B over leg A to B; Extension projects that same signed leg from C.
+    - TimeHit uses the calculation-bar age from the original C pivot, not the confirmation bar. Hit offsets are 1, 2, 3, 5, 8, 13, 21, 34, 55 and 89. Do not backfill hits before confirmation. After 89, TimeHit stays 0 and the price levels remain until replacement or reset.
+    - Before the first triple all outputs are null. An invalid OHLCV candle, nonpositive low or decimal overflow leaves all outputs null on that bar and resets the segment. Null candle entries or non-increasing timestamps reject the calculation.
+    - The drawing Time Zone spacing is independent and unchanged.
+  history:
+    published_history_request_bars: 0
+    public_history: Same-origin full history through the effective cutoff.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: Retrace and Extension on the main chart; TimeHit in the Data Window. Do not duplicate Main.
+  training_default:
+    path: StockAnalyzer.Core/Models/Training/FeatureChannelNormalizationDefaults.cs
+    symbol: FeatureChannelNormalizationDefaults.ForIndicator
+    scope: New FibonacciMap type in PriceNative; default only, not a reclassification of TimeHit or a change to existing settings.
+    normalization: WindowMinMax
+source:
+- StockAnalyzer.Core/Models/Indicators/IndicatorOutputUnitCatalog.cs
+- StockAnalyzer.Core/Models/Indicators/IndicatorChartSuppression.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/FibonacciMapTests.cs
+- Tests/StockAnalyzer.Core.Tests/Models/FeatureChannelNormalizationDefaultsTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_gann_map"></a>
+
+### Gann Map
+
+```yaml
+id: indicators_formulas_ohlcv_gann_map
+kind: formula
+scope: GannMap
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/GannMapMath.cs
+    symbol: GannMapMath.Fill
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreGannMapIndicator.cs
+    symbol: CoreGannMapIndicator
+  parameters:
+    path: StockAnalyzer.Core/Models/Parameters/CoreGannMapParameter.cs
+    owner: CoreGannMapParameter
+    time_price: {names: [TimeRatio, PriceRatio], default: '1:1', pairs: ['1:8', '1:4', '1:3', '1:2', '1:1', '2:1', '3:1', '4:1', '8:1']}
+    square_step: {name: SquareStep, default: 1, min: 1, max: 8, unit: 45 degrees per step}
+  pivot_reference:
+    path: StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+    symbol: CausalZigZag.State.Advance
+    parameters: StockAnalyzer.Core/Models/Parameters/CoreConfirmedLegsParameter.cs
+    settings: {threshold_percent: 5, min_atr_multiplier: 0, fractal_bars: 0}
+  fan_ratio_reference:
+    path: StockAnalyzer.Core/Drawing/Values/GannFanValues.cs
+    symbol: GannFanValues.Ratios
+  square_reference:
+    path: StockAnalyzer.Core/Drawing/Values/GannSquareOfNineValues.cs
+    symbol: GannSquareOfNineValues.SingleLevel
+  outputs: {Ray: PriceNative, Balance: Ratio, Cross: SignalFlag, SquareUp: PriceNative, SquareDown: PriceNative}
+  main_alias: Ray
+  conditions:
+    - Use the last pair confirmed strictly before the output bar. A pivot first affects the next bar. The ray slope is in price per calculation bar, not price per second or per pixel. Balance compares the absolute close distance from the newer pivot to its unscaled absolute projection distance; a zero denominator gives null.
+    - Use the same ray for both bar comparisons. Cross is +1 when the previous close is at or below its ray and the current close is strictly above its ray, -1 for the opposite crossing, otherwise 0.
+    - SquareUp and SquareDown use the existing drawing owner's 45-degree step factors at the newer pivot. A nonpositive downward root or a level the owner cannot represent gives null for that level. The old drawing output and renderer are unchanged.
+    - Before the first eligible pair all outputs are null. An invalid OHLCV candle, nonpositive low or decimal overflow leaves all outputs null on that bar and resets the segment. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    published_history_request_bars: 0
+    public_history: Same-origin full history through the effective cutoff.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: Ray, SquareUp and SquareDown on the main chart; Balance and Cross in the Data Window. Do not duplicate Main.
+  training_default:
+    path: StockAnalyzer.Core/Models/Training/FeatureChannelNormalizationDefaults.cs
+    symbol: FeatureChannelNormalizationDefaults.ForIndicator
+    scope: New GannMap type in PriceNative; default only, not a reclassification of secondary outputs or a change to existing settings.
+    normalization: WindowMinMax
+source:
+- StockAnalyzer.Core/Models/Indicators/IndicatorOutputUnitCatalog.cs
+- StockAnalyzer.Core/Models/Indicators/IndicatorChartSuppression.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/GannMapTests.cs
+- Tests/StockAnalyzer.Core.Tests/Models/FeatureChannelNormalizationDefaultsTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_liquidity_map"></a>
+
+### Liquidity Map
+
+```yaml
+id: indicators_formulas_ohlcv_liquidity_map
+kind: formula
+scope: LiquidityMap
+definition:
+  calculation_reference: {path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/LiquidityMapMath.cs, symbol: LiquidityMapMath.Fill}
+  observation_reference: {path: StockAnalyzer.Core/Services/Analysis/PatternEngines/Smc/SmcAnalysisEngine.cs, symbol: SmcAnalysisEngine.LiquidityObserver}
+  main_alias: BuyLevel
+  outputs: {BuyLevel: price, SellLevel: price, EqualHigh: boolean, EqualLow: boolean, Illiquidity: inverse_traded_value}
+  levels: After both sides are evaluated, select the nearest active SingleHigh/EqualHighs strictly above the close and SingleLow/EqualLows strictly below. If none exists on a side, that level alone is null. Exclude inducement and all non-active pools.
+  touches: EqualHigh and EqualLow are independent 0/1 events at pivot confirmation, set only when the existing cluster increments its touch count; retain the event even if that pool loses eligibility on this bar. An outside bar can set both flags.
+  illiquidity: "I[t] = abs((C[t] - C[t-1]) / C[t-1]) / (C[t] * V[t]). The first valid bar in a segment or zero volume gives null for I alone. A zero return with positive turnover gives 0. This is not the existing volume-based Amihud moving average."
+  invalidity: Invalid OHLCV or an overflow in actual evaluation makes all five values null, discards the old segment and starts anew on the next valid bar. A disabled auxiliary prefix cache alone does not reset the segment. Null candle entries or non-increasing timestamps reject the input.
+  history: Same-origin full history through the effective calculation cutoff (public requirement 0). The reference ATR at bar t uses the legacy calculation for the current valid segment ending at t, not later bars; a fixed suffix is not sufficient.
+  display: One price overlay with BuyLevel and SellLevel only; the Data Window, screener, backtest, and MCP expose all five named series. Main is not an additional plotted series. InverseTradedValue is not implicitly invariant on a normalized comparison chart.
+  training_default: PriceNative (WindowMinMax) for this indicator; not a reclassification of secondary series.
+  api_contract: {path: docs/API_SPECIFICATION.md, section: api_specification_residual_channel_full_history}
+source:
+- StockAnalyzer.Core/Services/Analysis/PatternEngines/PatternSeriesContext.cs
+- StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreLiquidityMapIndicator.cs
+- StockAnalyzer.Core/Models/Indicators/IndicatorOutputUnitCatalog.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/LiquidityMapTests.cs
+- Tests/McpServer/CatalogToolsTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_range_impulse"></a>
+
+### Range Impulse
+
+```yaml
+id: indicators_formulas_ohlcv_range_impulse
+kind: formula
+scope: RangeImpulse
+definition:
+  calculation_reference:
+    path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/RangeImpulseMath.cs
+    symbol: RangeImpulseMath.Fill
+  indicator_reference:
+    path: StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreRangeImpulseIndicator.cs
+    symbol: CoreRangeImpulseIndicator
+  constants:
+    path: StockAnalyzer.Core/Models/Parameters/CoreRangeImpulseParameter.cs
+    owner: CoreRangeImpulseParameter
+    prior_range_bars: 20
+    atr_bars: 14
+    atr_multiplier: 1
+  atr_reference:
+    path: StockAnalyzer.Core/Services/Analysis/PatternEngines/PatternMath.cs
+    symbol: PatternMath.TryAtrCtx
+  outputs: {Equilibrium: PriceNative, Position: Ratio, PremiumSide: Dimensionless, Impulse: SignalFlag}
+  main_alias: Equilibrium
+  conditions:
+    - Use the preceding 20 valid consecutive bars, excluding the current bar. Equilibrium is the midpoint of their highest high and lowest low. Position measures the current close in their range without clipping. PremiumSide classifies the close relative to the midpoint as -1, 0 or +1.
+    - A flat range retains Equilibrium but yields null for Position and PremiumSide. Impulse readiness is independent; unavailable or nonpositive prior ATR yields null for Impulse.
+    - "Compare the absolute current body strictly above the ATR threshold ending at the prior bar. Require a strict same-direction price gap to the bar two bars back: current low above the prior high for an up event, or current high below the prior low for a down event. Do not inspect the middle bar's color. Return signed Impulse only when both tests pass, otherwise 0. This is not the existing SMC displacement or FVG detector."
+    - An invalid candle or decimal overflow leaves all outputs null on that bar and resets the segment. Null candle entries or non-increasing timestamps reject the calculation.
+  history:
+    normal_range_warmup_bars: 21
+    normal_impulse_minimum_bars: 16
+    published_history_request_bars: 0
+    public_history: Same-origin full history through the effective cutoff; a fixed range or ATR window does not reproduce overflow resets.
+  api_contract:
+    path: docs/API_SPECIFICATION.md
+    section: api_specification_residual_channel_full_history
+  display: Equilibrium on the main chart; Position, PremiumSide and Impulse in the Data Window. Do not duplicate Main.
+  training_default:
+    path: StockAnalyzer.Core/Models/Training/FeatureChannelNormalizationDefaults.cs
+    symbol: FeatureChannelNormalizationDefaults.ForIndicator
+    scope: New RangeImpulse type in PriceNative; default only, not a reclassification of secondary outputs or a change to existing settings.
+    normalization: WindowMinMax
+source:
+- StockAnalyzer.Core/Models/Indicators/IndicatorOutputUnitCatalog.cs
+- StockAnalyzer.Core/Models/Indicators/IndicatorChartSuppression.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/RangeImpulseTests.cs
+- Tests/StockAnalyzer.Core.Tests/Models/FeatureChannelNormalizationDefaultsTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_spread_volume"></a>
+
+### Spread Volume
+
+```yaml
+id: indicators_formulas_ohlcv_spread_volume
+kind: formula
+scope: SpreadVolume
+definition:
+  calculation_reference: {path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/SpreadVolumeMath.cs, symbol: SpreadVolumeMath.At}
+  parameters: {path: StockAnalyzer.Core/Models/Parameters/CoreSpreadVolumeParameter.cs}
+  outputs: {Main: BooleanFlag, Direction: SignalFlag, BullishSpreadVolume: SignalFlag, BearishSpreadVolume: SignalFlag}
+  readiness: First eligible on the 21st consecutive valid daily bar. Current zero spread or volume, or unavailable or zero prior mean spread or volume, yields null rather than a non-match.
+  conditions:
+    - Current high-low spread must be strictly below the preceding 20-bar mean spread. Current volume must be strictly below each of the preceding two volumes and the preceding 20-bar mean volume. Both means exclude the current bar.
+    - A higher close than the preceding close, in the lower half of the current range including its midpoint, flags bearish no-demand. A lower close in the upper half including its midpoint flags bullish no-supply. An equal close is not a signal.
+  result: Non-matches return zero. Main records presence after direction filtering (default Both); bullish is +1 and bearish is -1. These proxies do not infer institutional intent.
+  reset: Invalid OHLCV or arithmetic overflow leaves all four outputs null and restarts the consecutive-bar warmup.
+  display: Only the two named side flags appear on the sub-chart and in the Data Window; Main and Direction remain available to calculation consumers.
+  history: {published_history_request_bars: 0, api_contract: api_specification_canonical_daily_indicator_input}
+source:
+- StockAnalyzer.Core/Models/Indicators/PatternFlags/Ohlcv/CoreSpreadVolumeIndicator.cs
+- StockAnalyzer.Core/Services/Analysis/PatternEngines/PatternMath.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/SpreadVolumeTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_triple_reversal"></a>
+
+### Triple Reversal
+
+```yaml
+id: indicators_formulas_ohlcv_triple_reversal
+kind: formula
+scope: TripleReversal
+definition:
+  calculation_reference: {path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/TripleReversalMath.cs, symbol: TripleReversalMath.State.Step}
+  parameters: {path: StockAnalyzer.Core/Models/Parameters/CoreTripleReversalParameter.cs}
+  formation_bars: Each side independently requires last pivot source index minus first pivot source index plus one to reach MinTripleTopFormationBars or MinTripleBottomFormationBars (integers 5..119, default 5). Confirmation and breakout waiting bars do not increase the span. A ready but short tuple emits zero without being consumed.
+  outputs: {Main: BooleanFlag, Direction: SignalFlag, BullishTripleReversal: SignalFlag, BearishTripleReversal: SignalFlag}
+  readiness: Require at least seven valid bars and five alternating previously confirmed CausalZigZag pivots. A pivot confirmed now can first participate on the next bar. Until ready all four outputs are null.
+  conditions:
+    - For a top, the three peaks must lie within 2% of the lowest peak, and both intervening troughs must be at or below 95% of that peak. The bearish event is a close crossing strictly below the lower trough from at or above it.
+    - For a bottom, the three troughs must lie within 2% of the lowest trough, and both intervening peaks must be at or above 105% of the highest trough. The bullish event is a close crossing strictly above the higher peak from at or below it.
+    - Only the first qualifying cross per tuple may fire. Age is measured from the first pivot's source bar; 120 bars is eligible, 121 is expired. Valid non-matches, consumed tuples and expired tuples emit zero. This is not TripleTopBreakout.
+  reset: Invalid OHLCV or arithmetic overflow leaves all four outputs null and restarts pivot and event state on the next valid bar.
+  display: Only the two named side flags (+1 bullish, -1 bearish) appear on the sub-chart and in the Data Window. Main records presence and Direction is signed after direction filtering (default Both).
+  history: {published_history_request_bars: 0, api_contract: api_specification_residual_channel_full_history}
+source:
+- StockAnalyzer.Core/Models/Indicators/PatternFlags/Formations/CoreTripleReversalIndicator.cs
+- StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/TripleReversalTests.cs
+```
+
+<a id="indicators_formulas_ohlcv_boundary_breakout"></a>
+
+### Boundary Breakout
+
+```yaml
+id: indicators_formulas_ohlcv_boundary_breakout
+kind: formula
+scope: BoundaryBreakout
+definition:
+  calculation_reference: {path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/BoundaryBreakoutMath.cs, symbol: BoundaryBreakoutMath.Fill}
+  parameters: {path: StockAnalyzer.Core/Models/Parameters/CoreBoundaryBreakoutParameter.cs}
+  outputs: {Shape: Dimensionless, Break: SignalFlag, Rectangle: BooleanFlag, RisingWedge: BooleanFlag, FallingWedge: BooleanFlag, AscendingTriangle: BooleanFlag, DescendingTriangle: BooleanFlag, SymmetricTriangle: BooleanFlag, Pennant: BooleanFlag}
+  main_alias: Shape
+  readiness: Use the last four alternating CausalZigZag pivots confirmed before the evaluated bar. Before four pivots, Shape, Break and all seven flags are null.
+  conditions:
+    - Join the two pivot highs and two pivot lows by bar index. Require a first-to-last span of 3 through 60 bars, first-pivot age at most 90 bars, and an upper rail strictly above the lower at the first pivot and current bar. Ineligible geometry or duration sets Shape, Break and all seven flags to zero.
+    - Flatness uses the full first-to-last pivot change of each rail, not per-bar slope. An absolute change at or below 1% of the first pivot bar's close is flat. Two flat rails form a rectangle; the other shapes require narrowing width.
+    - Upper/lower directions rising/rising denote rising wedge; falling/falling, falling wedge; flat/rising, ascending triangle; falling/flat, descending triangle; and falling/rising, symmetric triangle. Only a symmetric triangle becomes a pennant when the span is at most 15 bars and the absolute ten-bar close return ending at the first pivot is at least 10% within the same valid segment.
+  minimum_formation_bars: Set Min{ShapeName}FormationBars separately for each final shape. Count last minus first source-pivot index plus one; default 4, range 4..61 (Pennant 4..16). Reject a short final shape without consuming the cross or falling back to another shape.
+  shape_codes: {none: 0, rectangle: 1, rising_wedge: 2, falling_wedge: 3, ascending_triangle: 4, descending_triangle: 5, symmetric_triangle: 6, pennant: 7}
+  breakout: Only the first strict close cross of a nonzero shape per tuple fires (+1 above upper, -1 below lower). Compare the previous close with its own previous rail, allowing equality there. A valid shape without a new cross keeps its code with Break zero.
+  reset: Invalid OHLCV or arithmetic overflow leaves Shape, Break and all seven flags null and resets pivot, tuple and prior-pole history without rewriting earlier results.
+  display: Seven independent sub-chart histograms reflect the final shape (1 for that shape, 0 for the others; all null when Shape is null). The Data Window and all-series requests retain Shape and Break and add the seven flags. Main remains an alias of Shape. Existing explicit styles are respected.
+  history: {published_history_request_bars: 0, api_contract: api_specification_residual_channel_full_history}
+source:
+- StockAnalyzer.Core/Models/Indicators/Ohlcv/CoreBoundaryBreakoutIndicator.cs
+- StockAnalyzer.Core/Services/Analysis/PatternEngines/CausalZigZag.cs
+verification:
+- Tests/StockAnalyzer.Core.Tests/OhlcvExpansion/BoundaryBreakoutTests.cs
+```
 
 ```yaml
 id: indicators_formulas_0499

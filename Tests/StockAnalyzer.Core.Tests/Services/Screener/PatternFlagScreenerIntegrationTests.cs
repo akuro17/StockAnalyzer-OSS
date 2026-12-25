@@ -27,7 +27,7 @@ public class PatternFlagScreenerIntegrationTests
 
     private static readonly (CoreIndicatorCategory Category, string GroupName, int ExpectedCount)[] ExpectedGroups =
     {
-        (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 3),
+        (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 7),
         (CoreIndicatorCategory.MarketStructure, ScreenerGroupNames.MarketStructure, 10),
         (CoreIndicatorCategory.Harmonic, ScreenerGroupNames.Harmonic, 3),
         (CoreIndicatorCategory.TradingRules, ScreenerGroupNames.TradingRules, 2),
@@ -127,6 +127,10 @@ public class PatternFlagScreenerIntegrationTests
             IndicatorType.SmcBreakerBlock,
             IndicatorType.SmcFairValueGap,
             IndicatorType.SmcInversionFvg,
+            IndicatorType.WilliamsFractal,
+            IndicatorType.RsiFailureSwing,
+            IndicatorType.SpreadVolume,
+            IndicatorType.TripleReversal,
         };
         Assert.Equal(
             PatternFlagIndicatorCatalog.Rows.Select(r => r.Type).Where(t => !nonLegacyFlagTypes.Contains(t)).ToHashSet(),
@@ -186,13 +190,28 @@ public class PatternFlagScreenerIntegrationTests
                 };
 
                 int count = ScreenerHistoryRequirements.GetRequiredCandleCount(entry);
-                int minExpected = Math.Max(spec.MinBars, PatternFlagParameterLimits.WarmupBars) + offset;
-                Assert.True(count >= minExpected, $"{spec.Type} offset={offset}: got {count}, expected >= {minExpected}");
-                Assert.False(ScreenerHistoryRequirements.RequiresFullHistory(entry));
+                if (ScreenerHistoryRequirements.RequiresFullHistory(entry))
+                {
+                    Assert.Equal(0, count);
+                    IReadOnlyList<CandleData> input = IndicatorTimeframePolicy.RequiresCanonicalDaily(spec.Type)
+                        ? CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(walk, walk, TimeFrame.D1)
+                        : walk;
+                    decimal? extracted = ScreenerValueExtractor.Default.ExtractValueNullable(entry.LeftHand, input);
+                    Assert.NotNull(extracted);
+                }
+                else
+                {
+                    int minExpected = Math.Max(spec.MinBars, PatternFlagParameterLimits.WarmupBars) + offset;
+                    Assert.True(count >= minExpected, $"{spec.Type} offset={offset}: got {count}, expected >= {minExpected}");
 
-                // Extracting on exactly `count` bars at `offset` produces a valid non-null flag value (0 or 1).
-                decimal? extracted = ScreenerValueExtractor.Default.ExtractValueNullable(entry.LeftHand, walk.Take(count).ToArray());
-                Assert.NotNull(extracted);
+                    // Extracting on exactly `count` bars at `offset` produces a valid non-null flag value (0 or 1).
+                    IReadOnlyList<CandleData> slice = walk.Take(count).ToArray();
+                    IReadOnlyList<CandleData> input = IndicatorTimeframePolicy.RequiresCanonicalDaily(spec.Type)
+                        ? CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(slice, slice, TimeFrame.D1)
+                        : slice;
+                    decimal? extracted = ScreenerValueExtractor.Default.ExtractValueNullable(entry.LeftHand, input);
+                    Assert.NotNull(extracted);
+                }
             }
         }
 

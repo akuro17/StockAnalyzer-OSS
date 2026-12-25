@@ -33,7 +33,7 @@
             HorizontalAlignment="Left"
             VerticalAlignment="Bottom"
             BoxShadow="2 2 8 0 #40000000">
-        <StackPanel Orientation="Horizontal" Spacing="2">
+        <StackPanel Orientation="Horizontal" Spacing="4">
             <!-- Star indicator -->
             <TextBlock Text="★" FontSize="{DynamicResource BaseFontSize}" VerticalAlignment="Center"
                        Margin="4,0" Opacity="0.6"/>

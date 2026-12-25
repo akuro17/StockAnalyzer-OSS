@@ -13,7 +13,7 @@
         MaxHeight="680"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
         Foreground="{DynamicResource Brush.Text.Primary}"
         ExtendClientAreaToDecorationsHint="True"
@@ -69,7 +69,7 @@
                                           Data="{x:Static ui:SharedIconGeometries.Info}"
                                           Width="16" Height="16"
                                           VerticalAlignment="Top"
-                                          Margin="0,2,0,0"
+                                          Margin="0,4,0,0"
                                           Foreground="{DynamicResource Brush.Accent.Primary}"/>
                                 <TextBlock Grid.Column="1"
                                            Text="{l:Localize PythonSyncGuide_TickerRegisteredNotice}"
@@ -103,7 +103,7 @@
                                  BorderBrush="{DynamicResource Brush.Border.Primary}"
                                  BorderThickness="1"
                                  CornerRadius="4"
-                                 Padding="10,8"/>
+                                 Padding="8"/>
 
                         <!-- appsettings.json PythonPath Configuration -->
                         <TextBlock Text="{Binding AppSettingsHeaderText}"
@@ -122,7 +122,7 @@
                                  BorderBrush="{DynamicResource Brush.Border.Primary}"
                                  BorderThickness="1"
                                  CornerRadius="4"
-                                 Padding="10,8"/>
+                                 Padding="8"/>
 
                         <!-- Sanitized Diagnostic Detail -->
                         <TextBlock Text="{Binding DiagnosticDetail}"
@@ -141,14 +141,14 @@
                     BorderThickness="0,1,0,0"
                     Padding="24,0">
                 <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                         <Button Theme="{DynamicResource SecondaryButtonStyle}"
                                 Command="{Binding CopyCommandsCommand}"
-                                Height="36"
-                                Padding="14,0"
+                                MinHeight="36"
+                                Padding="16,0"
                                 HorizontalContentAlignment="Center"
                                 VerticalContentAlignment="Center">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
                                 <PathIcon Data="{x:Static ui:SharedIconGeometries.Copy}" Width="14" Height="14"/>
                                 <TextBlock Text="{l:Localize PythonSyncGuide_Btn_CopyCommands}"
                                            FontSize="{DynamicResource BaseFontSize}"

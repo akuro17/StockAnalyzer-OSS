@@ -116,6 +116,7 @@ try
         enableNotesWrite: commandLine.EnableNotesWrite,
         enablePortfolioWrite: commandLine.EnablePortfolioWrite,
         enableChartExport: commandLine.EnableChartExport,
+        enableWatchlistWrite: commandLine.EnableWatchlistWrite,
         enableDrawingsWrite: commandLine.EnableDrawingsWrite,
         toolsets: commandLine.Toolsets,
         responseFormat: commandLine.ResponseFormat,
@@ -210,6 +211,7 @@ static string FormatValidatedLaunchArgs(McpCommandLineResult resolved)
         writer.WriteBoolean("enableNotesWrite", resolved.EnableNotesWrite);
         writer.WriteBoolean("enablePortfolioWrite", resolved.EnablePortfolioWrite);
         writer.WriteBoolean("enableChartExport", resolved.EnableChartExport);
+        writer.WriteBoolean("enableWatchlistWrite", resolved.EnableWatchlistWrite);
         writer.WriteBoolean("enableDrawingsWrite", resolved.EnableDrawingsWrite);
         writer.WriteString("responseFormat", resolved.ResponseFormat == McpResponseFormat.TextOnly
             ? McpToolsetProfiles.TextOnlyResponseFormat

@@ -1,6 +1,7 @@
 using System;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 
 namespace StockAnalyzer.Avalonia.Views
 {
@@ -25,6 +26,11 @@ namespace StockAnalyzer.Avalonia.Views
             {
                 BeginMoveDrag(e);
             }
+        }
+
+        private void OnCloseClick(object? sender, RoutedEventArgs e)
+        {
+            Close();
         }
     }
 }

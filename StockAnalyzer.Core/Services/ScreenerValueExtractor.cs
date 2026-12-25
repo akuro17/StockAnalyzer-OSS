@@ -423,10 +423,17 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             return GetMetadataValue(metadata, ResolveColumnName(config));
         }
 
-        if (!hasBar) return null;
+        if (!hasBar && !(config.CategoryType == ScreenerItemCategoryType.Indicator && IndicatorTimeframePolicy.RequiresCanonicalDaily(config.IndicatorType))) return null;
 
-        // For Indicator/Criteria evaluation, convert to CoreCandleData list
-        return ExtractValueNullable(config, ToCoreCandles(candles), metadata, secondary, symbol, evaluationContext);
+        // For Indicator/Criteria evaluation, convert to CoreCandleData list. Only new D1 types may read the complete proof history.
+        if (config.CategoryType == ScreenerItemCategoryType.Indicator && IndicatorTimeframePolicy.RequiresCanonicalDaily(config.IndicatorType))
+        {
+            if (candles is not CanonicalDailyIndicatorInput<CandleData> proof || config.TimeFrame != TimeFrame.D1)
+                return null;
+            var core = ToCoreCandles(proof.History);
+            return ExtractValueNullable(config, CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(core, core, TimeFrame.D1), metadata, secondary, symbol, evaluationContext);
+        }
+        return ExtractValueNullable(config, ToCoreCandles(CanonicalDailyIndicatorInput<CandleData>.Original(candles)), metadata, secondary, symbol, evaluationContext);
     }
 
     // The conversion of the candle list the previous call on this thread converted. A symbol's conditions are evaluated one after another on one thread
@@ -491,7 +498,7 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
     /// The value of a side whose <paramref name="candlesOfSideFrame"/> are the bars of the side's OWN time frame (a weekly side gets weekly bars). The result is the one of
     /// <see cref="ExtractValueNullable(ScreenerIndicatorSideConfig?, IReadOnlyList{CoreCandleData}, TickerMetadata, IScreenerSecondaryCandles?)"/> except that the daily-only rule
     /// (an indicator side with a time frame other than D1 has no value) is not applied, and two sides that the bars of another frame cannot serve have no value:
-    /// an indicator that compares two tickers (the comparison symbol's bars are daily) and AnchoredVWAP (its anchor date is not defined against a weekly or monthly bar stamp).
+    /// a two-ticker indicator without frame-aware inputs and AnchoredVWAP (its anchor date is not defined against a weekly or monthly bar stamp).
     /// </summary>
     public decimal? ExtractValueNullableOnSideFrame(
         ScreenerIndicatorSideConfig? config,
@@ -516,6 +523,15 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
         IScreenerEvaluationContext? evaluationContext)
     {
         if (config == null || candles == null || candles.Count == 0) return null;
+        if (config.CategoryType == ScreenerItemCategoryType.Indicator && IndicatorTimeframePolicy.RequiresCanonicalDaily(config.IndicatorType))
+        {
+            if (candles is not CanonicalDailyIndicatorInput<CoreCandleData> proof
+                || !IndicatorTimeframePolicy.CanCalculateCanonicalDaily(config.IndicatorType, true, config.TimeFrame)
+                || (!sideFrameBars && evaluationContext?.ScanTimeFrame is { } frame && frame != TimeFrame.D1))
+                return null;
+            candles = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(proof.History, proof.History, TimeFrame.D1);
+        }
+        else candles = CanonicalDailyIndicatorInput<CoreCandleData>.Original(candles);
 
         bool hasBar = TryResolveBarIndex(config.Offset, candles.Count, out int targetIdx);
 
@@ -737,6 +753,7 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
             return null;
         }
 
+        ICrossTickerIndicator? frameIndicator = null;
         try
         {
             int threadId = Environment.CurrentManagedThreadId;
@@ -756,11 +773,14 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
 
             if (indicator != null)
             {
+                if (secondary is ScreenerComparisonFrames.Target)
+                    frameIndicator = indicator as ICrossTickerIndicator;
                 if (config.Parameters != null && config.Parameters.Count > 0)
                 {
                     try
                     {
                         var parameterObject = CreateConfiguredParameterObject(config.IndicatorType, config.Parameters);
+                        if (frameIndicator != null && parameterObject == null) return null;
                         if (parameterObject != null)
                         {
                             indicator.Configure(parameterObject);
@@ -769,6 +789,7 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                     catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                     {
                         Faults.Record(ScreenerFaultLog.SiteIndicatorConfigure, ex);
+                        if (frameIndicator != null) return null;
                         // Best effort parameter configuration fallback
                     }
                 }
@@ -778,7 +799,7 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                 string? comparisonSymbol = null;
                 if (indicator is ICrossTickerIndicator crossTicker)
                 {
-                    if (config.TimeFrame != TimeFrame.D1)
+                    if (config.TimeFrame != TimeFrame.D1 && secondary is not ScreenerComparisonFrames.Target)
                     {
                         crossTicker.SetSecondaryCandles(null);
                         Faults.Warn(ScreenerFaultLog.SiteIndicatorCalculate, $"'{config.IndicatorType}' compares two tickers on daily bars only; the '{config.TimeFrame}' side has no value. Failing closed.");
@@ -821,8 +842,10 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                     : CrossTickerCommonDateCalculator.Calculate(
                         indicator,
                         candles,
-                        secondary?.Get(comparisonSymbol),
-                        TimeFrame.D1,
+                        secondary is ScreenerComparisonFrames.Target target
+                            ? target.Get(comparisonSymbol, config.TimeFrame)
+                            : secondary?.Get(comparisonSymbol),
+                        config.TimeFrame,
                         secondary?.MaxGapBars ?? Models.Settings.CrossTickerAlignmentSettings.DefaultMaxGapBars);
                 if (result != null && result.IsSuccessful)
                 {
@@ -845,6 +868,10 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
         {
             Faults.Record(ScreenerFaultLog.SiteIndicatorCalculate, ex);
             // An indicator that throws gives no value for this bar.
+        }
+        finally
+        {
+            frameIndicator?.SetSecondaryCandles(null);
         }
 
         return null;

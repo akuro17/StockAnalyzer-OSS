@@ -10,9 +10,9 @@
         x:DataType="dialogs:EditTransactionDialogViewModel"
         Title="{l:Localize Portfolio_Dialog_Title}"
         Width="420" Height="560"
-        SizeToContent="Height"
+        MinWidth="380" MinHeight="400"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Secondary}"
         Foreground="{DynamicResource Brush.Text.Primary}"
         ExtendClientAreaToDecorationsHint="True"
@@ -57,7 +57,7 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
         </Style>
         <!-- Other month days: dimmed -->
         <Style Selector="CalendarDayButton:inactive">
@@ -95,20 +95,22 @@
     </Window.Styles>
 
     <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-        <StackPanel Margin="24" Spacing="16">
+        <Grid RowDefinitions="*,Auto">
+            <ScrollViewer Grid.Row="0" AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="24" Spacing="16">
             <!-- Ticker Selection (Moved to top, full width) -->
-            <StackPanel Spacing="6" IsVisible="{Binding IsBuyOrSell}">
-                <TextBlock Text="{l:Localize Portfolio_Dialog_Ticker}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+            <StackPanel Spacing="8" IsVisible="{Binding IsBuyOrSell}">
+                <TextBlock Text="{l:Localize Portfolio_Dialog_Ticker}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                 <Grid RowDefinitions="Auto,Auto">
                     <TextBox Grid.Row="0"
                              x:Name="SearchTextBox"
                              Text="{Binding Ticker}" 
                              Watermark="{l:Localize AddTicker_Placeholder}"
-                             FontSize="14"
+                             FontSize="{DynamicResource BaseFontSize}"
                              Height="44" 
                              Background="{DynamicResource Brush.Background.Tertiary}"
                              BorderBrush="{DynamicResource Brush.Border}"
-                             Padding="12,0,40,0"
+                             Padding="12,0,32,0"
                              VerticalContentAlignment="Center"
                              KeyDown="SearchTextBox_KeyDown"/>
                     <Path Grid.Row="0"
@@ -137,8 +139,8 @@
                              ZIndex="99">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="8,6" Background="Transparent">
-                                    <TextBlock Text="{Binding}" FontWeight="Bold" Foreground="{DynamicResource Brush.Semantic.Success}" FontSize="12"/>
+                                <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="8,4" Background="Transparent">
+                                    <TextBlock Text="{Binding}" FontWeight="Bold" Foreground="{DynamicResource Brush.Semantic.Success}" FontSize="{DynamicResource DetailFontSize}"/>
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -162,8 +164,8 @@
             <StackPanel Spacing="12">
                 <Grid ColumnDefinitions="*,*">
                     <!-- Type Selection (Moved here) -->
-                    <StackPanel Spacing="6" Margin="0,0,8,0">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_Type}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Spacing="8" Margin="0,0,8,0">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_Type}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <ComboBox ItemsSource="{Binding TransactionTypeItems}" 
                                   SelectedItem="{Binding SelectedTypeMenuItem, Mode=TwoWay}"
                                   HorizontalAlignment="Stretch" 
@@ -180,8 +182,8 @@
                     </StackPanel>
 
                     <!-- Quantity -->
-                    <StackPanel Grid.Column="1" Spacing="6" Margin="8,0,0,0" IsVisible="{Binding IsBuyOrSell}">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_Quantity}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Grid.Column="1" Spacing="8" Margin="8,0,0,0" IsVisible="{Binding IsBuyOrSell}">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_Quantity}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <NumericUpDown Value="{Binding Quantity}"
                                        Minimum="{Binding MinTradeQuantity}"
                                        ClipValueToMinMax="True"
@@ -194,8 +196,8 @@
                 </Grid>
 
                 <!-- Deposit/Withdrawal Fields -->
-                <StackPanel Spacing="6" IsVisible="{Binding IsDepositOrWithdrawal}">
-                    <TextBlock Text="{l:Localize Portfolio_Dialog_CashAmount}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                <StackPanel Spacing="8" IsVisible="{Binding IsDepositOrWithdrawal}">
+                    <TextBlock Text="{l:Localize Portfolio_Dialog_CashAmount}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                     <NumericUpDown Value="{Binding CashAmount}"
                                    Minimum="{Binding MinCashAmount}"
                                    ClipValueToMinMax="True"
@@ -207,8 +209,8 @@
                 </StackPanel>
 
                 <Grid ColumnDefinitions="*,*" IsVisible="{Binding IsBuyOrSell}">
-                    <StackPanel Spacing="6" Margin="0,0,8,0">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_PricePerUnit}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Spacing="8" Margin="0,0,8,0">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_PricePerUnit}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <NumericUpDown Value="{Binding PricePerUnit}"
                                        Minimum="{Binding MinNonNegativeAmount}"
                                        ClipValueToMinMax="True"
@@ -219,8 +221,8 @@
                                        VerticalContentAlignment="Center"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Spacing="6" Margin="8,0,0,0">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_Fee}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Grid.Column="1" Spacing="8" Margin="8,0,0,0">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_Fee}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <NumericUpDown Value="{Binding Fee}"
                                        Minimum="{Binding MinNonNegativeAmount}"
                                        ClipValueToMinMax="True"
@@ -233,8 +235,8 @@
                 </Grid>
 
                 <Grid ColumnDefinitions="*,*">
-                    <StackPanel Spacing="6" Margin="0,0,8,0">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_SettlementCurrency}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Spacing="8" Margin="0,0,8,0">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_SettlementCurrency}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <ComboBox ItemsSource="{Binding Currencies}" 
                                   SelectedItem="{Binding SelectedCurrency, Mode=TwoWay}"
                                   HorizontalAlignment="Stretch" 
@@ -245,9 +247,9 @@
                                   IsEnabled="{Binding IsCurrencySelectionEnabled}"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Spacing="6" Margin="8,0,0,0"
+                    <StackPanel Grid.Column="1" Spacing="8" Margin="8,0,0,0"
                                 IsVisible="{Binding IsExchangeRateVisible}">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_ExchangeRate}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_ExchangeRate}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <NumericUpDown Value="{Binding AppliedRateValue}"
                                        Minimum="{Binding MinExchangeRate}"
                                        ClipValueToMinMax="True"
@@ -262,8 +264,8 @@
 
                 <!-- Strategy Metadata: Target Price & Stop Loss -->
                 <Grid ColumnDefinitions="*,*" IsVisible="{Binding IsBuyOrSell}">
-                    <StackPanel Spacing="6" Margin="0,0,8,0">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_TargetPrice}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Spacing="8" Margin="0,0,8,0">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_TargetPrice}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <NumericUpDown Value="{Binding TargetPrice}"
                                        Minimum="{Binding MinNonNegativeAmount}"
                                        ClipValueToMinMax="True"
@@ -274,8 +276,8 @@
                                        VerticalContentAlignment="Center"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Spacing="6" Margin="8,0,0,0">
-                        <TextBlock Text="{l:Localize Portfolio_Dialog_StopLoss}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                    <StackPanel Grid.Column="1" Spacing="8" Margin="8,0,0,0">
+                        <TextBlock Text="{l:Localize Portfolio_Dialog_StopLoss}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                         <NumericUpDown Value="{Binding StopLoss}"
                                        Minimum="{Binding MinNonNegativeAmount}"
                                        ClipValueToMinMax="True"
@@ -288,8 +290,8 @@
                 </Grid>
 
                 <!-- Strategy Metadata: Notes -->
-                <StackPanel Spacing="6">
-                    <TextBlock Text="{l:Localize Portfolio_Dialog_Notes}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{l:Localize Portfolio_Dialog_Notes}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                     <TextBox Text="{Binding Notes}" 
                              Height="60" 
                              AcceptsReturn="True"
@@ -297,13 +299,13 @@
                              Background="{DynamicResource Brush.Background.Tertiary}"
                              BorderBrush="{DynamicResource Brush.Border}"
                              VerticalContentAlignment="Top"
-                             Padding="8,6"/>
+                             Padding="8"/>
                 </StackPanel>
             </StackPanel>
 
             <!-- Common fields: Execution Date -->
-            <StackPanel Spacing="6">
-                <TextBlock Text="{l:Localize Portfolio_Dialog_ExecutionDate}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+            <StackPanel Spacing="8">
+                <TextBlock Text="{l:Localize Portfolio_Dialog_ExecutionDate}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                 <CalendarDatePicker x:Name="ExecutedAtDatePicker"
                                     SelectedDate="{Binding ExecutedAt, Mode=TwoWay}"
                                     Height="38" 
@@ -315,22 +317,25 @@
                                     BorderBrush="{DynamicResource Brush.Border}"/>
             </StackPanel>
 
-            <!-- Footer Buttons (Moved inside the StackPanel for uniform spacing) -->
-            <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer Buttons (Pinned outside scroll viewport) -->
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" Margin="24,8,24,16">
                 <Button Grid.Column="1" 
                         Content="{l:Localize Btn_OK}" 
                         Classes="accent"
-                        Padding="24,10"
+                        Padding="24,8"
                         Command="{Binding SaveCommand}"
                         Margin="0,0,12,0"
                         Click="OnSaveClick"/>
                 
                 <Button Grid.Column="2" 
                         Content="{l:Localize Btn_Cancel}" 
-                        Classes="accent"
-                        Padding="20,10"
+                        Theme="{DynamicResource SecondaryButtonStyle}"
+                        Padding="20,8"
                         Click="OnCancelClick"/>
             </Grid>
-        </StackPanel>
+        </Grid>
     </Border>
 </Window>

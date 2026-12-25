@@ -136,6 +136,15 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
         }
         ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = MeasureComparisonCoverage(input, requests, indicatorSeries, ref warnings);
 
+        ImmutableArray<PeriodComparisonEvidence> periodEvidence = default;
+        if (requests.Any(BacktestComparisonRequests.IsNamedPeriod))
+        {
+            var periodWarnings = new List<BacktestWarning>();
+            periodEvidence = MeasurePeriods(input.Bars, input.TradingStartIndex, f => input.AdditionalTimeframeBars![f],
+                input.ComparisonData, requests, indicatorSeries, periodWarnings);
+            warnings = warnings.AddRange(periodWarnings);
+        }
+
         // The series cover the whole bar array, so each bar's context gets its own view bound to that bar (never a shared mutable cursor:
         // a strategy that keeps an old context must not gain access to later bars). With nothing declared there is nothing to bound.
         IndicatorSeriesSet[]? barBoundedIndicators = indicatorSeries.IsEmpty ? null : indicatorSeries.CreateBarBoundedViews(n);
@@ -193,7 +202,8 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return new BacktestDiagnosedRun(BuildResult(input, configuration, strategy, s, runStatus, warnings, comparisonCoverage), runDiagnostic);
+        return new BacktestDiagnosedRun(BuildResult(input, configuration, strategy, s, runStatus, warnings, comparisonCoverage,
+            runStatus is RunStatus.Completed or RunStatus.Insolvent ? periodEvidence : default), runDiagnostic);
     }
 
     /// <summary>
@@ -533,7 +543,7 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
 
     private static BacktestResult BuildResult(BacktestInput input, BacktestConfiguration configuration, IBacktestStrategy strategy,
         RunState s, RunStatus runStatus, ImmutableArray<BacktestWarning> warnings = default,
-        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = default)
+        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = default, ImmutableArray<PeriodComparisonEvidence> periodEvidence = default)
     {
         byte[] hash = ComputeReproducibilityHash(input, configuration, strategy.Name, s.Orders, s.Fills, s.Trades, s.EquityPoints, s.Signals);
 
@@ -549,7 +559,11 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
             hash,
             isInsufficientData: false,
             warnings: AppendAmbiguityWarnings(input, configuration, s.Ambiguities, strategy.GetWarnings(), warnings),
-            comparisonCoverage: comparisonCoverage);
+            comparisonCoverage: comparisonCoverage,
+            periodComparisonCoverage: periodEvidence.IsDefaultOrEmpty ? default : periodEvidence.Select(e => e.Counts).ToImmutableArray())
+        {
+            PeriodEvidence = periodEvidence.IsDefault ? ImmutableArray<PeriodComparisonEvidence>.Empty : periodEvidence,
+        };
     }
 
     /// <summary>
@@ -1363,9 +1377,12 @@ public sealed partial class BacktestEngine : IBacktestEngine, IBacktestDiagnosti
         IReadOnlyDictionary<TimeFrame, IReadOnlyList<CandleData>>? foreignBars = input.AdditionalTimeframeBars?
             .ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<CandleData>)kvp.Value);
 
+        IReadOnlyList<CandleData> primary = input.Bars;
+        if (input.CanonicalDailyPrepared && input.Frame == TimeFrame.D1 && requests.Any(r => IndicatorTimeframePolicy.RequiresCanonicalDaily(r.Type)))
+            primary = CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(primary, primary, input.Frame);
         return ConditionSeriesEvaluator.PrepareIndicators(
             _indicatorFactory,
-            input.Bars,
+            primary,
             input.Frame,
             requests,
             foreignBars,

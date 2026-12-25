@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -87,7 +88,7 @@ public sealed class RenderingStartupAndPointerCoalescingTests
     }
 
     [Fact]
-    public void AvaloniaDiContainer_ResolvesPoolAndConfiguredTimeFrameManager()
+    public async Task AvaloniaDiContainer_ResolvesPoolAndConfiguredTimeFrameManager()
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -98,7 +99,7 @@ public sealed class RenderingStartupAndPointerCoalescingTests
 
         var services = new ServiceCollection();
         services.AddCommonServices(config);
-        using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
 
         Assert.IsAssignableFrom<IReadOnlyParquetConnectionPool>(provider.GetRequiredService<IReadOnlyParquetConnectionPool>());
         var tfm = Assert.IsType<TimeFrameManager>(provider.GetRequiredService<ITimeFrameManager>());
@@ -111,7 +112,7 @@ public sealed class RenderingStartupAndPointerCoalescingTests
                 ["MarketDataSettings:TimeFrameCacheMaxEntries"] = "0",
             })
             .Build();
-        using var invalidReadOnly = new ServiceCollection()
+        await using var invalidReadOnly = new ServiceCollection()
             .AddStockAnalyzerReadOnlyCore(invalidConfig)
             .BuildServiceProvider();
         Assert.Throws<ArgumentOutOfRangeException>(() => invalidReadOnly.GetRequiredService<IStockAnalyzerSettings>());

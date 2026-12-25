@@ -192,6 +192,9 @@ internal sealed class SeriesStyleEditorAdapter : IDisposable
             {
                 foreach (var seriesColor in _indicator.SeriesColors)
                 {
+                    if (_indicator.TypeEnum == IndicatorType.BoundaryBreakout &&
+                        SeriesRenderStyleCatalog.AreSeriesNamesEquivalent(_indicator.TypeEnum, seriesColor.Name,
+                            nameof(StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryBreakoutIndicator.Shape))) continue;
                     SeriesStyleRows.Add(new ActiveSeriesStyleRow(_indicator, seriesColor));
                 }
             }

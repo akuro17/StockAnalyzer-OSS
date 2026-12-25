@@ -10,6 +10,7 @@ using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Drawing;
 
+[Collection("ChildProcess")]
 public sealed class GroupAdoptionFileTransactionTests
 {
     private const string Prefix="SA-GROUP-TXTEST-";

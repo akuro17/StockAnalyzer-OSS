@@ -61,8 +61,10 @@ def slugify_heading(text: str, used: Dict[str, int]) -> str:
 
 def convert_oss_doc_text(text: str, oss_rel_path: str) -> str:
     result = text.replace("docs/ja/API_SPECIFICATION.md", "docs/API_SPECIFICATION.md")
+    result = re.sub(r"\]\(((?:\.\./)*)ja/API_SPECIFICATION\.md", r"](\1API_SPECIFICATION.md", result)
     if oss_rel_path == "docs/API_SPECIFICATION.md":
         result = result.replace("](../SKILL/formula_code_reference_policy.md#", "](formula_code_reference_policy.md#")
+        result = result.replace("](../MCP", "](MCP")
     if oss_rel_path == "docs/indicators_formulas.md":
         result = result.replace("](SKILL/formula_code_reference_policy.md#", "](formula_code_reference_policy.md#")
     result = result.replace("docs/Github/", "docs/")

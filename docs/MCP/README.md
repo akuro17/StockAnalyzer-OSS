@@ -130,6 +130,9 @@ Use the [action invocation reference](tools/sa_invoke_action.md) for the action 
 | `sa_list_training_jobs` | Execution (`--enable-execution`) | [tools/sa_list_training_jobs.md](tools/sa_list_training_jobs.md) | Lists training jobs tracked in the current server session, sorted newest first. |
 | `sa_list_trashed_notes` | Read-Only (`--enable-notes-write`) | [tools/sa_list_trashed_notes.md](tools/sa_list_trashed_notes.md) | Lists metadata (no body) of Ticker Notes in the trash ordered newest first. |
 | `sa_list_upcoming_catalysts` | Read-Only | [tools/sa_list_upcoming_catalysts.md](tools/sa_list_upcoming_catalysts.md) | Lists the user's Ticker Notes that carry a catalyst date (an expected event such as earnings), from fromDate to fromDate + horizonDays inclusive, earliest first. |
+| `sa_create_watchlist` | Write (`--enable-watchlist-write`) | [tools/sa_create_watchlist.md](tools/sa_create_watchlist.md) | Create an ordinary watchlist with optional initial members. |
+| `sa_add_watchlist_items` | Write (`--enable-watchlist-write`) | [tools/sa_add_watchlist_items.md](tools/sa_add_watchlist_items.md) | Append unique members to one ordinary watchlist. |
+| `sa_remove_watchlist_items` | Write (`--enable-watchlist-write`) | [tools/sa_remove_watchlist_items.md](tools/sa_remove_watchlist_items.md) | Remove members while keeping the watchlist and its references. |
 | `sa_mutate_ai_drawings` | Write (`--enable-drawings-write`) | [tools/sa_mutate_ai_drawings.md](tools/sa_mutate_ai_drawings.md) | Creates, updates, or deletes isolated AI-owned chart drawings with expected-revision CAS and audit logging. |
 | `sa_optimize_backtest` | Read-Only | [tools/sa_optimize_backtest.md](tools/sa_optimize_backtest.md) | Grid search over the numbers of one backtest: runs every combination of parameterRanges with the application's own backtest engine (the same one as sa_run_backtest) and returns ... |
 | `sa_project_price_path` | Read-Only | [tools/sa_project_price_path.md](tools/sa_project_price_path.md) | Generates multi-step mathematical price projection trajectories (ARIMA, FFT, SSA, HMM) with lower/upper bands (the projected value plus or minus confidenceMultiplier model stand... |
@@ -198,6 +201,7 @@ The eight profiles do not overlap. `all` is their union, excluding the opt-in fa
 | `--enable-portfolio-write` | 4 |
 | `--enable-chart-export` | 1 |
 | `--enable-drawings-write` | 2 |
+| `--enable-watchlist-write` | 3 |
 
 `Listed` counts what `tools/list` returns. `Callable` includes progressive meta tools as well as active domain tools. The historical 95-domain total uses the five earlier flags without `--enable-drawings-write`.
 
@@ -207,8 +211,8 @@ The eight profiles do not overlap. `all` is their union, excluding the opt-in fa
 | `--no-progressive-discovery` | 25 | 25 |
 | `--no-progressive-discovery --toolset all` | 64 | 64 |
 | `--no-progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-execution --enable-notes-write --enable-portfolio-write` | 95 | 95 |
-| `--no-progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-drawings-write --enable-execution --enable-notes-write --enable-portfolio-write` | 97 | 97 |
-| `--progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-drawings-write --enable-execution --enable-notes-write --enable-portfolio-write` | 3 | 100 |
+| `--no-progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-drawings-write --enable-execution --enable-notes-write --enable-portfolio-write --enable-watchlist-write` | 100 | 100 |
+| `--progressive-discovery --toolset all --enable-chart-export --enable-discussion --enable-drawings-write --enable-execution --enable-notes-write --enable-portfolio-write --enable-watchlist-write` | 3 | 103 |
 
 ### Example Profiles
 

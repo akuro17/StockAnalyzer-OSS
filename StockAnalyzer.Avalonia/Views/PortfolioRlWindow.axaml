@@ -455,7 +455,7 @@
               <ItemsControl ItemsSource="{Binding PortfolioWeights}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.WeightTable}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:PortfolioWeightVisualRow">
-                    <Grid ColumnDefinitions="90,130,*,70" Margin="0,3">
+                    <Grid ColumnDefinitions="90,130,*,70" Margin="0,4">
                       <TextBlock Classes="value" Text="{Binding Symbol}" VerticalAlignment="Center" FontWeight="SemiBold" />
                       <TextBlock Grid.Column="1" Classes="diagnostic" Text="{Binding RoleText}" VerticalAlignment="Center" />
                       <ProgressBar Grid.Column="2" Minimum="0" Maximum="100" Value="{Binding TargetWeightPercent}" Height="12" VerticalAlignment="Center" Margin="8,0" />

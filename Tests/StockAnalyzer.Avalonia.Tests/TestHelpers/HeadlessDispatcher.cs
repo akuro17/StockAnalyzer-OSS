@@ -71,14 +71,38 @@ public static class HeadlessDispatcher
     /// 10-round limit. Uses the headless platform window's own pointer entry point, so the real
     /// gesture-recognition pipeline (taps, double-taps) is exercised.
     /// </summary>
-    public static void MouseDownSettled(this TopLevel topLevel, Point point, MouseButton button) =>
-        SendSettled(topLevel, "MouseDown", point, button);
+    public static void MouseDownSettled(this TopLevel topLevel, Point point, MouseButton button, RawInputModifiers modifiers = RawInputModifiers.None) =>
+        SendSettled(
+            topLevel,
+            "MouseDown",
+            new[] { typeof(Point), typeof(MouseButton), typeof(RawInputModifiers) },
+            new object?[] { point, button, modifiers });
 
     /// <summary>Same as <c>HeadlessWindowExtensions.MouseUp</c>; see <see cref="MouseDownSettled"/>.</summary>
-    public static void MouseUpSettled(this TopLevel topLevel, Point point, MouseButton button) =>
-        SendSettled(topLevel, "MouseUp", point, button);
+    public static void MouseUpSettled(this TopLevel topLevel, Point point, MouseButton button, RawInputModifiers modifiers = RawInputModifiers.None) =>
+        SendSettled(
+            topLevel,
+            "MouseUp",
+            new[] { typeof(Point), typeof(MouseButton), typeof(RawInputModifiers) },
+            new object?[] { point, button, modifiers });
 
-    private static void SendSettled(TopLevel topLevel, string methodName, Point point, MouseButton button)
+    /// <summary>Same as <c>HeadlessWindowExtensions.KeyPressQwerty</c>, but settles by time rather than by a 10-round limit.</summary>
+    public static void KeyPressQwertySettled(this TopLevel topLevel, PhysicalKey physicalKey, RawInputModifiers modifiers = RawInputModifiers.None) =>
+        SendSettled(
+            topLevel,
+            "KeyPress",
+            new[] { typeof(Key), typeof(RawInputModifiers), typeof(PhysicalKey), typeof(string) },
+            new object?[] { physicalKey.ToQwertyKey(), modifiers, physicalKey, physicalKey.ToQwertyKeySymbol((modifiers & RawInputModifiers.Shift) != 0) });
+
+    /// <summary>Same as <c>HeadlessWindowExtensions.KeyReleaseQwerty</c>; see <see cref="KeyPressQwertySettled"/>.</summary>
+    public static void KeyReleaseQwertySettled(this TopLevel topLevel, PhysicalKey physicalKey, RawInputModifiers modifiers = RawInputModifiers.None) =>
+        SendSettled(
+            topLevel,
+            "KeyRelease",
+            new[] { typeof(Key), typeof(RawInputModifiers), typeof(PhysicalKey), typeof(string) },
+            new object?[] { physicalKey.ToQwertyKey(), modifiers, physicalKey, physicalKey.ToQwertyKeySymbol((modifiers & RawInputModifiers.Shift) != 0) });
+
+    private static void SendSettled(TopLevel topLevel, string methodName, Type[] parameterTypes, object?[] args)
     {
         // The headless window interface (IHeadlessWindow) is internal to Avalonia.Headless and its
         // implementation declares the members explicitly, so they are reached through the interface
@@ -87,12 +111,11 @@ public static class HeadlessDispatcher
             ?? throw new InvalidOperationException("The top level has no platform implementation.");
         var headlessWindowType = typeof(HeadlessWindowExtensions).Assembly.GetType(HeadlessWindowInterfaceName)
             ?? throw new InvalidOperationException($"{HeadlessWindowInterfaceName} was not found in Avalonia.Headless.");
-        var method = headlessWindowType.GetMethod(
-            methodName, BindingFlags.Instance | BindingFlags.Public, new[] { typeof(Point), typeof(MouseButton), typeof(RawInputModifiers) })
-            ?? throw new InvalidOperationException($"{HeadlessWindowInterfaceName} does not expose {methodName}(Point, MouseButton, RawInputModifiers).");
+        var method = headlessWindowType.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public, parameterTypes)
+            ?? throw new InvalidOperationException($"{HeadlessWindowInterfaceName} does not expose {methodName}.");
 
         RequireSettled();
-        method.Invoke(impl, new object[] { point, button, RawInputModifiers.None });
+        method.Invoke(impl, args);
         RequireSettled();
     }
 

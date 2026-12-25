@@ -253,6 +253,7 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
     {
         var categories = StockAnalyzer.Avalonia.Models.SettingsConstants.Categories;
         var backtestIndex = -1;
+        var pairResearchIndex = -1;
         var mcpIndex = -1;
 
         for (int i = 0; i < categories.Count; i++)
@@ -261,6 +262,10 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
             {
                 backtestIndex = i;
             }
+            else if (categories[i].Key == StockAnalyzer.Avalonia.Models.SettingsConstants.Keys.PairResearch)
+            {
+                pairResearchIndex = i;
+            }
             else if (categories[i].Key == StockAnalyzer.Avalonia.Models.SettingsConstants.Keys.McpServer)
             {
                 mcpIndex = i;
@@ -268,8 +273,10 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         }
 
         Assert.True(backtestIndex >= 0, "Backtest category should exist");
+        Assert.True(pairResearchIndex >= 0, "PairResearch category should exist");
         Assert.True(mcpIndex >= 0, "McpServer category should exist");
-        Assert.Equal(backtestIndex + 1, mcpIndex);
+        Assert.Equal(backtestIndex + 1, pairResearchIndex);
+        Assert.Equal(pairResearchIndex + 1, mcpIndex);
         Assert.Empty(categories[backtestIndex].Children);
     }
 

@@ -49,9 +49,20 @@ public partial class ThemeSettingsViewModel : ViewModelBase, ISettingsPageViewMo
 
     private bool _isDisposed;
 
-    // Performance control
+    private enum ThrottleState
+    {
+        Idle = 0,
+        PendingTrailing = 1,
+        Applying = 2,
+        Cancelled = 3,
+        Disposed = 4
+    }
+
+    private readonly object _throttleLock = new();
+    private ThrottleState _throttleState = ThrottleState.Idle;
+    private long _throttleGeneration;
     private DateTime _lastUpdate = DateTime.MinValue;
-    private static readonly TimeSpan ThrottleInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan ThrottleInterval = TimeSpan.FromMilliseconds(75);
     private CancellationTokenSource? _throttleCts;
 
     public string TitleKey => "Settings_Theme";
@@ -219,38 +230,127 @@ public partial class ThemeSettingsViewModel : ViewModelBase, ISettingsPageViewMo
     private static readonly SendOrPostCallback PostApplyPendingColor =
         static state => ((ThemeSettingsViewModel)state!).ApplyPendingColor();
 
+    private void CancelAndDisposeThrottleCtsLocked()
+    {
+        if (_throttleCts is { } cts)
+        {
+            _throttleCts = null;
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            cts.Dispose();
+        }
+    }
+
     private void ApplyPendingColor()
     {
-        if (_isDisposed || _themeManager == null) return;
+        ThemeColorKey key;
+        IndicatorColor color;
+        long gen;
+        IThemeManager? manager;
 
-        _themeManager.UpdateSingleColor(_pendingColorKey, _pendingColor);
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Disposed ||
+                _isDisposed ||
+                _themeManager == null ||
+                _throttleState != ThrottleState.PendingTrailing)
+            {
+                return;
+            }
+
+            key = _pendingColorKey;
+            color = _pendingColor;
+            gen = _throttleGeneration;
+            manager = _themeManager;
+            CancelAndDisposeThrottleCtsLocked();
+            _lastUpdate = DateTime.UtcNow;
+            _throttleState = ThrottleState.Applying;
+        }
+
+        manager.UpdateSingleColor(key, color);
+
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Applying && _throttleGeneration == gen)
+            {
+                _throttleState = ThrottleState.Idle;
+            }
+        }
     }
 
     private void ApplyColorChange(ThemeColorKey key, IndicatorColor color)
     {
-        if (_themeManager == null) return;
+        IThemeManager? manager;
+        long gen;
+        CancellationToken token;
 
-        var now = DateTime.UtcNow;
-        if (now - _lastUpdate < ThrottleInterval)
+        lock (_throttleLock)
         {
-            _pendingColorKey = key;
-            _pendingColor = color;
-            _throttleCts?.Cancel();
-            _throttleCts = new CancellationTokenSource();
-            var token = _throttleCts.Token;
-            _ = Task.Delay(ThrottleInterval, token).ContinueWith(t =>
+            if (_throttleState == ThrottleState.Disposed || _isDisposed || _themeManager == null)
             {
-                if (!t.IsCanceled && !_isDisposed && _themeManager != null)
-                {
-                    global::Avalonia.Threading.Dispatcher.UIThread.Post(PostApplyPendingColor, this);
-                }
-            }, TaskScheduler.Default);
+                return;
+            }
+
+            manager = _themeManager;
+            var now = DateTime.UtcNow;
+            if (now - _lastUpdate < ThrottleInterval)
+            {
+                _pendingColorKey = key;
+                _pendingColor = color;
+                CancelAndDisposeThrottleCtsLocked();
+                gen = ++_throttleGeneration;
+                _throttleCts = new CancellationTokenSource();
+                token = _throttleCts.Token;
+                _throttleState = ThrottleState.PendingTrailing;
+                _ = ScheduleTrailingUpdateAsync(gen, token);
+                return;
+            }
+
+            CancelAndDisposeThrottleCtsLocked();
+            gen = ++_throttleGeneration;
+            _lastUpdate = now;
+            _throttleState = ThrottleState.Applying;
+        }
+
+        manager.UpdateSingleColor(key, color);
+
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Applying && _throttleGeneration == gen)
+            {
+                _throttleState = ThrottleState.Idle;
+            }
+        }
+    }
+
+    private async Task ScheduleTrailingUpdateAsync(long generation, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(ThrottleInterval, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
             return;
         }
 
-        _throttleCts?.Cancel();
-        _lastUpdate = now;
-        _themeManager.UpdateSingleColor(key, color);
+        lock (_throttleLock)
+        {
+            if (_throttleState != ThrottleState.PendingTrailing ||
+                _throttleGeneration != generation ||
+                _isDisposed ||
+                token.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(PostApplyPendingColor, this);
     }
 
     #region Change Notification Hooks
@@ -289,7 +389,14 @@ public partial class ThemeSettingsViewModel : ViewModelBase, ISettingsPageViewMo
 
     public void RevertChanges()
     {
-        if (_isDisposed || _themeManager == null) return;
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Disposed || _isDisposed || _themeManager == null) return;
+            _throttleGeneration++;
+            CancelAndDisposeThrottleCtsLocked();
+            _throttleState = ThrottleState.Cancelled;
+        }
+
         _themeManager.SetThemeMode(_snapshotMode);
         _themeManager.ChangeTheme(_themeManager.CurrentMode == AppThemeMode.Light ? ThemeColors.Light : ThemeColors.Dark); // Restore base
 
@@ -300,15 +407,38 @@ public partial class ThemeSettingsViewModel : ViewModelBase, ISettingsPageViewMo
         }
 
         InitializeFromSnapshot();
+
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Cancelled)
+            {
+                _throttleState = ThrottleState.Idle;
+            }
+        }
     }
 
     public void ResetToDefault()
     {
-        if (_isDisposed || _themeManager == null) return;
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Disposed || _isDisposed || _themeManager == null) return;
+            _throttleGeneration++;
+            CancelAndDisposeThrottleCtsLocked();
+            _throttleState = ThrottleState.Cancelled;
+        }
+
         var preset = SelectedPreset == AppThemeMode.Dark ? ThemeColors.Dark : ThemeColors.Light;
         _themeManager.ChangeTheme(preset);
         SyncColorsFromMap(_themeManager.GetCurrentColors());
         OnPropertyChanged(nameof(IsModified));
+
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Cancelled)
+            {
+                _throttleState = ThrottleState.Idle;
+            }
+        }
     }
 
     [RelayCommand]
@@ -523,12 +653,14 @@ public partial class ThemeSettingsViewModel : ViewModelBase, ISettingsPageViewMo
 
     public void Dispose()
     {
-        if (_isDisposed) return;
-        _isDisposed = true;
-
-        _throttleCts?.Cancel();
-        _throttleCts?.Dispose();
-        _throttleCts = null;
+        lock (_throttleLock)
+        {
+            if (_throttleState == ThrottleState.Disposed || _isDisposed) return;
+            _isDisposed = true;
+            _throttleState = ThrottleState.Disposed;
+            _throttleGeneration++;
+            CancelAndDisposeThrottleCtsLocked();
+        }
 
         GC.SuppressFinalize(this);
     }

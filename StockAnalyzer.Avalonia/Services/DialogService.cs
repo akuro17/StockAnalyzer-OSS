@@ -144,6 +144,27 @@ public partial class DialogService : IDialogService
         };
     }
 
+    private static void ApplyStandardButtonTheme(Button button, bool isPrimary)
+    {
+        string key = isPrimary ? "PrimaryButtonStyle" : "SecondaryButtonStyle";
+        if (Application.Current?.TryFindResource(key, Application.Current.ActualThemeVariant, out object? resource) == true &&
+            resource is global::Avalonia.Styling.ControlTheme theme)
+        {
+            button.Theme = theme;
+            button.Margin = new Thickness(0);
+            if (!button.IsSet(global::Avalonia.Controls.Primitives.TemplatedControl.PaddingProperty))
+            {
+                button.Padding = new Thickness(12, 8);
+            }
+            return;
+        }
+
+        if (isPrimary)
+        {
+            button.Classes.Add("accent");
+        }
+    }
+
     public async Task ShowAlertAsync(string title, string message)
     {
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -160,15 +181,15 @@ public partial class DialogService : IDialogService
                 var btnOk = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_OK"] ?? "OK",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsDefault = true,
                     IsCancel = true,
                     CornerRadius = new CornerRadius(4)
                 };
-                btnOk.Classes.Add("accent");
+                ApplyStandardButtonTheme(btnOk, isPrimary: true);
 
                 var window = new Window
                 {
@@ -256,8 +277,8 @@ public partial class DialogService : IDialogService
                 var btnYes = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_Yes"] ?? "Yes",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsDefault = true,
@@ -266,16 +287,16 @@ public partial class DialogService : IDialogService
                 var btnNo = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_No"] ?? "No",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsCancel = true,
                     CornerRadius = new CornerRadius(4)
                 };
 
-                btnYes.Classes.Add("accent");
-                btnNo.Classes.Add("accent");
+                ApplyStandardButtonTheme(btnYes, isPrimary: true);
+                ApplyStandardButtonTheme(btnNo, isPrimary: false);
 
                 var window = new Window
                 {
@@ -376,8 +397,8 @@ public partial class DialogService : IDialogService
                 var btnOk = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_OK"] ?? "OK",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsDefault = true,
@@ -386,16 +407,16 @@ public partial class DialogService : IDialogService
                 var btnCancel = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_Cancel"] ?? "Cancel",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsCancel = true,
                     CornerRadius = new CornerRadius(4)
                 };
 
-                btnOk.Classes.Add("accent");
-                btnCancel.Classes.Add("accent");
+                ApplyStandardButtonTheme(btnOk, isPrimary: true);
+                ApplyStandardButtonTheme(btnCancel, isPrimary: false);
 
                 var window = new Window
                 {
@@ -623,8 +644,8 @@ public partial class DialogService : IDialogService
                 var btnOk = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_OK"] ?? "OK",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsDefault = true,
@@ -634,8 +655,8 @@ public partial class DialogService : IDialogService
                 var btnCancel = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_Cancel"] ?? "Cancel",
-                    Width = 90,
-                    Height = 36,
+                    MinWidth = 90,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsCancel = true,
@@ -643,8 +664,8 @@ public partial class DialogService : IDialogService
                     Tag = false
                 };
 
-                btnOk.Classes.Add("accent");
-                btnCancel.Classes.Add("accent");
+                ApplyStandardButtonTheme(btnOk, isPrimary: true);
+                ApplyStandardButtonTheme(btnCancel, isPrimary: false);
 
                 var window = new Window
                 {
@@ -1697,8 +1718,8 @@ public partial class DialogService : IDialogService
                 var btnAuto = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_AutoSetup"] ?? "Automatic Setup (Recommended)",
-                    Width = 200,
-                    Height = 36,
+                    MinWidth = 200,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsDefault = true,
@@ -1707,8 +1728,8 @@ public partial class DialogService : IDialogService
                 var btnManual = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_ConfigureManually"] ?? "Configure Manually",
-                    Width = 140,
-                    Height = 36,
+                    MinWidth = 140,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     CornerRadius = new CornerRadius(4)
@@ -1716,17 +1737,17 @@ public partial class DialogService : IDialogService
                 var btnCancel = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_Cancel"] ?? "Cancel",
-                    Width = 100,
-                    Height = 36,
+                    MinWidth = 100,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsCancel = true,
                     CornerRadius = new CornerRadius(4)
                 };
 
-                btnAuto.Classes.Add("accent");
-                btnManual.Classes.Add("accent");
-                btnCancel.Classes.Add("accent");
+                ApplyStandardButtonTheme(btnAuto, isPrimary: true);
+                ApplyStandardButtonTheme(btnManual, isPrimary: true);
+                ApplyStandardButtonTheme(btnCancel, isPrimary: false);
 
                 var title = LocalizationManager.Instance["PythonSetup_Title"] ?? "Python Setup";
                 var message = LocalizationManager.Instance["PythonSetup_Message"] ?? "Python environment is not configured.";
@@ -1859,14 +1880,14 @@ public partial class DialogService : IDialogService
                  var btnOk = new Button
                  {
                      Content = LocalizationManager.Instance["Btn_OK"] ?? "OK",
-                     Width = 90,
-                     Height = 36,
+                     MinWidth = 90,
+                     MinHeight = 36,
                      VerticalContentAlignment = VerticalAlignment.Center,
                      HorizontalContentAlignment = HorizontalAlignment.Center,
                      IsDefault = true,
                      CornerRadius = new CornerRadius(4)
                  };
-                 btnOk.Classes.Add("accent");
+                 ApplyStandardButtonTheme(btnOk, isPrimary: true);
 
                  var title = LocalizationManager.Instance["PythonSetup_Manual_Title"] ?? "Manual Setup Instructions";
 
@@ -1953,8 +1974,8 @@ public partial class DialogService : IDialogService
                 var btnAuto = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_AutoUpdate"] ?? "Update Automatically",
-                    Width = 200,
-                    Height = 36,
+                    MinWidth = 200,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsDefault = true,
@@ -1965,7 +1986,7 @@ public partial class DialogService : IDialogService
                     Content = LocalizationManager.Instance["Btn_ConfigureManually"] ?? "Configure Manually",
                     MinWidth = ManualButtonMinWidth,
                     Padding = new Thickness(ManualButtonHorizontalPadding, 0),
-                    Height = 36,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     CornerRadius = new CornerRadius(4)
@@ -1973,17 +1994,17 @@ public partial class DialogService : IDialogService
                 var btnCancel = new Button
                 {
                     Content = LocalizationManager.Instance["Btn_Cancel"] ?? "Cancel",
-                    Width = 100,
-                    Height = 36,
+                    MinWidth = 100,
+                    MinHeight = 36,
                     VerticalContentAlignment = VerticalAlignment.Center,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     IsCancel = true,
                     CornerRadius = new CornerRadius(4)
                 };
 
-                btnAuto.Classes.Add("accent");
-                btnManual.Classes.Add("accent");
-                btnCancel.Classes.Add("accent");
+                ApplyStandardButtonTheme(btnAuto, isPrimary: true);
+                ApplyStandardButtonTheme(btnManual, isPrimary: true);
+                ApplyStandardButtonTheme(btnCancel, isPrimary: false);
 
                 var title = LocalizationManager.Instance["PythonUpdate_Title"] ?? "Python Library Update";
                 var message = LocalizationManager.Instance["PythonUpdate_Message"] ?? "Python environment is configured. Would you like to check for and install updates for the required Python libraries?";
@@ -2100,14 +2121,14 @@ public partial class DialogService : IDialogService
                  var btnOk = new Button
                  {
                      Content = LocalizationManager.Instance["Btn_OK"] ?? "OK",
-                     Width = 90,
-                     Height = 36,
+                     MinWidth = 90,
+                     MinHeight = 36,
                      VerticalContentAlignment = VerticalAlignment.Center,
                      HorizontalContentAlignment = HorizontalAlignment.Center,
                      IsDefault = true,
                      CornerRadius = new CornerRadius(4)
                  };
-                 btnOk.Classes.Add("accent");
+                 ApplyStandardButtonTheme(btnOk, isPrimary: true);
 
                  var title = LocalizationManager.Instance["PythonUpdate_Manual_Title"] ?? "Manual Update Instructions";
 

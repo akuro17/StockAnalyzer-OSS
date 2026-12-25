@@ -45,24 +45,14 @@ namespace StockAnalyzer.Avalonia.Tests.Views.Notes;
 /// across the whole Notes test suite). IDispatcherService uses the project-wide
 /// StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService.
 /// </summary>
+[Collection("LocalizationSharedState")]
 public class NoteTimelineView_UnifiedSearchTests
 {
     [AvaloniaFact]
     public async Task NDB06_GroupedHeadlessSearchStatusLayout()
     {
-        // Use the same disposable renderer/font scope as the existing NT04 rendered regression.
-        // The default headless glyph stub must not enter caches used by a later Skia raster test.
-        var locatorType = typeof(AvaloniaLocator);
-        var enterScope = locatorType.GetMethod("EnterScope");
-        Assert.NotNull(enterScope);
-        using var rendererScope = Assert.IsAssignableFrom<IDisposable>(enterScope.Invoke(null, null));
-        global::Avalonia.Skia.SkiaPlatform.Initialize();
-        var locator = locatorType.GetProperty("CurrentMutable")!.GetValue(null);
-        var fontBackendType = typeof(FontManager).Assembly.GetType("Avalonia.Platform.IFontManagerImpl", throwOnError: true)!;
-        var fontBackend = locatorType.GetMethod("GetService")!.Invoke(locator, [fontBackendType]);
-        var fontManager = Assert.IsType<FontManager>(Activator.CreateInstance(typeof(FontManager), [fontBackend]));
-        using var localFonts = fontManager as IDisposable;
-        locatorType.GetMethod("BindToSelf")!.MakeGenericMethod(typeof(FontManager)).Invoke(locator, [fontManager]);
+        // Use the same disposable renderer/font/text-shaper scope as NT04V so HeadlessGlyphRunStub cannot leak into Skia raster rendering.
+        using var rendererScope = SkiaHeadlessRenderScope.Enter();
 
         string folder = Path.Combine(Path.GetTempPath(), "sa_ndb06_layout_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);

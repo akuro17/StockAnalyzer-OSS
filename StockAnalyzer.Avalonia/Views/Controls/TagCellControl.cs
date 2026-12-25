@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
+using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
 using StockAnalyzer.Avalonia.Common;
 
@@ -12,8 +13,18 @@ namespace StockAnalyzer.Avalonia.Views.Controls
 {
     public class TagCellControl : UserControl
     {
+        private const double BaseMetricFontSize = 12.0;
+        private const double ChipCornerRadius = 8.0;
+        private const double ChipSpacing = 4.0;
+        private const double ChipChromeWidth = 10.0;
+        private const double AsciiCharWidth = 7.0;
+        private const double WideCharWidth = 14.0;
+        private const double AddButtonReserveWidth = 24.0;
+        private const double MinimumAvailableWidth = 50.0;
+        private const double MinimumClippedChipWidth = 20.0;
+
         private readonly DockPanel _container;
-        private readonly WrapPanel _wrapPanel;
+        private readonly StackPanel _chipsPanel;
         private readonly Button _addBtn;
         private System.Collections.Specialized.INotifyCollectionChanged? _activeCollection;
         private readonly System.Collections.Specialized.NotifyCollectionChangedEventHandler? _collectionChangedHandler;
@@ -40,7 +51,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
             {
                 var border = new Border
                 {
-                    CornerRadius = new CornerRadius(10),
+                    CornerRadius = new CornerRadius(ChipCornerRadius),
                     BorderThickness = new Thickness(1),
                     Margin = new Thickness(2),
                     Padding = new Thickness(6, 1, 6, 1)
@@ -75,9 +86,10 @@ namespace StockAnalyzer.Avalonia.Views.Controls
             _addBtn.Bind(Button.ForegroundProperty, _addBtn.GetResourceObservable("Brush.Text.Secondary"));
             DockPanel.SetDock(_addBtn, Dock.Right);
 
-            _wrapPanel = new WrapPanel
+            _chipsPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
+                Spacing = 4,
                 VerticalAlignment = VerticalAlignment.Center
             };
 
@@ -109,7 +121,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
             {
                 var border = new Border
                 {
-                    CornerRadius = new CornerRadius(10),
+                    CornerRadius = new CornerRadius(ChipCornerRadius),
                     BorderThickness = new Thickness(1),
                     Margin = new Thickness(2),
                     Padding = new Thickness(6, 1, 6, 1)
@@ -220,18 +232,18 @@ namespace StockAnalyzer.Avalonia.Views.Controls
             _addBtn.Flyout = flyout;
 
             _container.Children.Add(_addBtn);
-            _container.Children.Add(_wrapPanel);
+            _container.Children.Add(_chipsPanel);
             Content = _container;
 
             _collectionChangedHandler = (s, e) =>
             {
                 var vm = DataContext as WatchlistItemViewModel;
-                double w = _wrapPanel.Bounds.Width;
+                double w = _chipsPanel.Bounds.Width;
                 if (double.IsNaN(w) || w <= 0) w = 100;
                 RebuildChips(vm, w);
             };
 
-            _wrapPanel.SizeChanged += (s, e) =>
+            _chipsPanel.SizeChanged += (s, e) =>
             {
                 var vm = DataContext as WatchlistItemViewModel;
                 RebuildChips(vm, e.NewSize.Width);
@@ -247,7 +259,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                         if (e.PropertyName == "DetailFontSize")
                         {
                             var vm = DataContext as WatchlistItemViewModel;
-                            double w = _wrapPanel.Bounds.Width;
+                            double w = _chipsPanel.Bounds.Width;
                             if (double.IsNaN(w) || w <= 0) w = Bounds.Width;
                             if (double.IsNaN(w) || w <= 0) w = 100;
                             RebuildChips(vm, w);
@@ -275,7 +287,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                 _activeCollection.CollectionChanged += _collectionChangedHandler;
             }
 
-            double w = _wrapPanel.Bounds.Width;
+            double w = _chipsPanel.Bounds.Width;
             if (double.IsNaN(w) || w <= 0) w = 100;
             RebuildChips(vm, w);
         }
@@ -298,7 +310,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
         {
             if (vm == null || vm.TagsList == null || vm.TagsList.Count == 0)
             {
-                foreach (var child in _wrapPanel.Children)
+                foreach (var child in _chipsPanel.Children)
                 {
                     child.IsVisible = false;
                 }
@@ -307,27 +319,28 @@ namespace StockAnalyzer.Avalonia.Views.Controls
 
             var tags = vm.TagsList;
 
-            double currentFontSize = 12.0;
+            double currentFontSize = FontDefaults.Detail;
             if (Application.Current!.Resources.TryGetResource("DetailFontSize", Application.Current.ActualThemeVariant, out var resObj) && resObj is double dVal)
             {
                 currentFontSize = dVal;
             }
-            double fontSizeScale = currentFontSize / 12.0;
+            double fontSizeScale = currentFontSize / BaseMetricFontSize;
 
-            double availableWidth = cellWidth - 25;
-            if (availableWidth <= 0) availableWidth = 50;
+            double availableWidth = cellWidth - AddButtonReserveWidth;
+            if (availableWidth <= 0) availableWidth = MinimumAvailableWidth;
 
             int fitCount = 0;
             double currentWidth = 0;
-            double badgeWidth = 28 * fontSizeScale;
+            int maxOverflowDigits = tags.Count > 1 ? (tags.Count - 1).ToString().Length : 1;
+            double badgeWidth = ChipSpacing + (ChipChromeWidth + AsciiCharWidth * (1 + maxOverflowDigits)) * fontSizeScale;
 
             for (int i = 0; i < tags.Count; i++)
             {
-                double chipWidth = 10 * fontSizeScale;
+                double chipWidth = (i > 0 ? ChipSpacing : 0) + ChipChromeWidth * fontSizeScale;
                 string tag = tags[i];
                 for (int charIdx = 0; charIdx < tag.Length; charIdx++)
                 {
-                    chipWidth += ((tag[charIdx] < 256) ? 7.0 : 14.0) * fontSizeScale;
+                    chipWidth += ((tag[charIdx] < 256) ? AsciiCharWidth : WideCharWidth) * fontSizeScale;
                 }
 
                 double neededWidth = currentWidth + chipWidth;
@@ -351,15 +364,20 @@ namespace StockAnalyzer.Avalonia.Views.Controls
             if (fitCount == 0) fitCount = 1;
             if (fitCount > tags.Count) fitCount = tags.Count;
 
+            bool constrainSingleOverflowChip = fitCount == 1 && fitCount < tags.Count;
+            int actualOverflowChars = fitCount < tags.Count ? 1 + (tags.Count - fitCount).ToString().Length : 0;
+            double actualBadgeWidth = ChipSpacing + (ChipChromeWidth + AsciiCharWidth * actualOverflowChars) * fontSizeScale;
+            double singleChipMaxWidth = Math.Max(MinimumClippedChipWidth, availableWidth - actualBadgeWidth);
+
             int childIdx = 0;
 
             for (int i = 0; i < fitCount; i++)
             {
                 Border border;
                 TextBlock text;
-                if (childIdx < _wrapPanel.Children.Count)
+                if (childIdx < _chipsPanel.Children.Count)
                 {
-                    border = (Border)_wrapPanel.Children[childIdx];
+                    border = (Border)_chipsPanel.Children[childIdx];
                     text = (TextBlock)border.Child;
                     border.IsVisible = true;
                     text.Text = tags[i];
@@ -381,8 +399,20 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                     text.Bind(TextBlock.FontSizeProperty, text.GetResourceObservable("DetailFontSize"));
 
                     border.Child = text;
-                    _wrapPanel.Children.Add(border);
+                    _chipsPanel.Children.Add(border);
                 }
+
+                if (constrainSingleOverflowChip && i == 0)
+                {
+                    border.MaxWidth = singleChipMaxWidth;
+                    text.TextTrimming = TextTrimming.CharacterEllipsis;
+                }
+                else
+                {
+                    border.MaxWidth = double.PositiveInfinity;
+                    text.TextTrimming = TextTrimming.None;
+                }
+
                 childIdx++;
             }
 
@@ -390,9 +420,9 @@ namespace StockAnalyzer.Avalonia.Views.Controls
             {
                 Border badgeBorder;
                 TextBlock badgeText;
-                if (childIdx < _wrapPanel.Children.Count)
+                if (childIdx < _chipsPanel.Children.Count)
                 {
-                    badgeBorder = (Border)_wrapPanel.Children[childIdx];
+                    badgeBorder = (Border)_chipsPanel.Children[childIdx];
                     badgeText = (TextBlock)badgeBorder.Child;
                     badgeBorder.IsVisible = true;
                     badgeText.Text = $"+{tags.Count - fitCount}";
@@ -414,17 +444,20 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                     badgeText.Bind(TextBlock.FontSizeProperty, badgeText.GetResourceObservable("DetailFontSize"));
 
                     badgeBorder.Child = badgeText;
-                    _wrapPanel.Children.Add(badgeBorder);
+                    _chipsPanel.Children.Add(badgeBorder);
                 }
+
+                badgeBorder.MaxWidth = double.PositiveInfinity;
+                badgeText.TextTrimming = TextTrimming.None;
                 childIdx++;
             }
 
-            for (int i = childIdx; i < _wrapPanel.Children.Count; i++)
+            for (int i = childIdx; i < _chipsPanel.Children.Count; i++)
             {
-                _wrapPanel.Children[i].IsVisible = false;
+                _chipsPanel.Children[i].IsVisible = false;
             }
-            _wrapPanel.InvalidateMeasure();
-            _wrapPanel.InvalidateArrange();
+            _chipsPanel.InvalidateMeasure();
+            _chipsPanel.InvalidateArrange();
             _container.InvalidateMeasure();
             _container.InvalidateArrange();
         }

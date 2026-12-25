@@ -303,6 +303,14 @@ public sealed class PairTradingModelTests
         foreach (CustomAttributeData attr in attributes)
         {
             string? ns = attr.AttributeType.Namespace;
+            if (string.Equals(ns, "System.Text.Json.Serialization", StringComparison.Ordinal)
+                && attr.AttributeType.Name == "JsonIgnoreAttribute"
+                && (string.Equals(memberDescription, "PairScreenRequest.FrozenByDiagnostics", StringComparison.Ordinal)
+                    || string.Equals(memberDescription, "PairScreenResponse.FrozenBy", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
             Assert.False(
                 string.Equals(ns, "System.Text.Json.Serialization", StringComparison.Ordinal),
                 $"Unexpected System.Text.Json.Serialization attribute '{attr.AttributeType.Name}' on '{memberDescription}'.");

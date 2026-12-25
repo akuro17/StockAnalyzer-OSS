@@ -20,7 +20,7 @@
         <vm:PredictionModelsViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <!-- The window size the models are checked against; it is changed in Settings > AI Predictions. -->
@@ -37,7 +37,7 @@
             <Border Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <TextBlock Text="{l:Localize Settings_ModelGenerations_Title}" FontWeight="Bold"/>
                     <TextBlock Text="{l:Localize Settings_ModelGenerations_Description}"
                                TextWrapping="Wrap"/>
@@ -59,8 +59,8 @@
                                      A header row names the group of models that can form one ensemble. -->
                                 <Panel>
                                 <TextBlock Text="{Binding HeaderText}" IsVisible="{Binding IsHeader}" FontWeight="Bold"
-                                           Foreground="{DynamicResource Brush.Accent.Primary}" Margin="6,6,6,2" TextWrapping="Wrap"/>
-                                <Border Padding="6,3" IsVisible="{Binding IsItem}" HorizontalAlignment="Stretch" ToolTip.Tip="{Binding Tooltip}">
+                                           Foreground="{DynamicResource Brush.Accent.Primary}" Margin="8,8,8,4" TextWrapping="Wrap"/>
+                                <Border AutomationProperties.AutomationId="PredictionModels_GenerationRowBorder" Padding="8,4" IsVisible="{Binding IsItem}" HorizontalAlignment="Stretch" ToolTip.Tip="{Binding Tooltip}">
                                     <Border.ContextMenu>
                                         <ContextMenu>
                                             <MenuItem Header="{l:Localize Settings_ModelGenerations_Rename}"
@@ -122,7 +122,7 @@
             <Border Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <TextBlock Text="{l:Localize Settings_Ensemble_Title}" FontWeight="Bold"/>
                     <TextBlock Text="{l:Localize Settings_Ensemble_Description}" TextWrapping="Wrap"/>
                     <ListBox ItemsSource="{Binding EnsembleMembers}" SelectedItem="{Binding SelectedEnsembleMember}" MaxHeight="200">
@@ -160,7 +160,7 @@
             <Border Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <TextBlock Text="{l:Localize ModelAnalysis_DetailsTitle}" FontWeight="Bold"/>
                     <TextBlock Text="{Binding ImportanceTitle}" FontSize="{DynamicResource BaseFontSize}"/>
                     <TextBlock Text="{Binding ImportanceStatus}" TextWrapping="Wrap"/>

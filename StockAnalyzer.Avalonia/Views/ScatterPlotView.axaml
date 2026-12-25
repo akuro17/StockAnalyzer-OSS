@@ -25,7 +25,7 @@
         <Style Selector="Button.toolbar-btn">
             <Setter Property="Theme" Value="{DynamicResource InactiveModeButtonStyle}"/>
             <Setter Property="Height" Value="{DynamicResource ScatterToolbarControlHeight}"/>
-            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Padding" Value="12,0"/>
             <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -65,7 +65,7 @@
         <Style Selector="ToggleButton.toolbar-btn">
             <Setter Property="Theme" Value="{DynamicResource ChartToggleButtonStyle}"/>
             <Setter Property="Height" Value="{DynamicResource ScatterToolbarControlHeight}"/>
-            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Padding" Value="12,0"/>
             <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -94,7 +94,7 @@
 
     <Grid RowDefinitions="Auto,*">
         <!-- Toolbar -->
-        <Border Grid.Row="0" Padding="8,6" Background="{DynamicResource Brush.Background.Primary}"
+        <Border Grid.Row="0" Padding="8,4" Background="{DynamicResource Brush.Background.Primary}"
                 BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.Border.Primary}">
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <!-- Mode Switch Buttons -->
@@ -142,7 +142,6 @@
                     <!-- Register scatter metrics: Settings > Theme > Button colours through the secondary button theme -->
                     <Button AutomationProperties.AutomationId="Scatter_RegisterMetricsButton"
                             Theme="{DynamicResource SecondaryButtonStyle}"
-                            Foreground="{DynamicResource Brush.Button.Text}"
                             Width="{StaticResource ScatterToolbarControlHeight}"
                             Height="{StaticResource ScatterToolbarControlHeight}"
                             Padding="0"

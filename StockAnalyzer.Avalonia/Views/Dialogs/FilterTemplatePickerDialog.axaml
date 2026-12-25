@@ -13,7 +13,7 @@
         Title="{l:Localize Window_FilterTemplatePicker_Title}"
         Width="420" Height="480"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
         TransparencyLevelHint="AcrylicBlur"
         ExtendClientAreaToDecorationsHint="True">
@@ -61,7 +61,7 @@
         </Grid>
 
         <!-- List of templates -->
-        <ScrollViewer Grid.Row="2" Margin="20,4,20,0" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Row="2" AllowAutoHide="False" Margin="20,4,20,0" VerticalScrollBarVisibility="Auto">
             <ListBox ItemsSource="{Binding Templates}"
                      SelectedItem="{Binding SelectedTemplate}"
                      Background="Transparent"
@@ -69,7 +69,7 @@
                 <ListBox.Styles>
                     <Style Selector="ListBoxItem">
                         <Setter Property="Padding" Value="4"/>
-                        <Setter Property="Margin" Value="0,1"/>
+                        <Setter Property="Margin" Value="0"/>
                     </Style>
                     <Style Selector="ListBoxItem:selected TextBlock">
                         <Setter Property="FontWeight" Value="SemiBold"/>
@@ -78,7 +78,7 @@
                 <ListBox.ItemTemplate>
                     <DataTemplate>
                         <Grid ColumnDefinitions="Auto, *, Auto, Auto, Auto"
-                              Margin="4,2"
+                              Margin="4"
                               Background="Transparent"
                               ToolTip.Tip="{Binding Converter={StaticResource FilterTemplatePreviewConverter}}">
                             <Button Grid.Column="0"
@@ -90,7 +90,7 @@
                                 <PathIcon Data="{x:Static c:SharedIconGeometries.Info}" Width="14" Height="14" Foreground="{DynamicResource Brush.Button.Text}"/>
                                 <Button.Flyout>
                                     <Flyout Placement="Right">
-                                        <Border MaxWidth="280" Padding="10">
+                                        <Border MaxWidth="280" Padding="12">
                                             <TextBlock Text="{Binding Converter={StaticResource FilterTemplatePreviewConverter}}"
                                                        TextWrapping="Wrap"
                                                        Foreground="{DynamicResource Brush.Text.Primary}"/>

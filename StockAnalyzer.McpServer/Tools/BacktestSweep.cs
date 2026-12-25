@@ -14,7 +14,8 @@ using StockAnalyzer.McpServer.Limits;
 namespace StockAnalyzer.McpServer.Tools;
 
 /// <summary>What a swept run keeps: its report (null when the run produced none), whether it evaluated no stored bar at all (no bar of the period, which the engine does not treat as an error), the evaluated sample count, and how completely the comparison symbols cover the period.</summary>
-internal sealed record SweepRun(BacktestReport? Report, bool NoEvaluatedBars, int SampleCount = 0, bool OpenPositionAtEnd = false, ImmutableArray<BacktestComparisonCoverage> ComparisonCoverage = default);
+internal sealed record SweepRun(BacktestReport? Report, bool NoEvaluatedBars, int SampleCount = 0, bool OpenPositionAtEnd = false, ImmutableArray<BacktestComparisonCoverage> ComparisonCoverage = default,
+    ImmutableArray<PeriodComparisonEvidence> PeriodEvidence = default);
 
 /// <summary>One run of a sweep: the combination of the grid and the first and last evaluated day.</summary>
 internal readonly record struct SweepItem(int Combination, DateOnly Start, DateOnly End);
@@ -150,6 +151,7 @@ internal sealed class BacktestSweep
             try
             {
                 boundConditions[index] = _conditions.Bind(ToElement(BacktestParameterGrid.Substitute(conditions, byName)!), ConditionsArgument, timeFrame);
+                RunBacktestTool.RequireDailyRequest(arguments, timeFrame, BacktestConditionValidator.ActiveSides(boundConditions[index].Tree));
                 boundSettings[index] = fixedSettings
                     ?? BacktestSettingsBinder.Bind(ToElement(BacktestParameterGrid.Substitute(settings, byName)!), timeFrame);
             }
@@ -287,7 +289,7 @@ internal sealed class BacktestSweep
         try
         {
             IReadOnlyList<SweepRun> runs = await _gateway
-                .RunBacktestBatchAsync(snapshots, _limits.OptimizationDegreeOfParallelism, artifact => new SweepRun(artifact.Report, artifact.Result.IsInsufficientData || artifact.Metadata.SampleCount == 0, artifact.Metadata.SampleCount, BacktestOpenPosition.IsOpenAtEnd(artifact.Result), artifact.Result.ComparisonCoverage), cancellationToken)
+                .RunBacktestBatchAsync(snapshots, _limits.OptimizationDegreeOfParallelism, artifact => new SweepRun(artifact.Report, artifact.Result.IsInsufficientData || artifact.Metadata.SampleCount == 0, artifact.Metadata.SampleCount, BacktestOpenPosition.IsOpenAtEnd(artifact.Result), artifact.Result.ComparisonCoverage, artifact.Result.PeriodEvidence), cancellationToken)
                 .ConfigureAwait(false);
             return runs.ToArray();
         }

@@ -127,7 +127,10 @@ internal sealed record McpCommandLineResult(
     bool EnableNotesWrite = false,
     bool EnablePortfolioWrite = false,
     bool EnableChartExport = false,
-    bool EnableDrawingsWrite = false);
+    bool EnableDrawingsWrite = false)
+{
+    public bool EnableWatchlistWrite { get; init; }
+}
 
 /// <summary>
 /// Reads the command-line arguments. A pure function: it touches no stream and starts nothing, so it can run before the
@@ -147,6 +150,7 @@ internal static class McpCommandLine
     public const string EnableNotesWriteToken = "--enable-notes-write";
     public const string EnablePortfolioWriteToken = "--enable-portfolio-write";
     public const string EnableChartExportToken = "--enable-chart-export";
+    public const string EnableWatchlistWriteToken = "--enable-watchlist-write";
     public const string EnableDrawingsWriteToken = "--enable-drawings-write";
     public const string ToolsetToken = McpToolsetProfiles.ToolsetToken;
     public const string ResponseFormatToken = McpToolsetProfiles.ResponseFormatToken;
@@ -188,6 +192,7 @@ internal static class McpCommandLine
         bool enableNotesWrite = false;
         bool enablePortfolioWrite = false;
         bool enableChartExport = false;
+        bool enableWatchlistWrite = false;
         bool enableDrawingsWrite = false;
         bool compactDefaults = false;
         bool? progressiveDiscovery = null;
@@ -295,6 +300,10 @@ internal static class McpCommandLine
             else if (string.Equals(token, EnableChartExportToken, StringComparison.Ordinal))
             {
                 enableChartExport = true;
+            }
+            else if (string.Equals(token, EnableWatchlistWriteToken, StringComparison.Ordinal))
+            {
+                enableWatchlistWrite = true;
             }
             else if (string.Equals(token, EnableDrawingsWriteToken, StringComparison.Ordinal))
             {
@@ -407,7 +416,7 @@ internal static class McpCommandLine
             enableNotesWrite,
             enablePortfolioWrite,
             enableChartExport,
-            enableDrawingsWrite);
+            enableDrawingsWrite) { EnableWatchlistWrite = enableWatchlistWrite };
     }
 
     private static McpCommandLineResult ParseExportCharts(string[] args)

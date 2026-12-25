@@ -135,7 +135,7 @@
 
                     <!-- Tab: Scope (population + all run settings) -->
                     <TabItem Header="{l:Localize TrainingWizard_Section_Scope}">
-                    <StackPanel Spacing="20" Margin="0,10,0,0">
+                    <StackPanel Spacing="20" Margin="0,12,0,0">
                         <!-- Group Header: Basic Settings -->
                         <TextBlock Text="{l:Localize TrainingWizard_Header_BasicSettings}" Classes="groupHeader"/>
 
@@ -185,17 +185,17 @@
                             <Border Grid.Column="1" Classes="card">
                                 <StackPanel Spacing="12">
                                     <TextBlock Text="{l:Localize TrainingWizard_Section_Period}" Classes="sectionHeader"/>
-                                    <StackPanel Spacing="6">
+                                    <StackPanel Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_StartDate}" Classes="fieldLabel"/>
                                         <CalendarDatePicker Classes="isoDate isoDateHint" SelectedDate="{Binding StartDate, Mode=TwoWay}"
-                                                             Height="36" HorizontalAlignment="Stretch"
+                                                             MinHeight="36" HorizontalAlignment="Stretch"
                                                              Background="{DynamicResource Brush.Background.Tertiary}"
                                                              BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
-                                    <StackPanel Spacing="6">
+                                    <StackPanel Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_EndDate}" Classes="fieldLabel"/>
                                         <CalendarDatePicker Classes="isoDate isoDateHint" SelectedDate="{Binding EndDate, Mode=TwoWay}"
-                                                             Height="36" HorizontalAlignment="Stretch"
+                                                             MinHeight="36" HorizontalAlignment="Stretch"
                                                              Background="{DynamicResource Brush.Background.Tertiary}"
                                                              BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
@@ -217,11 +217,11 @@
                                     <TextBlock Text="{Binding JobLimitNoticeDisplay}" IsVisible="{Binding HasJobLimitNotice}" TextWrapping="Wrap"
                                                FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"
                                                AutomationProperties.AutomationId="TrainingWizard_SampleLimitNotice"/>
-                                    <StackPanel Spacing="6">
+                                    <StackPanel Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_Timeframe}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableTimeframes}"
                                                   SelectedItem="{Binding SelectedTimeframe, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
                                             <ComboBox.ItemTemplate>
@@ -231,11 +231,11 @@
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
                                     </StackPanel>
-                                    <StackPanel Spacing="6" IsVisible="{Binding IsManifestRelevant}">
+                                    <StackPanel Spacing="8" IsVisible="{Binding IsManifestRelevant}">
                                         <TextBlock Text="{l:Localize TrainingWizard_SourceManifest}" Classes="fieldLabel"/>
                                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <TextBox Grid.Column="0" Text="{Binding SourceManifestPath, Mode=TwoWay}" Height="36"/>
-                                            <Button Grid.Column="1" Content="{l:Localize TrainingWizard_BrowseManifest}" Click="OnBrowseManifestClick" Height="36"/>
+                                            <TextBox Grid.Column="0" Text="{Binding SourceManifestPath, Mode=TwoWay}" MinHeight="36"/>
+                                            <Button Grid.Column="1" Content="{l:Localize TrainingWizard_BrowseManifest}" Click="OnBrowseManifestClick" MinHeight="36"/>
                                         </Grid>
                                         <TextBlock Text="{l:Localize TrainingWizard_ManifestRequired}" IsVisible="{Binding IsManifestMissing}"
                                                    TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text.Secondary}"
@@ -257,11 +257,11 @@
                                     </Grid.RowDefinitions>
 
                                     <!-- Row 0: Prediction Type | Framework -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="6">
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_TargetType}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableTargetTypes}"
                                                   SelectedItem="{Binding SelectedTargetType, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
                                             <ComboBox.ItemTemplate>
@@ -271,11 +271,11 @@
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
                                     </StackPanel>
-                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="6" IsEnabled="{Binding HasFrameworkChoice}">
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="8" IsEnabled="{Binding HasFrameworkChoice}">
                                         <TextBlock Text="{l:Localize TrainingWizard_Framework}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding SelectableFrameworks}"
                                                   SelectedItem="{Binding SelectedFramework, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
                                             <ComboBox.ItemTemplate>
@@ -287,19 +287,19 @@
                                     </StackPanel>
 
                                     <!-- Row 1: Architecture & Storage Mode -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="6" IsEnabled="{Binding HasArchitectureChoice}">
+                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="8" IsEnabled="{Binding HasArchitectureChoice}">
                                         <TextBlock Text="{l:Localize TrainingWizard_Architecture}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableArchitectures}"
                                                   SelectedItem="{Binding SelectedArchitecture, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="6">
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_StorageMode}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableStorageModes}"
                                                   SelectedItem="{Binding SelectedStorageMode, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
                                             <ComboBox.ItemTemplate>
@@ -311,12 +311,12 @@
                                     </StackPanel>
 
                                     <!-- Row 2: Model Display Name (Optional) -->
-                                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="6">
+                                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_CustomDisplayName}" Classes="fieldLabel"/>
                                         <TextBox Text="{Binding ModelDisplayName, Mode=TwoWay}"
                                                  Watermark="{l:Localize TrainingWizard_CustomDisplayName_Watermark}"
                                                  MaxLength="{Binding MaxModelDisplayNameLength}"
-                                                 Height="36"/>
+                                                 MinHeight="36"/>
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>
@@ -327,19 +327,19 @@
                             <StackPanel Spacing="8">
                                 <TextBlock Text="{l:Localize TrainingWizard_Section_Input}" Classes="sectionHeader"/>
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
-                                    <StackPanel Grid.Column="0" Spacing="6">
+                                    <StackPanel Grid.Column="0" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_WindowSize}" Classes="fieldLabel"/>
                                         <NumericUpDown Value="{Binding WindowSize}" Minimum="1" Increment="1" FormatString="F0"
                                                        ClipValueToMinMax="True"
-                                                       Height="36" HorizontalContentAlignment="Right"
+                                                       MinHeight="36" HorizontalContentAlignment="Right"
                                                        Background="{DynamicResource Brush.Background.Tertiary}"
                                                        BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
+                                    <StackPanel Grid.Column="1" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_Horizon}" Classes="fieldLabel"/>
                                         <NumericUpDown Value="{Binding Horizon}" Minimum="0" Increment="1" FormatString="F0"
                                                        ClipValueToMinMax="True"
-                                                       Height="36" HorizontalContentAlignment="Right"
+                                                       MinHeight="36" HorizontalContentAlignment="Right"
                                                        Background="{DynamicResource Brush.Background.Tertiary}"
                                                        BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
@@ -366,11 +366,11 @@
                                     </Grid.RowDefinitions>
 
                                     <!-- Row 0: Training Start Mode -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="6" IsEnabled="{Binding HasInitializationChoice}">
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="8" IsEnabled="{Binding HasInitializationChoice}">
                                         <TextBlock Text="{l:Localize TrainingWizard_InitializationMode}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableInitializationModes}"
                                                   SelectedItem="{Binding SelectedInitializationMode, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
                                             <ComboBox.ItemTemplate>
@@ -382,19 +382,19 @@
                                     </StackPanel>
 
                                     <!-- Row 1: Checkpoint Path (Resume/FineTune) | Parent Model ID (FineTune) -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="6" IsVisible="{Binding IsTransferMode}">
+                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="8" IsVisible="{Binding IsTransferMode}">
                                         <TextBlock Text="{l:Localize TrainingWizard_CheckpointPath}" Classes="fieldLabel"/>
-                                        <TextBox Text="{Binding CheckpointPath, Mode=TwoWay}" Height="36"/>
+                                        <TextBox Text="{Binding CheckpointPath, Mode=TwoWay}" MinHeight="36"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="6" IsVisible="{Binding IsFineTuneMode}">
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="8" IsVisible="{Binding IsFineTuneMode}">
                                         <TextBlock Text="{l:Localize TrainingWizard_ParentModelId}" Classes="fieldLabel"/>
-                                        <TextBox Text="{Binding ParentModelId, Mode=TwoWay}" Height="36"/>
+                                        <TextBox Text="{Binding ParentModelId, Mode=TwoWay}" MinHeight="36"/>
                                     </StackPanel>
 
                                     <!-- Row 2: Freeze Paths (FineTune on PyTorch) -->
-                                    <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Spacing="6" IsVisible="{Binding CanFreezeModules}">
+                                    <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Spacing="8" IsVisible="{Binding CanFreezeModules}">
                                         <TextBlock Text="{l:Localize TrainingWizard_FreezePaths}" Classes="fieldLabel"/>
-                                        <TextBox Text="{Binding FreezePathsText, Mode=TwoWay}" Height="36"/>
+                                        <TextBox Text="{Binding FreezePathsText, Mode=TwoWay}" MinHeight="36"/>
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>
@@ -410,30 +410,30 @@
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
                                     <!-- Row 0: NSplits | Gap -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="6">
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_NSplits}" Classes="fieldLabel"/>
                                         <NumericUpDown Value="{Binding NSplits}" Minimum="2" Increment="1" FormatString="F0"
                                                        ClipValueToMinMax="True"
-                                                       Height="36" HorizontalContentAlignment="Right"
+                                                       MinHeight="36" HorizontalContentAlignment="Right"
                                                        Background="{DynamicResource Brush.Background.Tertiary}"
                                                        BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="6">
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_Gap}" Classes="fieldLabel"/>
                                         <NumericUpDown Value="{Binding Gap}" Minimum="0" Increment="1" FormatString="F0"
                                                        ClipValueToMinMax="True"
                                                        Watermark="{l:Localize TrainingWizard_Optional_Watermark}"
-                                                       Height="36" HorizontalContentAlignment="Right"
+                                                       MinHeight="36" HorizontalContentAlignment="Right"
                                                        Background="{DynamicResource Brush.Background.Tertiary}"
                                                        BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
                                     <!-- Row 1: OosTailDays -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="6">
+                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_OosTailDays}" Classes="fieldLabel"/>
                                         <NumericUpDown Value="{Binding OosTailDays}" Minimum="0" Increment="1" FormatString="F0"
                                                        ClipValueToMinMax="True"
                                                        Watermark="{l:Localize TrainingWizard_Optional_Watermark}"
-                                                       Height="36" HorizontalContentAlignment="Right"
+                                                       MinHeight="36" HorizontalContentAlignment="Right"
                                                        Background="{DynamicResource Brush.Background.Tertiary}"
                                                        BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
@@ -447,23 +447,23 @@
                                                TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
                                                Foreground="{DynamicResource Brush.Semantic.Error}"/>
                                 </StackPanel>
-                                <StackPanel Spacing="6">
+                                <StackPanel Spacing="8">
                                     <CheckBox Content="{l:Localize TrainingWizard_Cpcv}"
                                               IsChecked="{Binding UseCpcv, Mode=TwoWay}"
                                               AutomationProperties.AutomationId="TrainingWizard_CpcvCheck"/>
                                     <Grid ColumnDefinitions="*,*" ColumnSpacing="16" IsVisible="{Binding UseCpcv}">
-                                        <StackPanel Grid.Column="0" Spacing="6">
+                                        <StackPanel Grid.Column="0" Spacing="8">
                                             <TextBlock Text="{l:Localize TrainingWizard_CpcvGroups}" Classes="fieldLabel"/>
                                             <NumericUpDown Value="{Binding CpcvGroups}" Minimum="2" Increment="1" FormatString="F0"
-                                                           ClipValueToMinMax="True" Height="36" HorizontalContentAlignment="Right"
+                                                           ClipValueToMinMax="True" MinHeight="36" HorizontalContentAlignment="Right"
                                                            AutomationProperties.AutomationId="TrainingWizard_CpcvGroups"
                                                            Background="{DynamicResource Brush.Background.Tertiary}"
                                                            BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1" Spacing="6">
+                                        <StackPanel Grid.Column="1" Spacing="8">
                                             <TextBlock Text="{l:Localize TrainingWizard_CpcvTestGroups}" Classes="fieldLabel"/>
                                             <NumericUpDown Value="{Binding CpcvTestGroups}" Minimum="1" Increment="1" FormatString="F0"
-                                                           ClipValueToMinMax="True" Height="36" HorizontalContentAlignment="Right"
+                                                           ClipValueToMinMax="True" MinHeight="36" HorizontalContentAlignment="Right"
                                                            AutomationProperties.AutomationId="TrainingWizard_CpcvTestGroups"
                                                            Background="{DynamicResource Brush.Background.Tertiary}"
                                                            BorderBrush="{DynamicResource Brush.Border.Primary}"/>
@@ -484,15 +484,15 @@
                                 <CheckBox Content="{l:Localize TrainingWizard_FixedZScore}"
                                           IsChecked="{Binding UseFixedZScore, Mode=TwoWay}"/>
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
-                                    <StackPanel Grid.Column="0" Spacing="6">
+                                    <StackPanel Grid.Column="0" Spacing="8">
                                         <CheckBox Content="{l:Localize TrainingWizard_ClipSigmaEnabled}"
                                                   IsChecked="{Binding UseClipSigma, Mode=TwoWay}"
                                                   IsEnabled="{Binding UseFixedZScore}"/>
-                                        <StackPanel Spacing="6" IsVisible="{Binding CanEditClipSigma}">
+                                        <StackPanel Spacing="8" IsVisible="{Binding CanEditClipSigma}">
                                             <TextBlock Text="{l:Localize TrainingWizard_ClipSigmaValue}" Classes="fieldLabel"/>
                                             <TextBox x:Name="ClipSigmaInput"
                                                      Text="{Binding ClipSigmaText, Mode=TwoWay}"
-                                                     Width="120" Height="36"
+                                                     Width="120" MinHeight="36"
                                                      HorizontalAlignment="Left" HorizontalContentAlignment="Right"
                                                      Classes.clipInvalid="{Binding HasErrors}"
                                                      AutomationProperties.AutomationId="TrainingWizard_ClipSigmaInput"
@@ -504,9 +504,9 @@
                                                        Foreground="{DynamicResource Brush.Semantic.Error}"/>
                                         </StackPanel>
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6" IsEnabled="{Binding UseFixedZScore}">
+                                    <StackPanel Grid.Column="1" Spacing="8" IsEnabled="{Binding UseFixedZScore}">
                                         <TextBlock Text="{l:Localize TrainingWizard_Lags}" Classes="fieldLabel"/>
-                                        <TextBox Text="{Binding LagsText, Mode=TwoWay}" Height="36"
+                                        <TextBox Text="{Binding LagsText, Mode=TwoWay}" MinHeight="36"
                                                  Watermark="{l:Localize TrainingWizard_LagsWatermark}"
                                                  Background="{DynamicResource Brush.Background.Tertiary}"
                                                  BorderBrush="{DynamicResource Brush.Border.Primary}"/>
@@ -525,11 +525,11 @@
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
                                     <!-- Row 0: Ensemble Method | Pretraining toggle -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="6">
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="8">
                                         <TextBlock Text="{l:Localize TrainingWizard_Ensemble}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableEnsembleMethods}"
                                                   SelectedItem="{Binding SelectedEnsembleMethod, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   AutomationProperties.AutomationId="TrainingWizard_EnsembleMethodCombo"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
@@ -540,36 +540,36 @@
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
                                     </StackPanel>
-                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="6" VerticalAlignment="Bottom" Margin="0,0,0,8">
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="8" VerticalAlignment="Bottom" Margin="0,0,0,8">
                                         <CheckBox Content="{l:Localize TrainingWizard_Pretraining}"
                                                   IsChecked="{Binding UsePretraining, Mode=TwoWay}"
                                                   AutomationProperties.AutomationId="TrainingWizard_PretrainingCheck"/>
                                     </StackPanel>
 
                                     <!-- Row 1 (Bagging): Ensemble Members -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="6" IsVisible="{Binding IsBaggingSelected}">
+                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="8" IsVisible="{Binding IsBaggingSelected}">
                                         <TextBlock Text="{l:Localize TrainingWizard_EnsembleMembers}" Classes="fieldLabel"/>
                                         <NumericUpDown Value="{Binding EnsembleMembers}" Minimum="2" Increment="1" FormatString="F0"
-                                                       ClipValueToMinMax="True" Height="36" HorizontalContentAlignment="Right"
+                                                       ClipValueToMinMax="True" MinHeight="36" HorizontalContentAlignment="Right"
                                                        AutomationProperties.AutomationId="TrainingWizard_EnsembleMembers"
                                                        Background="{DynamicResource Brush.Background.Tertiary}"
                                                        BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
 
                                     <!-- Row 1 (Stacking): Stacking Bases | Stacking Weight Source -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="6" IsVisible="{Binding IsStackingSelected}">
+                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="8" IsVisible="{Binding IsStackingSelected}">
                                         <TextBlock Text="{l:Localize TrainingWizard_StackingBases}" Classes="fieldLabel"/>
-                                        <TextBox Text="{Binding StackingBasesText, Mode=TwoWay}" Height="36"
+                                        <TextBox Text="{Binding StackingBasesText, Mode=TwoWay}" MinHeight="36"
                                                  Watermark="{l:Localize TrainingWizard_StackingBasesWatermark}"
                                                  AutomationProperties.AutomationId="TrainingWizard_StackingBases"
                                                  Background="{DynamicResource Brush.Background.Tertiary}"
                                                  BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="6" IsVisible="{Binding IsStackingSelected}">
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="8" IsVisible="{Binding IsStackingSelected}">
                                         <TextBlock Text="{l:Localize TrainingWizard_StackingWeightSource}" Classes="fieldLabel"/>
                                         <ComboBox ItemsSource="{Binding AvailableStackingWeightSources}"
                                                   SelectedItem="{Binding SelectedStackingWeightSource, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" Height="36"
+                                                  HorizontalAlignment="Stretch" MinHeight="36"
                                                   AutomationProperties.AutomationId="TrainingWizard_StackingWeightSourceCombo"
                                                   Background="{DynamicResource Brush.Background.Tertiary}"
                                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
@@ -595,19 +595,19 @@
                                     <TextBlock Text="{l:Localize TrainingWizard_Section_Hyperparameters}" Classes="sectionHeader" VerticalAlignment="Center"/>
                                     <Button Grid.Column="1" Content="{l:Localize TrainingWizard_Hyperparameters_AddButton}"
                                             Theme="{DynamicResource SecondaryButtonStyle}"
-                                            Padding="10,4" Height="32"
+                                            Padding="12,4" MinHeight="32"
                                             Command="{Binding AddHyperparameterCommand}"/>
                                 </Grid>
                                 <ItemsControl ItemsSource="{Binding Hyperparameters}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="dialogs:TrainingHyperparameterEntry">
-                                            <StackPanel Spacing="2">
-                                                <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="8" Margin="0,2">
+                                            <StackPanel Spacing="4">
+                                                <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="8" Margin="0,4">
                                                     <ComboBox ItemsSource="{Binding $parent[ItemsControl].((dialogs:TrainingWizardViewModel)DataContext).HyperparameterOptions}"
                                                               SelectedItem="{Binding SelectedOption}"
                                                               PlaceholderText="{l:Localize TrainingWizard_Hyperparameters_KeyWatermark}"
                                                               ToolTip.Tip="{Binding KeyDescription}"
-                                                              HorizontalAlignment="Stretch" Height="32"
+                                                              HorizontalAlignment="Stretch" MinHeight="32"
                                                               Background="{DynamicResource Brush.Background.Tertiary}"
                                                               BorderBrush="{DynamicResource Brush.Border.Primary}">
                                                         <ComboBox.Styles>
@@ -623,10 +623,10 @@
                                                         </ComboBox.ItemTemplate>
                                                     </ComboBox>
                                                     <TextBox Grid.Column="1" Text="{Binding Value}" Watermark="{l:Localize TrainingWizard_Hyperparameters_ValueWatermark}"
-                                                             Height="32"
+                                                             MinHeight="32"
                                                              Background="{DynamicResource Brush.Background.Tertiary}"
                                                              BorderBrush="{DynamicResource Brush.Border.Primary}"/>
-                                                    <Button Grid.Column="2" Width="32" Height="32" Padding="0"
+                                                    <Button Grid.Column="2" MinWidth="32" MinHeight="32" Padding="0"
                                                             Theme="{DynamicResource SecondaryButtonStyle}"
                                                             ToolTip.Tip="{l:Localize TrainingWizard_Hyperparameters_RemoveButton}"
                                                             Command="{Binding $parent[ItemsControl].((dialogs:TrainingWizardViewModel)DataContext).RemoveHyperparameterCommand}"
@@ -670,7 +670,7 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="dialogs:FeatureChannelRowViewModel">
                                             <Border Background="{DynamicResource Brush.Background.Secondary}"
-                                                    CornerRadius="10" Padding="8,3" Margin="0,0,6,6">
+                                                    CornerRadius="8" Padding="8,4" Margin="0,0,8,8">
                                                 <TextBlock Text="{Binding Label}" FontSize="{DynamicResource HelperFontSize}"/>
                                             </Border>
                                         </DataTemplate>
@@ -700,7 +700,7 @@
                                     <ItemsControl ItemsSource="{Binding CpcvResults}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="dialogs:CpcvMetricRow">
-                                                <TextBlock Text="{Binding Display}" TextWrapping="Wrap" Margin="0,1"/>
+                                                <TextBlock Text="{Binding Display}" TextWrapping="Wrap" Margin="0"/>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
@@ -714,7 +714,7 @@
                                     <ScrollViewer HorizontalScrollBarVisibility="Auto"
                                                   VerticalScrollBarVisibility="Disabled"
                                                   AllowAutoHide="False">
-                                    <StackPanel Spacing="2" MinWidth="{StaticResource TrainingWizardFoldTableMinWidth}">
+                                    <StackPanel Spacing="4" MinWidth="{StaticResource TrainingWizardFoldTableMinWidth}">
                                         <Grid ColumnDefinitions="64,64,*,*,*,*" IsVisible="{Binding !FoldResultsAreRegression}">
                                             <TextBlock Grid.Column="0" Text="{l:Localize TrainingWizard_FoldResults_Fold}" Classes="fieldLabel"/>
                                             <TextBlock Grid.Column="1" Text="{l:Localize TrainingWizard_FoldResults_Samples}" Classes="fieldLabel"/>
@@ -734,7 +734,7 @@
                                         <ItemsControl ItemsSource="{Binding FoldResults}">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate x:DataType="dialogs:FoldMetricRow">
-                                                    <Grid Classes="foldRow" ColumnDefinitions="64,64,*,*,*,*" Margin="0,1">
+                                                    <Grid Classes="foldRow" ColumnDefinitions="64,64,*,*,*,*" Margin="0">
                                                         <StackPanel Grid.Column="0" Spacing="0">
                                                             <TextBlock Text="{Binding FoldLabel}"/>
                                                             <!-- FoldMetricRow.IsHoldout records whether this row's scoring
@@ -766,12 +766,12 @@
                                 </Border>
                             </StackPanel>
 
-                            <StackPanel Spacing="6" IsVisible="{Binding CheckpointManifestPath, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <StackPanel Spacing="8" IsVisible="{Binding CheckpointManifestPath, Converter={x:Static ObjectConverters.IsNotNull}}">
                                 <TextBlock Text="{l:Localize TrainingWizard_CheckpointResult}"/>
                                 <TextBox Text="{Binding CheckpointManifestPath, Mode=OneWay}" IsReadOnly="True"/>
                             </StackPanel>
                             <!-- The id of the last run (it used to sit in the footer): shown under the result file once a run has finished. -->
-                            <StackPanel Spacing="6" IsVisible="{Binding LastResult, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <StackPanel Spacing="8" IsVisible="{Binding LastResult, Converter={x:Static ObjectConverters.IsNotNull}}">
                                 <TextBlock Text="{l:Localize TrainingWizard_RunId}"/>
                                 <TextBox Text="{Binding LastResult.RunId, Mode=OneWay}" IsReadOnly="True"
                                          AutomationProperties.AutomationId="TrainingWizard_RunId"/>
@@ -788,7 +788,7 @@
                          columns, so wrapping it in the full "card" box (background + border on all
                          sides) doubled the frame at every seam. A top-only rule line separates it from
                          the tab header instead, without enclosing content that already has its own border. -->
-                    <Border BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,12,0,0">
+                    <Border BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
                         <views:FeatureChannelPickerView DataContext="{Binding FeaturePicker}"/>
                     </Border>
                     </TabItem>
@@ -810,7 +810,7 @@
             <Border Grid.Row="3"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="0,1,0,0"
-                    Padding="24,8"
+                    Padding="24,4"
                     MinHeight="{x:Static c:TrainingWizardUiLayout.FooterHeight}"
                     Background="{DynamicResource Brush.Background.Tertiary}">
                 <Grid>
@@ -871,7 +871,7 @@
                                 AutomationProperties.AutomationId="TrainingWizard_Btn_Close"
                                 Theme="{DynamicResource SecondaryButtonStyle}"
                                 Padding="16,0" Height="36"
-                                Command="{Binding $parent[Window].Close}"/>
+                                Click="OnCloseClick"/>
                     </StackPanel>
                 </Grid>
             </Border>

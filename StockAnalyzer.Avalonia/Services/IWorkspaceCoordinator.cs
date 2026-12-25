@@ -13,6 +13,9 @@ public interface IWorkspaceCoordinator
     /// </summary>
     void Bind(IWorkspaceLayoutTarget target);
 
+    /// <summary>Check a portable export before opening its destination.</summary>
+    void GuardExportDestination(string path) { }
+
     /// <summary>
     /// Asynchronously initializes and restores the workspace layout and settings.
     /// Supports an optional custom file path to load a specific workspace profile.

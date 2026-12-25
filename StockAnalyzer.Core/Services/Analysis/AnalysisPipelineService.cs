@@ -192,7 +192,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         return sorted;
     }
 
-    private List<CoreIndicatorSettings> ResolveAllSettings(IEnumerable<CoreIndicatorSettings> settings)
+    internal List<CoreIndicatorSettings> ResolveAllSettings(IEnumerable<CoreIndicatorSettings> settings)
     {
         var list = settings?.ToList() ?? new List<CoreIndicatorSettings>();
         if ((_sourceIndicatorService == null && _dynamicPeriodDriverService == null) || list.Count == 0)
@@ -392,9 +392,29 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         HashSet<string>? chainParticipants = null;
         IndicatorTimeframeFrameCache? frameCache = null;
 
+        HashSet<string>? refusedDaily = null;
+        Dictionary<string, string>? refusedFull = null;
         foreach (var setting in orderedSettings)
         {
             if (!setting.TypeEnum.HasValue) continue;
+            string? inheritedReason = null;
+            if (ScreenerHistoryRequirements.NeedsVerifiedHistory(setting.TypeEnum) || (refusedFull is not null
+                && (refusedFull.TryGetValue(setting.SourceIndicatorId ?? string.Empty, out inheritedReason)
+                    || refusedFull.TryGetValue(setting.DynamicPeriodIndicatorId ?? string.Empty, out inheritedReason))))
+            {
+                setting.ErrorMessage = inheritedReason ?? FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(setting.TypeEnum);
+                (refusedFull ??= new(StringComparer.Ordinal))[setting.Id] = setting.ErrorMessage;
+                result[setting.Id] = IndicatorResult.Failure(setting.ErrorMessage);
+                continue;
+            }
+            if (IndicatorTimeframePolicy.RequiresCanonicalDaily(setting.TypeEnum.Value)
+                || (refusedDaily is not null && (refusedDaily.Contains(setting.SourceIndicatorId ?? string.Empty) || refusedDaily.Contains(setting.DynamicPeriodIndicatorId ?? string.Empty))))
+            {
+                (refusedDaily ??= new(StringComparer.Ordinal)).Add(setting.Id);
+                setting.ErrorMessage = IndicatorTimeframePolicy.CanonicalDailyRequired;
+                result[setting.Id] = IndicatorResult.Failure(IndicatorTimeframePolicy.CanonicalDailyRequired);
+                continue;
+            }
 
             ICoreIndicator? indicator = null;
             try
@@ -533,7 +553,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         IEnumerable<CoreIndicatorSettings> settings,
         IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol,
         CancellationToken cancellationToken)
-        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol: null, candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1, endDate: null, collectedWarnings: null, cancellationToken);
+        => CalculateIndicatorsCoreAsync(candles, settings, secondaryCandlesBySymbol, rawSecondaryCandlesBySymbol: null, candles != null && candles.Count > 1 ? InferTimeFrame(candles) : TimeFrame.D1, endDate: null, collectedWarnings: null, cancellationToken, explicitFrame: false);
 
     /// <inheritdoc />
     public Task<Dictionary<string, IIndicatorResult>> CalculateIndicatorsAsync(
@@ -640,7 +660,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             effectiveFrame,
             endDate,
             collectedWarnings,
-            cancellationToken, captureExtremes).ConfigureAwait(false);
+            cancellationToken, captureExtremes, explicitFrame: timeFrame.HasValue).ConfigureAwait(false);
 
         long totalElapsedMs = (long)Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
         var uniqueWarnings = collectedWarnings.Distinct(StringComparer.Ordinal).ToList();
@@ -657,13 +677,17 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         TimeFrame timeFrame,
         DateOnly? endDate,
         List<string>? collectedWarnings,
-        CancellationToken cancellationToken, bool captureExtremes = false)
+        CancellationToken cancellationToken, bool captureExtremes = false, bool explicitFrame = true)
     {
         // A cancelled call throws also when there is nothing to calculate; the same check guards every indicator below.
         cancellationToken.ThrowIfCancellationRequested();
 
         var result = new Dictionary<string, IIndicatorResult>();
         if (candles == null || settings == null || candles.Count == 0) return result;
+        var fullInput = explicitFrame ? candles as FullHistoryIndicatorInput<CoreCandleData> : null;
+        candles = FullHistoryIndicatorInput<CoreCandleData>.Original(candles);
+        var dailyInput = explicitFrame ? candles as CanonicalDailyIndicatorInput<CoreCandleData> : null;
+        candles = CanonicalDailyIndicatorInput<CoreCandleData>.Original(candles);
 
         var allSettings = ResolveAllSettings(settings);
         var orderedSettings = SortSettingsByDependency(allSettings, _logger);
@@ -678,6 +702,8 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         HashSet<string>? chainParticipants = null;
         IndicatorTimeframeFrameCache? frameCache = null;
         Dictionary<string, string?>? sourceSelections = captureExtremes ? new(StringComparer.Ordinal) : null;
+        HashSet<string>? refusedDaily = null;
+        Dictionary<string, string>? refusedFull = null;
 
         foreach (var setting in orderedSettings)
         {
@@ -686,6 +712,28 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!setting.TypeEnum.HasValue) continue;
+            bool dailyOnly = IndicatorTimeframePolicy.RequiresCanonicalDaily(setting.TypeEnum.Value);
+            string? inheritedReason = null;
+            bool fullHistory = ScreenerHistoryRequirements.NeedsVerifiedHistory(setting.TypeEnum);
+            if ((fullHistory && (fullInput is null || !fullInput.Matches(timeFrame, endDate)
+                || IndicatorTimeframePolicy.HasOwnChainInput(setting))) || (refusedFull is not null
+                && (refusedFull.TryGetValue(setting.SourceIndicatorId ?? string.Empty, out inheritedReason)
+                    || refusedFull.TryGetValue(setting.DynamicPeriodIndicatorId ?? string.Empty, out inheritedReason))))
+            {
+                setting.ErrorMessage = inheritedReason ?? FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(setting.TypeEnum);
+                (refusedFull ??= new(StringComparer.Ordinal))[setting.Id] = setting.ErrorMessage;
+                result[setting.Id] = IndicatorResult.Failure(setting.ErrorMessage);
+                continue;
+            }
+            if ((dailyOnly && (!IndicatorTimeframePolicy.CanCalculateCanonicalDaily(setting.TypeEnum.Value, dailyInput is not null, timeFrame, setting.Timeframe)
+                || IndicatorTimeframePolicy.HasOwnChainInput(setting))) || (refusedDaily is not null
+                && (refusedDaily.Contains(setting.SourceIndicatorId ?? string.Empty) || refusedDaily.Contains(setting.DynamicPeriodIndicatorId ?? string.Empty))))
+            {
+                (refusedDaily ??= new(StringComparer.Ordinal)).Add(setting.Id);
+                setting.ErrorMessage = IndicatorTimeframePolicy.CanonicalDailyRequired;
+                result[setting.Id] = IndicatorResult.Failure(IndicatorTimeframePolicy.CanonicalDailyRequired);
+                continue;
+            }
 
             ICoreIndicator? indicator = null;
             try
@@ -733,7 +781,29 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                     List<string>? indicatorWarnings = collectedWarnings is not null ? new List<string>() : null;
                     long indicatorStartTs = Stopwatch.GetTimestamp();
 
-                    if (hasChaining)
+                    if (dailyOnly)
+                    {
+                        indicatorResult = await indicator.CalculateAsync(dailyInput!, new CoreExecutionContext(_pythonService, cancellationToken)).ConfigureAwait(false);
+                    }
+                    else if (fullHistory)
+                    {
+                        var plan = PlanTimeframe(setting, timeFrame, allSettings, ref chainParticipants);
+                        var context = new CoreExecutionContext(_pythonService, cancellationToken);
+                        if (plan.IsRefused)
+                            indicatorResult = IndicatorResult.Failure(plan.RefusalMessage(timeFrame));
+                        else if (plan.Mode == IndicatorTimeframeMode.Aligned)
+                        {
+                            var fullFrameCache = new IndicatorTimeframeFrameCache(fullInput!.History);
+                            indicatorResult = fullInput.SliceResult(await CalculateAlignedAsync(indicator, context,
+                                fullFrameCache, fullInput.History[^1].Timestamp, fullInput.History.Count,
+                                plan.EffectiveFrame, setting.DisplayName, rawSecondaryCandlesBySymbol, cancellationToken).ConfigureAwait(false), setting.TypeEnum.Value);
+                        }
+                        else if (setting.TypeEnum == IndicatorType.ResidualChannel)
+                            indicatorResult = await indicator.CalculateAsync(fullInput!, context).ConfigureAwait(false);
+                        else
+                            indicatorResult = fullInput!.SliceResult(await indicator.CalculateAsync(fullInput.History, context).ConfigureAwait(false), setting.TypeEnum.Value);
+                    }
+                    else if (hasChaining)
                     {
                         var chainedOutcome = await CalculateChainedIndicatorAsync(
                             indicator,
@@ -813,6 +883,10 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                     }
 
                     result[setting.Id] = indicatorResult;
+                    if (dailyOnly && !indicatorResult.IsSuccessful)
+                        (refusedDaily ??= new(StringComparer.Ordinal)).Add(setting.Id);
+                    if (fullHistory && !indicatorResult.IsSuccessful)
+                        (refusedFull ??= new(StringComparer.Ordinal))[setting.Id] = FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(setting.TypeEnum);
 
                     if (!indicatorResult.IsSuccessful)
                     {

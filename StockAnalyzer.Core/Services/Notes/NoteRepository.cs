@@ -104,7 +104,7 @@ public sealed class NoteRepository
             """;
         BindNoteParameters(command, note);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct).ConfigureAwait(false);
+        await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct, note.Hashtags).ConfigureAwait(false);
     }
 
     /// <summary>The row with <paramref name="id"/> as stored, trashed or not, read on the caller's connection and transaction.</summary>
@@ -171,7 +171,7 @@ public sealed class NoteRepository
         command.CommandText = UpdateStatement(includePin: false);
         BindUpdateParameters(command, note, updatedAt);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct).ConfigureAwait(false);
+        await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct, note.Hashtags).ConfigureAwait(false);
     }
 
     /// <summary>Changes only the pin state (and <see cref="Note.UpdatedAt"/>), so a stale copy of the Note cannot overwrite its content.</summary>
@@ -416,7 +416,7 @@ public sealed class NoteRepository
                 throw new InvalidOperationException($"Note {note.Id} was not found and could not be updated.");
             }
 
-            await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct).ConfigureAwait(false);
+            await SyncNoteHashtagsAsync(connection, transaction, note.Id, note.Body, ct, note.Hashtags).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             transaction.Commit();
         }
@@ -682,7 +682,8 @@ public sealed class NoteRepository
         SqliteTransaction? transaction,
         Guid noteId,
         string? body,
-        CancellationToken ct)
+        CancellationToken ct,
+        ImmutableArray<string> explicitHashtags = default)
     {
         var noteIdString = noteId.ToString();
         using (var deleteCommand = connection.CreateCommand())
@@ -693,8 +694,34 @@ public sealed class NoteRepository
             await deleteCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        var tags = NoteRowCodec.ExtractDistinctNormalizedTags(body);
-        if (tags.IsDefaultOrEmpty)
+        var fromBody = NoteRowCodec.ExtractDistinctNormalizedTags(body);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var tags = ImmutableArray.CreateBuilder<string>(
+            (fromBody.IsDefault ? 0 : fromBody.Length) + (explicitHashtags.IsDefault ? 0 : explicitHashtags.Length));
+        if (!fromBody.IsDefaultOrEmpty)
+        {
+            for (var i = 0; i < fromBody.Length; i++)
+            {
+                if (seen.Add(fromBody[i]))
+                {
+                    tags.Add(fromBody[i]);
+                }
+            }
+        }
+
+        if (!explicitHashtags.IsDefaultOrEmpty)
+        {
+            for (var i = 0; i < explicitHashtags.Length; i++)
+            {
+                var normalized = NoteRowCodec.NormalizeTag(explicitHashtags[i]);
+                if (normalized.Length > 0 && seen.Add(normalized))
+                {
+                    tags.Add(normalized);
+                }
+            }
+        }
+
+        if (tags.Count == 0)
         {
             return;
         }
@@ -706,7 +733,7 @@ public sealed class NoteRepository
         var tagParam = insertCommand.Parameters.Add("$normalizedTag", SqliteType.Text);
         noteIdParam.Value = noteIdString;
 
-        for (var i = 0; i < tags.Length; i++)
+        for (var i = 0; i < tags.Count; i++)
         {
             tagParam.Value = tags[i];
             await insertCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);

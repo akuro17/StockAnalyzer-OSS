@@ -1062,7 +1062,9 @@ public sealed class NoteQueryService : INoteQueryService
     {
         if (includeRootFilter)
         {
-            conditions.Add("n.ParentNoteId IS NULL");
+            conditions.Add(criteria.DeletionScope == NoteDeletionScope.ActiveOnly
+                ? "(n.ParentNoteId IS NULL OR EXISTS (SELECT 1 FROM Notes p WHERE p.Id = n.ParentNoteId AND p.IsDeleted = 1))"
+                : "n.ParentNoteId IS NULL");
         }
 
         AppendDeletionScopePredicate(conditions, criteria.DeletionScope);

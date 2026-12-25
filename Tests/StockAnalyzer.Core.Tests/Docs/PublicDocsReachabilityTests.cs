@@ -56,9 +56,11 @@ public sealed class PublicDocsReachabilityTests
     private static string ApplyOssRewrites(string text, string ossRelPath)
     {
         string result = text.Replace("docs/ja/API_SPECIFICATION.md", "docs/API_SPECIFICATION.md", StringComparison.Ordinal);
+        result = Regex.Replace(result, @"\]\(((?:\.\./)*)ja/API_SPECIFICATION\.md", "]($1API_SPECIFICATION.md", RegexOptions.CultureInvariant);
         if (string.Equals(ossRelPath, "docs/API_SPECIFICATION.md", StringComparison.Ordinal))
         {
             result = result.Replace("](../SKILL/formula_code_reference_policy.md#", "](formula_code_reference_policy.md#", StringComparison.Ordinal);
+            result = result.Replace("](../MCP", "](MCP", StringComparison.Ordinal);
         }
 
         if (string.Equals(ossRelPath, "docs/indicators_formulas.md", StringComparison.Ordinal))
@@ -387,6 +389,7 @@ public sealed class PublicDocsReachabilityTests
         Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/ja/API_SPECIFICATION.md', 'docs/API_SPECIFICATION.md')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](../MCP', '](MCP')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
         Assert.Contains("Replace('../Github/', '../')", helper, StringComparison.Ordinal);
@@ -396,6 +399,7 @@ public sealed class PublicDocsReachabilityTests
         string pagesBuilder = File.ReadAllText(Path.Combine(RepositoryRoot.Value, ".github", "scripts", "build_pages_docs.py"), Encoding.UTF8);
         Assert.Contains(@"text.replace(""docs/ja/API_SPECIFICATION.md"", ""docs/API_SPECIFICATION.md"")", pagesBuilder, StringComparison.Ordinal);
         Assert.Contains(@"result.replace(""](../SKILL/formula_code_reference_policy.md#"", ""](formula_code_reference_policy.md#"")", pagesBuilder, StringComparison.Ordinal);
+        Assert.Contains(@"result.replace(""](../MCP"", ""](MCP"")", pagesBuilder, StringComparison.Ordinal);
         Assert.Contains(@"result.replace(""](SKILL/formula_code_reference_policy.md#"", ""](formula_code_reference_policy.md#"")", pagesBuilder, StringComparison.Ordinal);
         Assert.Contains(@"result.replace(""docs/Github/"", ""docs/"")", pagesBuilder, StringComparison.Ordinal);
         Assert.Contains(@"result.replace(""../Github/"", ""../"")", pagesBuilder, StringComparison.Ordinal);

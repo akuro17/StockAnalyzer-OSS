@@ -70,6 +70,9 @@
     <Style Selector="DataGrid DataGridCell">
       <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}" />
     </Style>
+    <Style Selector="DataGrid DataGridCell TextBlock">
+      <Setter Property="FontFeatures" Value="tnum" />
+    </Style>
     <Style Selector="DataGrid DataGridColumnHeader">
       <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -138,7 +141,7 @@
         </StackPanel>
 
         <!-- The table: every column of the file, each with a list above it for what the column is used for. -->
-        <Border Grid.Row="1" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+        <Border Grid.Row="1" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="{StaticResource Radius.Sm}" ClipToBounds="True">
           <!-- The columns are built by the code-behind from FileColumns, all with the same starting width; the table scrolls sideways when they do not fit. -->
           <DataGrid x:Name="PreviewGrid" ItemsSource="{Binding TableRows}" IsReadOnly="True" SelectionMode="Single" AutoGenerateColumns="False"
                     CanUserSortColumns="False" CanUserReorderColumns="False" CanUserResizeColumns="True"
@@ -150,7 +153,7 @@
         </Border>
 
         <!-- Notes that do not stop the import: one line each. -->
-        <ScrollViewer Grid.Row="2" MaxHeight="{x:Static ui:UserTimeSeriesImportUiLayout.WarningListMaxHeight}" VerticalScrollBarVisibility="Auto"
+        <ScrollViewer Grid.Row="2" AllowAutoHide="False" MaxHeight="{x:Static ui:UserTimeSeriesImportUiLayout.WarningListMaxHeight}" VerticalScrollBarVisibility="Auto"
                       IsVisible="{Binding WarningLines.Count}">
           <ItemsControl ItemsSource="{Binding WarningLines}" AutomationProperties.AutomationId="UserSeriesImport_Warnings">
             <ItemsControl.ItemTemplate>

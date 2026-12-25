@@ -147,7 +147,7 @@ public sealed class ListTickersToolGroupIdTests : IDisposable
     }
 
     [Fact]
-    public async Task WithFilterGroupId_EvaluatesRulesAndReportsUnknownFields()
+    public async Task WithFilterGroupId_UnknownRuleField_ReturnsInvalidArgument()
     {
         var filterId = Guid.NewGuid();
         var workspace = new WorkspaceSettings
@@ -173,18 +173,11 @@ public sealed class ListTickersToolGroupIdTests : IDisposable
         var dispatcher = await StartAsync();
         using var response = await CallAsync(dispatcher, $$"""{"groupId":"{{filterId}}"}""");
 
-        Assert.False(McpTestSupport.IsError(response));
-        JsonElement root = McpTestSupport.Structured(response);
-
-        Assert.Equal(filterId.ToString("D").ToLowerInvariant(), root.GetProperty("groupId").GetString());
-        Assert.Equal("filter", root.GetProperty("groupKind").GetString());
-        Assert.Equal(0, root.GetProperty("groupUnregisteredMemberCount").GetInt32());
-
-        var unknownFields = root.GetProperty("groupUnknownRuleFields").EnumerateArray().Select(f => f.GetString()).ToArray();
-        Assert.Equal(new[] { "NonExistentColumn" }, unknownFields);
-
-        // Rule with unknown column evaluated to false, so 0 matches
-        Assert.Equal(0, root.GetProperty("totalCount").GetInt32());
+        Assert.True(McpTestSupport.IsError(response));
+        JsonElement error = McpTestSupport.Structured(response);
+        Assert.Equal("INVALID_ARGUMENT", McpTestSupport.ErrorCodeOf(response));
+        Assert.Equal("groupId", error.GetProperty("param").GetString());
+        Assert.Contains("UnknownField", error.GetProperty("message").GetString());
     }
 
     [Fact]

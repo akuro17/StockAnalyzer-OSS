@@ -32,6 +32,28 @@ public sealed class ScreenerTemplateEvaluatorSideFramesTests
         return (new ScreenerTemplateEvaluator(service), data);
     }
 
+    [Theory]
+    [InlineData(TimeFrame.W1, ScreenerUnavailableReason.TwoTickerOffDaily)]
+    [InlineData(TimeFrame.D1, ScreenerUnavailableReason.ComparisonWithOtherFrames)]
+    public async Task Named_pair_in_a_saved_right_operand_refuses_before_reads(TimeFrame frame, ScreenerUnavailableReason reason)
+    {
+        var (evaluator, data) = Create();
+        var pair = new ScreenerIndicatorSideConfig
+        {
+            IndicatorType = IndicatorType.Correlation, TimeFrame = frame,
+            Parameters = new Dictionary<string, object> { ["ComparisonSymbol"] = "SPY" }
+        };
+        var entry = Versus(Close(), ComparisonOperator.GreaterThan, pair);
+        var template = Template(Versus(Close(TimeFrame.W1), ComparisonOperator.GreaterThan, 0m), entry);
+        var ex = await Assert.ThrowsAsync<ScreenerTemplateUnavailableException>(() => Run(evaluator, template));
+        Assert.Equal(reason, ex.Violation.Reason);
+        await Assert.ThrowsAsync<ScreenerTemplateUnavailableException>(() => evaluator.EvaluateWithSideFramesAsync(
+            Array.Empty<string>(), template, Complete, new Progress<int>(), CancellationToken.None));
+        Assert.Empty(data.Requests);
+        entry.IsEnabled = false;
+        Assert.NotEmpty(await Run(evaluator, Template(Versus(Close(TimeFrame.W1), ComparisonOperator.GreaterThan, 0m), entry)));
+    }
+
     private static readonly string[] Symbols = { "A", "B" };
     private static readonly ScreenerBarSelection Complete = new(null, true);
 

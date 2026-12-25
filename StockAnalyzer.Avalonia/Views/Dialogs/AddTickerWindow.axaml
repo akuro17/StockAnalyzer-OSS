@@ -13,7 +13,7 @@
         Title="{l:Localize TickerList_AddTicker_Title}"
         Width="480" Height="540"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
         Foreground="{DynamicResource Brush.Text.Primary}"
         ExtendClientAreaToDecorationsHint="True"
@@ -66,7 +66,7 @@
                                      Height="36"
                                      Background="{DynamicResource Brush.Background.Tertiary}"
                                      BorderBrush="{DynamicResource Brush.Border.Primary}"
-                                     Padding="12,0,40,0"
+                                     Padding="12,0,32,0"
                                      VerticalContentAlignment="Center"
                                      KeyDown="SearchTextBox_KeyDown"/>
                             
@@ -102,7 +102,7 @@
                                             <TextBlock Grid.Column="1" Text="{l:Localize AddTicker_SymbolSeparator}" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center"/>
                                             <TextBlock Grid.Column="2" Text="{l:Localize AddTicker_SymbolDescription}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}"/>
                                             
-                                            <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="6,2" CornerRadius="2" Margin="10,0">
+                                            <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="8,0" CornerRadius="4" Margin="12,0">
                                                 <TextBlock Text="{l:Localize AddTicker_MarketLabel}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontWeight="Bold"/>
                                             </Border>
 
@@ -158,14 +158,14 @@
                     <!-- Section 2: Batch -->
                     <StackPanel Spacing="8">
                         <Grid ColumnDefinitions="Auto,Auto">
-                            <Button Height="36" 
+                            <Button MinHeight="36"
                                     Theme="{DynamicResource SecondaryButtonStyle}"
-                                    Padding="14,0"
+                                    Padding="16,0"
                                     Command="{Binding ImportBulkCommand}"
                                     Click="OnBulkImportClick">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Path Data="M14,2H6C4.89,2 4,2.9 4,4V20C4,21.1 4.89,22 6,22H18C19.11,22 20,21.1 20,20V8L14,2M13,9V3.5L18.5,9H13Z" 
-                                          Fill="{DynamicResource Brush.Button.Text}" Width="14" Height="14" Stretch="Uniform"/>
+                                          Fill="{DynamicResource Brush.Text.Primary}" Width="14" Height="14" Stretch="Uniform"/>
                                     <TextBlock Text="{l:Localize AddTicker_ImportButton}" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="{DynamicResource DetailFontSize}"/>
                                 </StackPanel>
                             </Button>
@@ -176,10 +176,10 @@
                     </StackPanel>
 
                     <!-- Divider Line under Import From File -->
-                    <Rectangle Height="1" Fill="{DynamicResource Brush.Border.Primary}" Margin="-24,4" HorizontalAlignment="Stretch"/>
+                    <Rectangle Height="1" Fill="{DynamicResource Brush.Border.Primary}" Margin="0,4" HorizontalAlignment="Stretch"/>
 
                     <!-- Section 3: Bulk Attribute Assignment (List & Tags) -->
-                    <StackPanel Spacing="10">
+                    <StackPanel Spacing="12">
                         <!-- List UI: Multi-selection dropdown with checkboxes grouped by category -->
                         <Grid ColumnDefinitions="60,*">
                             <TextBlock Text="{l:Localize AddTicker_ListLabel}" 
@@ -202,7 +202,7 @@
                                 <DropDownButton.Flyout>
                                     <Flyout Placement="BottomEdgeAlignedLeft">
                                         <Border Width="260" MaxHeight="240">
-                                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                            <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
                                                 <StackPanel Spacing="8" Margin="4">
                                                     <!-- Watchlists Category -->
                                                     <StackPanel IsVisible="{Binding WatchlistProfiles.Count}" Spacing="4">
@@ -210,11 +210,11 @@
                                                                    FontSize="{DynamicResource HelperFontSize}" 
                                                                    FontWeight="Bold" 
                                                                    Foreground="{DynamicResource Brush.Text.Tertiary}"
-                                                                   Margin="4,2,4,2"/>
+                                                                   Margin="4"/>
                                                         <ItemsControl ItemsSource="{Binding WatchlistProfiles}">
                                                             <ItemsControl.ItemTemplate>
                                                                 <DataTemplate>
-                                                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="4,2">
+                                                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="4">
                                                                         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource DetailFontSize}"/>
                                                                     </CheckBox>
                                                                 </DataTemplate>
@@ -228,15 +228,15 @@
                                                                    FontSize="{DynamicResource HelperFontSize}" 
                                                                    FontWeight="Bold" 
                                                                    Foreground="{DynamicResource Brush.Text.Tertiary}"
-                                                                   Margin="4,4,4,2"/>
+                                                                   Margin="4"/>
                                                         <ItemsControl ItemsSource="{Binding PortfolioProfiles}">
                                                             <ItemsControl.ItemTemplate>
                                                                 <DataTemplate>
-                                                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="4,2">
-                                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="4">
+                                                                        <StackPanel Orientation="Horizontal" Spacing="8">
                                                                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource DetailFontSize}"/>
-                                                                            <Border Background="{DynamicResource Brush.Accent.Primary}" Padding="4,1" CornerRadius="2">
-                                                                                <TextBlock Text="{l:Localize AddTicker_PortfolioBadge}" FontSize="10" Foreground="{DynamicResource Brush.Text.Inverse}"/>
+                                                                            <Border Background="{DynamicResource Brush.Accent.Primary}" Padding="4,0" CornerRadius="4">
+                                                                                <TextBlock Text="{l:Localize AddTicker_PortfolioBadge}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Inverse}"/>
                                                                             </Border>
                                                                         </StackPanel>
                                                                     </CheckBox>

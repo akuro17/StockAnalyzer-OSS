@@ -9,6 +9,13 @@ namespace StockAnalyzer.Core.Models.Indicators.PatternFlags.Formations;
 /// </summary>
 internal static class FormationPatternFlagSpecs
 {
+    // Appended separately to preserve the declaration order of previously published families.
+    internal static PatternFlagSpec TripleReversal() => new(IndicatorType.TripleReversal,
+        CoreIndicatorCategory.PatternRecognition, CoreTripleReversalParameter.MinBars,
+        PatternFlagEvaluationModel.FullSeries, HasDirection: true, IndicatorDefaultConstants.PatternRecognitionFlagColor,
+        typeof(CoreTripleReversalParameter), BullishSeries: nameof(CoreTripleReversalIndicator.BullishTripleReversal),
+        BearishSeries: nameof(CoreTripleReversalIndicator.BearishTripleReversal));
+
     internal static PatternFlagSpec[] CreateSpecs() => new[]
     {
         new PatternFlagSpec(IndicatorType.PatternHeadAndShoulders, CoreIndicatorCategory.PatternRecognition, PatternSpecConstants.FormationMinBars, PatternFlagEvaluationModel.FullSeries, HasDirection: true,

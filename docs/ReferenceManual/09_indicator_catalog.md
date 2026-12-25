@@ -110,6 +110,9 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | IndicatorType | Ordinal | Parameter Class (`"$type"`) | Parameters (Name, Type, Default, Range) | IsOverlay | Output Series Names |
 |---|---|---|---|---|---|
 | `MurreyMath` | `74` | `CoreMurreyMathParameter` | `Period` (int, default `64`, range `[1, 10000]`) | `true` | `"Level0_8"`, `"Level1_8"`, `"Level2_8"`, `"Level3_8"`, `"Level4_8"`, `"Level5_8"`, `"Level6_8"`, `"Level7_8"`, `"Level8_8"` |
+| `ReturnHistogram` | `309` | `CoreReturnHistogramParameter` | `SelectedBin` (int, default `0`) | `false` | `"Count"`, `"Frequency"`, `"CurrentBin"` |
+| `CausalHaar` | `312` | `CoreCausalHaarParameter` | `Level` (int, default `2`) | `true` | `"Approximation"`, `"Detail"` |
+| `CalendarReturns` | `313` | `CoreCalendarReturnsParameter` | (no parameters) | `false` | `"Samples"`, `"Mean"`, `"WinRate"` |
 
 ### Category: Oscillator
 
@@ -156,6 +159,7 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `Ratiocator` | `185` | `CoreRatiocatorParameter` | `ComparisonSymbol` (string, default `""`), `ComparisonPriceSource` (PriceType, default `0 (Close)`), `CalculationMode` (RatiocatorCalculationMode, default `2 (RollingRatio)`), `LookbackPeriod` (int, default `20`, range `[1, 1000]`), `SmoothingPeriod` (int, default `10`, range `[0, 1000]`) | `false` | `"Ratiocator"`, `"Signal"` |
 | `TSI` | `196` | `CoreTsiParameter` | `LongPeriod` (int, default `25`), `ShortPeriod` (int, default `13`), `SignalPeriod` (int, default `7`) | `false` | `"TSI"`, `"Signal"`, `"Histogram"` |
 | `StochRSI` | `197` | `CoreStochRsiParameter` | `RsiPeriod` (int, default `14`), `StochPeriod` (int, default `14`), `KPeriod` (int, default `3`), `DPeriod` (int, default `3`) | `false` | `"PercentK"`, `"PercentD"` |
+| `OscillatorConfirmation` | `307` | `CoreOscillatorConfirmationParameter` | (no parameters) | `false` | `"Converges"`, `"Reentry"` |
 
 ### Category: Other
 
@@ -229,6 +233,10 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `PatternHeadAndShoulders` | `261` | `CoreHeadAndShouldersParameter` | `PriceZoneThreshold` (decimal, default `0.85`), `MinTotalBars` (int, default `20`), `MaxTotalBars` (int, default `180`), `MinPeakIntervalBars` (int, default `5`), `MaxPeakIntervalBars` (int, default `60`), `ShoulderTolerancePercent` (decimal, default `5.0`), `MinHeadProminenceRatio` (decimal, default `0.15`), `MaxNecklineSlopeRatio` (decimal, default `0.35`), `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `ZigZagThresholdPercent` (decimal, default `3.0`), `MinSwingAtrMultiplier` (decimal, default `1.5`), `FractalWindowBars` (int, default `3`), `RequirePriorTrend` (bool, default `true`), `PriorTrendLookbackBars` (int, default `30`), `PriorTrendMinPercent` (decimal, default `15.0`), `PriceZoneLookbackBars` (int, default `60`), `MinNecklineDepthPercent` (decimal, default `5.0`), `MaxBreakoutWaitBars` (int, default `30`), `BreakoutMarginPercent` (decimal, default `0.5`), `RequireVolumeConfirmation` (bool, default `true`), `BreakoutVolumeMultiplier` (decimal, default `1.25`), `SignalPersistenceBars` (int, default `5`) | `false` | `"InverseBottom"`, `"Top"`, `"Main"`, `"Direction"` |
 | `PatternDoubleTopBottom` | `262` | `CoreDoubleTopBottomParameter` | `Peak1ZoneThreshold` (decimal, default `0.85`), `Peak2ZoneThreshold` (decimal, default `0.80`), `MinPeakIntervalBars` (int, default `10`), `MaxPeakIntervalBars` (int, default `65`), `PeakTolerancePercent` (decimal, default `3.0`), `MaxNecklineRetraceRatio` (decimal, default `0.65`), `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `ZigZagThresholdPercent` (decimal, default `3.0`), `MinSwingAtrMultiplier` (decimal, default `1.5`), `FractalWindowBars` (int, default `3`), `RequirePriorTrend` (bool, default `true`), `PriorTrendLookbackBars` (int, default `30`), `PriorTrendMinPercent` (decimal, default `10.0`), `PriceZoneLookbackBars` (int, default `60`), `MinNecklineDepthPercent` (decimal, default `6.0`), `MaxBreakoutWaitBars` (int, default `25`), `BreakoutMarginPercent` (decimal, default `0.5`), `RequireVolumeConfirmation` (bool, default `true`), `BreakoutVolumeMultiplier` (decimal, default `1.20`), `SignalPersistenceBars` (int, default `5`) | `false` | `"DoubleBottom"`, `"DoubleTop"`, `"Main"`, `"Direction"` |
 | `PatternFlag` | `263` | `CoreFlagPatternParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `MinPoleBars` (int, default `3`), `MaxPoleBars` (int, default `15`), `MinPoleMovePercent` (decimal, default `8.0`), `MinPoleAtrMultiplier` (decimal, default `3.5`), `MinPoleBodyRatio` (decimal, default `0.60`), `MinFlagBars` (int, default `5`), `MaxFlagBars` (int, default `25`), `MinRSquared` (decimal, default `0.70`), `MaxSlopeDiffAtr` (decimal, default `0.15`), `MinRetraceRatio` (decimal, default `0.10`), `MaxRetraceRatio` (decimal, default `0.50`), `MaxChannelWidthRatio` (decimal, default `0.35`), `MinTouchCount` (int, default `2`), `RequireVolumeConfirmation` (bool, default `true`), `SignalPersistenceBars` (int, default `5`) | `false` | `"Main"`, `"Direction"`, `"BullishFlag"`, `"BearishFlag"` |
+| `WilliamsFractal` | `304` | `CoreWilliamsFractalParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishWilliamsFractal"`, `"BearishWilliamsFractal"` |
+| `RsiFailureSwing` | `305` | `CoreRsiFailureSwingParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishRsiFailureSwing"`, `"BearishRsiFailureSwing"` |
+| `SpreadVolume` | `318` | `CoreSpreadVolumeParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishSpreadVolume"`, `"BearishSpreadVolume"` |
+| `TripleReversal` | `319` | `CoreTripleReversalParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishTripleReversal"`, `"BearishTripleReversal"` |
 
 ### Category: TradingRules
 
@@ -300,6 +308,16 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `HarmonicMA` | `289` | `CoreHarmonicMaParameter` | `Period` (int, default `20`) | `true` | `"HarmonicMA"` |
 | `PolynomialRegression` | `290` | `CorePolynomialRegressionParameter` | `Period` (int, default `30`), `Degree` (int, default `2`), `ForecastHorizon` (int, default `0`) | `true` | `"PolynomialRegression"` |
 | `NonlinearRegression` | `291` | `CoreNonlinearRegressionParameter` | `Period` (int, default `30`), `ModelType` (NonlinearRegressionModel, default `0 (Exponential)`) | `true` | `"NonlinearRegression"`, `"ParameterB"`, `"RSquared"` |
+| `ThrustContinuity` | `303` | `CoreThrustContinuityParameter` | (no parameters) | `false` | `"UpRun"`, `"DownRun"`, `"BodyRatio"` |
+| `ConfirmedLegs` | `306` | `CoreConfirmedLegsParameter` | (no parameters) | `true` | `"PivotPrice"`, `"PivotSide"`, `"PriceRatio"`, `"TimeRatio"`, `"Symmetric"`, `"Depth"`, `"RecoveryBars"` |
+| `GapRecovery` | `308` | `CoreGapRecoveryParameter` | (no parameters) | `false` | `"FilledCount"`, `"NewestFillAge"`, `"ActiveCount"`, `"MaturedHit"`, `"Probability"` |
+| `BreakoutPersistence` | `310` | `CoreBreakoutPersistenceParameter` | (no parameters) | `false` | `"HighRate"`, `"LowRate"`, `"AdverseRatio"` |
+| `ResidualChannel` | `311` | `CoreResidualChannelParameter` | (no parameters) | `true` | `"Fit"`, `"Upper"`, `"Lower"` |
+| `SwingChannel` | `314` | `CoreSwingChannelParameter` | (no parameters) | `true` | `"Support"`, `"Upper"`, `"Break"` |
+| `FibonacciMap` | `315` | `CoreFibonacciMapParameter` | `RetracementRatio` (decimal, default `0.618`), `ExtensionRatio` (decimal, default `1.618`) | `true` | `"Retrace"`, `"Extension"`, `"TimeHit"` |
+| `GannMap` | `316` | `CoreGannMapParameter` | `TimeRatio` (int, default `1`), `PriceRatio` (int, default `1`), `SquareStep` (int, default `1`) | `true` | `"Ray"`, `"Balance"`, `"Cross"`, `"SquareUp"`, `"SquareDown"` |
+| `RangeImpulse` | `317` | `CoreRangeImpulseParameter` | (no parameters) | `true` | `"Equilibrium"`, `"Position"`, `"PremiumSide"`, `"Impulse"` |
+| `BoundaryBreakout` | `320` | `CoreBoundaryBreakoutParameter` | (no parameters) | `false` | `"Shape"`, `"Break"` |
 
 ### Category: Volatility
 
@@ -365,6 +383,7 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `Volume` | `132` | `(none)` | (no parameters) | `false` | `"Volume"` |
 | `RollingVWAP` | `172` | `CoreRollingVwapParameter` | `Period` (int, default `20`, range `[1, 10000]`) | `true` | `"RollingVWAP"` |
 | `KVO` | `198` | `CoreKvoParameter` | `FastPeriod` (int, default `34`), `SlowPeriod` (int, default `55`), `SignalPeriod` (int, default `13`) | `false` | `"KVO"`, `"Signal"`, `"Histogram"` |
+| `LiquidityMap` | `321` | `CoreLiquidityMapParameter` | (no parameters) | `true` | `"BuyLevel"`, `"SellLevel"`, `"EqualHigh"`, `"EqualLow"`, `"Illiquidity"` |
 
 ### Category: WaveTheory
 

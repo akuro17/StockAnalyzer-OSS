@@ -15,7 +15,7 @@
     <Border Background="{DynamicResource Brush.Background.Secondary}"
             BorderBrush="{DynamicResource Brush.Border.Primary}"
             BorderThickness="1" CornerRadius="8" Padding="16">
-        <StackPanel Spacing="10">
+        <StackPanel Spacing="12">
             <TextBlock Text="{l:Localize Explainability_Title}" FontWeight="Bold"/>
             <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsLoading}"/>
 
@@ -43,12 +43,12 @@
             <ItemsControl ItemsSource="{Binding Cases}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:ExplainCaseDisplay">
-                        <StackPanel Spacing="6" Margin="0,6,0,6">
+                        <StackPanel Spacing="8" Margin="0,8">
                             <TextBlock Text="{Binding Header}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                             <ItemsControl ItemsSource="{Binding Outputs}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:ExplainOutputDisplay">
-                                        <StackPanel Spacing="2" Margin="0,2,0,2">
+                                        <StackPanel Spacing="4" Margin="0,4">
                                             <TextBlock Text="{Binding Title}"/>
                                             <ItemsControl ItemsSource="{Binding Rows}">
                                                 <ItemsControl.ItemTemplate>

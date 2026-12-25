@@ -808,9 +808,10 @@ public static class AiChartImageRenderer
                 DrawLines(canvas, oscPanel.Rect, oscPanel.Transform, oscPanel.Lines, bars, useSubpixel);
             }
 
+            int memberLegendCount = legend.Count;
             legend.AddRange(BuildLegendEntries(overlayLines, oscillatorPanels));
             int drawnLegend = layout.IncludeLegend
-                ? DrawLegend(canvas, palette, profile.TextPolicy, layout, legend)
+                ? DrawLegend(canvas, palette, profile.TextPolicy, layout, legend, memberLegendCount)
                 : 0;
 
             if (layout.IncludePriceAxis || layout.IncludeTimeAxis)
@@ -3567,24 +3568,39 @@ public static class AiChartImageRenderer
         canvas.Restore();
     }
 
-    private static int DrawLegend(SKCanvas canvas, ChartRenderPalette palette, IChartTextPolicy textPolicy, AiChartLayout layout, IReadOnlyList<AiChartLegendEntry> legend)
+    private static int DrawLegend(SKCanvas canvas, ChartRenderPalette palette, IChartTextPolicy textPolicy, AiChartLayout layout, IReadOnlyList<AiChartLegendEntry> legend, int memberLegendCount = 0)
     {
         if (legend.Count == 0)
         {
             return 0;
         }
 
-        int count = Math.Min(legend.Count, AiChartImageStyle.MaxLegendEntries);
+        int count = Math.Min(legend.Count, Math.Max(AiChartImageStyle.MaxLegendEntries, memberLegendCount));
         AiChartPanelRect panel = layout.PrimaryPanel;
         int pad = AiChartImageStyle.LegendPaddingPx;
         int rowHeight = AiChartImageStyle.LegendRowHeightPx;
+        bool fitComparisonPanel = memberLegendCount > 0;
+        if (fitComparisonPanel)
+        {
+            count = Math.Min(count, Math.Max(0, (panel.HeightPx - 2 * pad) / rowHeight));
+        }
+
         float labelWidth = 0;
         var labels = new string[count];
         for (int i = 0; i < count; i++)
         {
             labels[i] = textPolicy.Sanitize(legend[i].Label);
-            labelWidth = Math.Max(labelWidth, textPolicy.MeasureText(labels[i], AiChartImageStyle.FontSizePx));
+            float width = textPolicy.MeasureText(labels[i], AiChartImageStyle.FontSizePx);
+            if (fitComparisonPanel && width + AiChartImageStyle.LegendSwatchWidthPx + 4 * pad > layout.PlotWidthPx)
+            {
+                count = i; // Keep the ordered prefix; the full legend remains in the result.
+                break;
+            }
+
+            labelWidth = Math.Max(labelWidth, width);
         }
+
+        if (count == 0) return 0;
 
         float boxWidth = pad + AiChartImageStyle.LegendSwatchWidthPx + pad + labelWidth + pad;
         float boxLeft = layout.PlotRightPx - boxWidth - pad;

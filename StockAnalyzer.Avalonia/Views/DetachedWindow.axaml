@@ -43,13 +43,13 @@
                                     BorderThickness="0,0,0,1"
                                     PointerPressed="OnHeaderPointerPressed">
                                 <!-- Column 1 (140px) is reserved as a safe zone for the OS title bar caption buttons (Minimize/Maximize/Close) -->
-                                <Grid ColumnDefinitions="*, 140" Margin="10,0,0,0">
+                                <Grid ColumnDefinitions="*, 140" Margin="8,0,0,0">
                                     <controls:ChromeTabHeadersPanel Grid.Column="0">
                                         <ItemsPresenter Name="PART_ItemsPresenter"
                                                         ItemsPanel="{TemplateBinding ItemsPanel}"/>
                                         
                                         <!-- Chrome-style Add Tab Button -->
-                                        <Button Theme="{StaticResource SecondaryButtonStyle}"
+                                        <Button Theme="{DynamicResource SecondaryButtonStyle}"
                                                 Width="28" Height="28" Padding="0"
                                                 VerticalAlignment="Center"
                                                 HorizontalContentAlignment="Center"
@@ -87,7 +87,7 @@
                                                 </MenuFlyout>
                                             </Button.Flyout>
                                             <PathIcon Data="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z" 
-                                                      Width="12" Height="12" Foreground="{DynamicResource Brush.Text.Inverse}"/>
+                                                      Width="12" Height="12" Foreground="{DynamicResource Brush.Text.Primary}"/>
                                         </Button>
                                     </controls:ChromeTabHeadersPanel>
                                 </Grid>

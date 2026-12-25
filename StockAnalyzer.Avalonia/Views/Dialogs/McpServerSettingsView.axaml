@@ -23,7 +23,7 @@
         </Style>
     </UserControl.Styles>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <!-- Validation Failure Message -->
@@ -58,7 +58,7 @@
                                     VerticalContentAlignment="Center"
                                     AutomationProperties.AutomationId="McpServerSettings_Btn_ApplyProgressivePreset"/>
                         </Grid>
-                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,2"/>
+                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,4"/>
                         <TextBlock Text="{l:Localize McpServer_Desc_ProgressivePreset}"
                                    FontSize="{DynamicResource HelperFontSize}"
                                    Foreground="{DynamicResource Brush.Text.Secondary}"
@@ -76,7 +76,7 @@
                                     VerticalContentAlignment="Center"
                                     AutomationProperties.AutomationId="McpServerSettings_Btn_ApplyRecommendedPreset"/>
                         </Grid>
-                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,2"/>
+                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,4"/>
                         <TextBlock Text="{l:Localize McpServer_Desc_RecommendedPreset}"
                                    FontSize="{DynamicResource HelperFontSize}"
                                    Foreground="{DynamicResource Brush.Text.Secondary}"
@@ -150,7 +150,7 @@
                                     Content="{l:Localize McpServer_Btn_ApplyRecommendedTokens}"
                                     Command="{Binding ApplyRecommendedMaxResponseTokensCommand}"
                                     Height="28"
-                                    Padding="10,0"
+                                    Padding="8,0"
                                     VerticalContentAlignment="Center"
                                     AutomationProperties.AutomationId="McpServerSettings_Btn_ApplyRecommendedTokens"/>
                             <NumericUpDown Grid.Column="2"
@@ -162,7 +162,7 @@
                                            FormatString="0"
                                            AutomationProperties.AutomationId="McpServerSettings_MaxResponseTokens"/>
                         </Grid>
-                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,2"/>
+                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,4"/>
                         <TextBlock Text="{l:Localize McpServer_Desc_MaxResponseTokens}"
                                    FontSize="{DynamicResource HelperFontSize}"
                                    Foreground="{DynamicResource Brush.Text.Secondary}"
@@ -176,7 +176,7 @@
                     </StackPanel>
 
                     <!-- Toolset Filter -->
-                    <StackPanel Margin="0,0,0,8" Spacing="6">
+                    <StackPanel Margin="0,0,0,8" Spacing="8">
                         <TextBlock Text="{l:Localize McpServer_Field_Toolset}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                         <WrapPanel Orientation="Horizontal">
                             <CheckBox Content="{l:Localize McpServer_Toolset_All}" IsChecked="{Binding UseAllToolsets}" Margin="0,0,16,4" AutomationProperties.AutomationId="McpServerSettings_Toolset_All"/>
@@ -193,7 +193,7 @@
                                  Watermark="all / core,screener,backtest"
                                  Height="30"
                                  AutomationProperties.AutomationId="McpServerSettings_Toolset"/>
-                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,2"/>
+                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,4"/>
                         <TextBlock Text="{l:Localize McpServer_Desc_Toolset}"
                                    FontSize="{DynamicResource HelperFontSize}"
                                    Foreground="{DynamicResource Brush.Text.Secondary}"
@@ -209,7 +209,7 @@
                     <!-- Process Controls: Status, Stop & Restart -->
                     <StackPanel Spacing="8">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="{l:Localize McpServer_Field_ProcessControl}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                 <TextBlock Text="{Binding ServerStatusText}"
                                            AutomationProperties.AutomationId="McpServerSettings_ServerStatus"
@@ -221,14 +221,14 @@
                                 <Button Content="{l:Localize McpServer_Btn_Stop}"
                                         Command="{Binding StopServerCommand}"
                                         Height="32"
-                                        Padding="14,0"
+                                        Padding="12,0"
                                         VerticalContentAlignment="Center"
                                         AutomationProperties.AutomationId="McpServerSettings_Btn_Stop"/>
                                 <Button Content="{l:Localize McpServer_Btn_Restart}"
                                         Command="{Binding RestartServerCommand}"
                                         Classes="accent"
                                         Height="32"
-                                        Padding="14,0"
+                                        Padding="12,0"
                                         VerticalContentAlignment="Center"
                                         AutomationProperties.AutomationId="McpServerSettings_Btn_Restart"/>
                             </StackPanel>

@@ -83,20 +83,15 @@ public class CoreRsiIndicator : CoreIndicatorBase
         int end = series.Count;
         var results = new List<decimal?>(end);
 
-        decimal avgGain = 0;
-        decimal avgLoss = 0;
-        int validChanges = 0;
-        bool isInitialized = false;
+        WilderState state = default;
 
         for (int i = 0; i < end; i++)
         {
             if (i == 0 || !series[i].HasValue || !series[i - 1].HasValue)
             {
-                if (!isInitialized)
+                if (!state.IsInitialized)
                 {
-                    avgGain = 0;
-                    avgLoss = 0;
-                    validChanges = 0;
+                    state = default;
                 }
                 results.Add(null);
                 continue;
@@ -104,37 +99,49 @@ public class CoreRsiIndicator : CoreIndicatorBase
 
             decimal priceCurr = series[i]!.Value;
             decimal pricePrev = series[i - 1]!.Value;
-            decimal change = priceCurr - pricePrev;
-            decimal gain = change > 0 ? change : 0;
-            decimal loss = change < 0 ? -change : 0;
-
-            decimal? currentRsi = null;
-
-            if (!isInitialized)
-            {
-                avgGain += gain;
-                avgLoss += loss;
-                validChanges++;
-
-                if (validChanges == Period)
-                {
-                    avgGain /= Period;
-                    avgLoss /= Period;
-                    currentRsi = CalculateRsi(avgGain, avgLoss);
-                    isInitialized = true;
-                }
-            }
-            else
-            {
-                avgGain = (avgGain * (Period - 1) + gain) / Period;
-                avgLoss = (avgLoss * (Period - 1) + loss) / Period;
-                currentRsi = CalculateRsi(avgGain, avgLoss);
-            }
-
-            results.Add(currentRsi);
+            results.Add(AdvanceWilder(ref state, priceCurr - pricePrev));
         }
 
         return results;
+    }
+
+    // Invocation-local Wilder state. The fixed-period batch calculation and
+    // consumers requiring a per-bar segment reset share this exact arithmetic.
+    internal struct WilderState
+    {
+        internal decimal AvgGain, AvgLoss;
+        internal int ValidChanges;
+        internal bool IsInitialized;
+    }
+
+    internal decimal? AdvanceWilder(ref WilderState state, decimal change)
+    {
+        decimal gain = change > 0 ? change : 0;
+        decimal loss = change < 0 ? -change : 0;
+        decimal? currentRsi = null;
+
+        if (!state.IsInitialized)
+        {
+            state.AvgGain += gain;
+            state.AvgLoss += loss;
+            state.ValidChanges++;
+
+            if (state.ValidChanges == Period)
+            {
+                state.AvgGain /= Period;
+                state.AvgLoss /= Period;
+                currentRsi = CalculateRsi(state.AvgGain, state.AvgLoss);
+                state.IsInitialized = true;
+            }
+        }
+        else
+        {
+            state.AvgGain = (state.AvgGain * (Period - 1) + gain) / Period;
+            state.AvgLoss = (state.AvgLoss * (Period - 1) + loss) / Period;
+            currentRsi = CalculateRsi(state.AvgGain, state.AvgLoss);
+        }
+
+        return currentRsi;
     }
 
     private static decimal CalculateRsi(decimal avgGain, decimal avgLoss)

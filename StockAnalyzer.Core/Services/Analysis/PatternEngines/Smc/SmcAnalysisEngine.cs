@@ -178,9 +178,7 @@ public static partial class SmcAnalysisEngine
         int count = ctx.Count;
         int runtimeNMin = p.ComputeRuntimeMinBars();
         int maxPools = p.MaxActivePools;
-        int effMinInterval = p.MinEqualSwingIntervalBars;
-        int effMaxInterval = p.MaxEqualSwingIntervalBars;
-
+        int minInterval = p.MinEqualSwingIntervalBars, maxInterval = p.MaxEqualSwingIntervalBars;
         StructureShiftAnalysis analysis = AnalyzeStructureShifts(ctx, p.ZigZagThresholdPercent, cancellationToken);
         IReadOnlyList<StructureShiftEvent> events = analysis.Events;
 
@@ -201,108 +199,10 @@ public static partial class SmcAnalysisEngine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                bool isValidBar = ctx.IsValid(t);
-
-                // Step 2: Causal pivot extraction, EQH/EQL clustering, and Inducement tagging
-                // Uses t - 1 trend/protected state and lastBosBarIndex strictly from events before bar t (DEC-7).
-                if (isValidBar && SmcPivotExtractor.TryExtractAt(
-                    ctx,
-                    t,
-                    p.LeftBars,
-                    p.RightBars,
-                    p.AtrPeriod,
-                    p.MinSwingProminenceAtrRatio,
-                    out SmcPivotExtractor.ExtractedSwings swings))
-                {
-                    int priorTrend = (t > 0) ? analysis.TrendState[t - 1] : 0;
-                    int priorProtectedBar = (t > 0) ? analysis.ProtectedSwingBar[t - 1] : -1;
-
-                    if (swings.HasHigh)
-                    {
-                        ClusterAndInsertPool(
-                            ctx,
-                            buyPools,
-                            ref buyCount,
-                            maxPools,
-                            ref nextPoolId,
-                            SmcDirection.Bearish,
-                            swings.HighPrice,
-                            swings.PivotIndex,
-                            t,
-                            p.AtrPeriod,
-                            p.LiquidityAtrMultiplier,
-                            p.LiquidityPercentTolerance,
-                            effMinInterval,
-                            effMaxInterval,
-                            p.MaxPoolAgeBars,
-                            priorTrend,
-                            priorProtectedBar,
-                            lastBosBarIndex,
-                            ref inducementRegisteredForCurrentBos);
-                    }
-
-                    if (swings.HasLow)
-                    {
-                        ClusterAndInsertPool(
-                            ctx,
-                            sellPools,
-                            ref sellCount,
-                            maxPools,
-                            ref nextPoolId,
-                            SmcDirection.Bullish,
-                            swings.LowPrice,
-                            swings.PivotIndex,
-                            t,
-                            p.AtrPeriod,
-                            p.LiquidityAtrMultiplier,
-                            p.LiquidityPercentTolerance,
-                            effMinInterval,
-                            effMaxInterval,
-                            p.MaxPoolAgeBars,
-                            priorTrend,
-                            priorProtectedBar,
-                            lastBosBarIndex,
-                            ref inducementRegisteredForCurrentBos);
-                    }
-                }
-
-                // Step 4a: Evaluate existing liquidity pools (ConfirmedAtIndex < t) per Table A
-                if (isValidBar)
-                {
-                    CandleData bar = ctx[t];
-
-                    EvaluatePoolsAtBar(
-                        sellPools,
-                        sellCount,
-                        bar,
-                        t,
-                        isSellSide: true,
-                        p.MaxPoolAgeBars,
-                        p.MaxSweepLookbackBars,
-                        p.IncludeSingleSwings,
-                        p.IncludeEqualHighsLows,
-                        p.IncludeInducement,
-                        p.SignalPersistenceBars,
-                        runtimeNMin,
-                        timeline,
-                        out _);
-
-                    EvaluatePoolsAtBar(
-                        buyPools,
-                        buyCount,
-                        bar,
-                        t,
-                        isSellSide: false,
-                        p.MaxPoolAgeBars,
-                        p.MaxSweepLookbackBars,
-                        p.IncludeSingleSwings,
-                        p.IncludeEqualHighsLows,
-                        p.IncludeInducement,
-                        p.SignalPersistenceBars,
-                        runtimeNMin,
-                        timeline,
-                        out _);
-                }
+                AdvancePools(ctx, p, t, t > 0 ? analysis.TrendState[t - 1] : 0,
+                    t > 0 ? analysis.ProtectedSwingBar[t - 1] : -1, lastBosBarIndex,
+                    ref inducementRegisteredForCurrentBos, buyPools, ref buyCount, sellPools, ref sellCount,
+                    ref nextPoolId, runtimeNMin, maxPools, minInterval, maxInterval, timeline, out _, out _);
 
                 // Step 5: Advance structural events at bar t for subsequent bars' Inducement tracking (DEC-7)
                 while (eventCursor < events.Count && events[eventCursor].Bar < t)
@@ -331,6 +231,180 @@ public static partial class SmcAnalysisEngine
         return results;
     }
 
+    private static void AdvancePools(PatternSeriesContext ctx, CoreSmcLiquiditySweepParameter p, int t,
+        int priorTrend, int priorProtectedBar, int lastBosBarIndex, ref bool inducementRegisteredForCurrentBos,
+        SmcLiquidityPoolRecord[] buyPools, ref int buyCount, SmcLiquidityPoolRecord[] sellPools, ref int sellCount,
+        ref int nextPoolId, int runtimeNMin, int maxPools, int minInterval, int maxInterval, PatternEventTimeline<SmcTimelineKey>? timeline,
+        out bool equalHigh, out bool equalLow)
+    {
+        equalHigh = equalLow = false;
+        bool isValidBar = ctx.IsValid(t);
+
+        // Step 2: Causal pivot extraction, EQH/EQL clustering, and Inducement tagging
+        // Uses t - 1 trend/protected state and lastBosBarIndex strictly from events before bar t (DEC-7).
+        if (isValidBar && SmcPivotExtractor.TryExtractAt(
+            ctx,
+            t,
+            p.LeftBars,
+            p.RightBars,
+            p.AtrPeriod,
+            p.MinSwingProminenceAtrRatio,
+            out SmcPivotExtractor.ExtractedSwings swings))
+        {
+            if (swings.HasHigh)
+            {
+                equalHigh = ClusterAndInsertPool(
+                    ctx,
+                    buyPools,
+                    ref buyCount,
+                    maxPools,
+                    ref nextPoolId,
+                    SmcDirection.Bearish,
+                    swings.HighPrice,
+                    swings.PivotIndex,
+                    t,
+                    p.AtrPeriod,
+                    p.LiquidityAtrMultiplier,
+                    p.LiquidityPercentTolerance,
+                    minInterval,
+                    maxInterval,
+                    p.MaxPoolAgeBars,
+                    priorTrend,
+                    priorProtectedBar,
+                    lastBosBarIndex,
+                    ref inducementRegisteredForCurrentBos);
+            }
+
+            if (swings.HasLow)
+            {
+                equalLow = ClusterAndInsertPool(
+                    ctx,
+                    sellPools,
+                    ref sellCount,
+                    maxPools,
+                    ref nextPoolId,
+                    SmcDirection.Bullish,
+                    swings.LowPrice,
+                    swings.PivotIndex,
+                    t,
+                    p.AtrPeriod,
+                    p.LiquidityAtrMultiplier,
+                    p.LiquidityPercentTolerance,
+                    minInterval,
+                    maxInterval,
+                    p.MaxPoolAgeBars,
+                    priorTrend,
+                    priorProtectedBar,
+                    lastBosBarIndex,
+                    ref inducementRegisteredForCurrentBos);
+            }
+        }
+
+        // Step 4a: Evaluate existing liquidity pools (ConfirmedAtIndex < t) per Table A
+        if (isValidBar)
+        {
+            CandleData bar = ctx[t];
+
+            EvaluatePoolsAtBar(
+                sellPools,
+                sellCount,
+                bar,
+                t,
+                isSellSide: true,
+                p.MaxPoolAgeBars,
+                p.MaxSweepLookbackBars,
+                p.IncludeSingleSwings,
+                p.IncludeEqualHighsLows,
+                p.IncludeInducement,
+                p.SignalPersistenceBars,
+                runtimeNMin,
+                timeline,
+                out _);
+
+            EvaluatePoolsAtBar(
+                buyPools,
+                buyCount,
+                bar,
+                t,
+                isSellSide: false,
+                p.MaxPoolAgeBars,
+                p.MaxSweepLookbackBars,
+                p.IncludeSingleSwings,
+                p.IncludeEqualHighsLows,
+                p.IncludeInducement,
+                p.SignalPersistenceBars,
+                runtimeNMin,
+                timeline,
+                out _);
+        }
+    }
+
+    internal readonly record struct LiquidityObservation(decimal? BuyLevel, decimal? SellLevel, bool EqualHigh, bool EqualLow);
+
+    internal sealed class LiquidityObserver : IDisposable
+    {
+        private readonly PatternSeriesContext _ctx;
+        private readonly CoreSmcLiquiditySweepParameter _p;
+        private readonly int _minimum;
+        private readonly StructureShiftEngine.Cursor _structure;
+        private readonly SmcLiquidityPoolRecord[] _buys, _sells;
+        private int _buyCount, _sellCount, _nextId = 1, _bos = -1;
+        private bool _inducement, _disposed;
+
+        internal LiquidityObserver(PatternSeriesContext ctx, CoreSmcLiquiditySweepParameter p, int capacity)
+        {
+            _ctx = ctx;
+            _p = p;
+            _minimum = p.ComputeRuntimeMinBars();
+            _structure = new(ctx, StructureParameters(p.ZigZagThresholdPercent), capacity);
+            _buys = ArrayPool<SmcLiquidityPoolRecord>.Shared.Rent(p.MaxActivePools);
+            try { _sells = ArrayPool<SmcLiquidityPoolRecord>.Shared.Rent(p.MaxActivePools); }
+            catch { ArrayPool<SmcLiquidityPoolRecord>.Shared.Return(_buys); throw; }
+        }
+
+        internal LiquidityObservation Advance(int t)
+        {
+            AdvancePools(_ctx, _p, t, _structure.Trend, _structure.ProtectedSwingBar, _bos, ref _inducement,
+                _buys, ref _buyCount, _sells, ref _sellCount, ref _nextId, _minimum, _p.MaxActivePools, _p.MinEqualSwingIntervalBars, _p.MaxEqualSwingIntervalBars,
+                null, out bool high, out bool low);
+            if (_structure.Advance(t) is { } e) UpdateBosInducementState(e, ref _bos, ref _inducement);
+            decimal close = _ctx[t].Close;
+            return new(Nearest(_buys, _buyCount, close, true), Nearest(_sells, _sellCount, close, false), high, low);
+        }
+
+        private static decimal? Nearest(SmcLiquidityPoolRecord[] pools, int count, decimal close, bool buy)
+        {
+            decimal? best = null;
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var pool = ref pools[i];
+                if (pool.Status != SmcLiquidityStatus.Active) continue;
+                if (buy ? pool.Type is not (SmcLiquidityType.SingleHigh or SmcLiquidityType.EqualHighs)
+                        : pool.Type is not (SmcLiquidityType.SingleLow or SmcLiquidityType.EqualLows)) continue;
+                if (buy ? pool.Price > close && (best is null || pool.Price < best.Value)
+                        : pool.Price < close && (best is null || pool.Price > best.Value)) best = pool.Price;
+            }
+            return best;
+        }
+
+        internal void Reset()
+        {
+            _buyCount = _sellCount = 0;
+            _nextId = 1;
+            _bos = -1;
+            _inducement = false;
+            _structure.Reset();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ArrayPool<SmcLiquidityPoolRecord>.Shared.Return(_sells);
+            ArrayPool<SmcLiquidityPoolRecord>.Shared.Return(_buys);
+        }
+    }
+
     internal static StructureShiftAnalysis AnalyzeStructureShifts(
         PatternSeriesContext ctx,
         decimal zigZagThresholdPercent,
@@ -338,13 +412,14 @@ public static partial class SmcAnalysisEngine
     {
         // DEC-1 Option A: explicitly pin DirectionMode = Both and inherit PatternFlagParameterLimits defaults
         // (MinSwingAtrMultiplier = 1.5m, MaxPivotAgeBars = 100, BreakoutMarginPercent = 0.0m, RequireVolumeConfirmation = false).
-        var shiftParam = new CoreStructureShiftParameter
-        {
-            DirectionMode = PatternDirectionMode.Both,
-            ZigZagThresholdPercent = zigZagThresholdPercent,
-        };
-        return StructureShiftEngine.Analyze(ctx, shiftParam, cancellationToken);
+        return StructureShiftEngine.Analyze(ctx, StructureParameters(zigZagThresholdPercent), cancellationToken);
     }
+
+    private static CoreStructureShiftParameter StructureParameters(decimal threshold) => new()
+    {
+        DirectionMode = PatternDirectionMode.Both,
+        ZigZagThresholdPercent = threshold,
+    };
 
     internal static void UpdateBosInducementState(
         in StructureShiftEvent e,
@@ -460,7 +535,7 @@ public static partial class SmcAnalysisEngine
         return PatternMath.VolumeConfirmed(ctx, bar.Volume, t - 1, requireVolumeConfirmation, volumeMultiplier);
     }
 
-    internal static void ClusterAndInsertPool(
+    internal static bool ClusterAndInsertPool(
         PatternSeriesContext ctx,
         SmcLiquidityPoolRecord[] pools,
         ref int poolCount,
@@ -546,7 +621,7 @@ public static partial class SmcAnalysisEngine
             matched.Type = isBuySide ? SmcLiquidityType.EqualHighs : SmcLiquidityType.EqualLows;
             matched.TouchCount++;
             matched.LastPivotIndex = pivotIndex;
-            return;
+            return true;
         }
 
         SmcLiquidityType poolType = isBuySide ? SmcLiquidityType.SingleHigh : SmcLiquidityType.SingleLow;
@@ -581,7 +656,7 @@ public static partial class SmcAnalysisEngine
         if (poolCount < maxPools)
         {
             pools[poolCount++] = record;
-            return;
+            return false;
         }
 
         // Evict terminal pools first, then oldest Active (smallest ConfirmedAtIndex, tie-break smallest PoolId)
@@ -635,6 +710,7 @@ public static partial class SmcAnalysisEngine
         }
 
         pools[evictIdx] = record;
+        return false;
     }
 
     internal static bool EvaluatePoolsAtBar(

@@ -215,3 +215,17 @@ public sealed class StepBadgeBehavior : ClickToPlaceBehavior<StepBadgeObject>
     protected override StepBadgeObject CreateInstance(ChartPoint p, IEnumerable<CoreCandleData>? _)
         => new StepBadgeObject(p);
 }
+
+public sealed class RelativePerformanceLineBehavior : ClickToPlaceBehavior<RelativePerformanceLineObject>
+{
+    protected override RelativePerformanceLineObject CreateInstance(ChartPoint p, IEnumerable<CoreCandleData>? candles)
+    {
+        var obj = new RelativePerformanceLineObject(p);
+        if (candles != null)
+        {
+            var list = candles as IReadOnlyList<CoreCandleData> ?? new List<CoreCandleData>(candles);
+            obj.Recalculate(list);
+        }
+        return obj;
+    }
+}

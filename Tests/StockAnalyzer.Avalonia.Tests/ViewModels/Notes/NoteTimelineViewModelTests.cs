@@ -2046,11 +2046,11 @@ public class NoteTimelineViewModelTests
 
             await timeline.RefreshAsync();
 
-            Assert.Equal(new[] { "AI", "Earnings" }, timeline.AvailableHashtags.OrderBy(t => t, StringComparer.Ordinal));
+            Assert.Equal(new[] { "ai", "earnings" }, timeline.AvailableHashtags.OrderBy(t => t, StringComparer.Ordinal));
             Assert.Contains(timeline.AvailableSearchSuggestions,
-                s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.DisplayName == "#AI" && s.Value == "AI");
+                s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.DisplayName == "#ai" && s.Value == "ai");
             Assert.Contains(timeline.AvailableSearchSuggestions,
-                s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.DisplayName == "#Earnings" && s.Value == "Earnings");
+                s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.DisplayName == "#earnings" && s.Value == "earnings");
         }
         finally
         {
@@ -2078,7 +2078,7 @@ public class NoteTimelineViewModelTests
             timeline.SelectedScopeNode = timeline.AvailableScopeNodes.Single(n => n is WatchlistNode);
             await timeline.RefreshAsync();
 
-            var hashtagSuggestion = timeline.AvailableSearchSuggestions.Single(s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.Value == "Earnings");
+            var hashtagSuggestion = timeline.AvailableSearchSuggestions.Single(s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.Value == "earnings");
             timeline.SelectSuggestion(hashtagSuggestion);
             await timeline.RefreshAsync();
 
@@ -2115,10 +2115,10 @@ public class NoteTimelineViewModelTests
             Assert.NotNull(timeline.FilterCriteria.RegisteredTagTickers);
             Assert.Null(timeline.FilterCriteria.SelectedHashtag);
 
-            var hashtagSuggestion = timeline.AvailableSearchSuggestions.Single(s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.Value == "Earnings");
+            var hashtagSuggestion = timeline.AvailableSearchSuggestions.Single(s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.Value == "earnings");
             timeline.SelectSuggestion(hashtagSuggestion);
 
-            Assert.Equal("Earnings", timeline.FilterCriteria.SelectedHashtag);
+            Assert.Equal("earnings", timeline.FilterCriteria.SelectedHashtag);
             Assert.Null(timeline.FilterCriteria.RegisteredTagTickers);
         }
         finally
@@ -2140,7 +2140,7 @@ public class NoteTimelineViewModelTests
             await noteRepository.CreateAsync(MakeNote("untagged", DateTime.Now));
             await timeline.RefreshAsync();
 
-            var hashtagSuggestion = timeline.AvailableSearchSuggestions.Single(s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.Value == "Earnings");
+            var hashtagSuggestion = timeline.AvailableSearchSuggestions.Single(s => s.Kind == NoteScopeSuggestionKind.Hashtag && s.Value == "earnings");
             timeline.SelectSuggestion(hashtagSuggestion);
             await timeline.RefreshAsync();
             Assert.Single(timeline.DisplayedNotes);
@@ -4806,19 +4806,8 @@ public class NoteTimelineViewModelTests
     [AvaloniaFact]
     public async Task NT04V_OriginalBothHitRenderedRegression()
     {
-        // The test app uses a drawing stub. Scope the Skia backend to this one rendered regression;
-        // the installed Avalonia runtime exposes the scope API, but its reference assembly hides it.
-        var enterScope = typeof(AvaloniaLocator).GetMethod("EnterScope",
-            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-        Assert.NotNull(enterScope);
-        using var renderScope = Assert.IsAssignableFrom<IDisposable>(enterScope.Invoke(null, null));
-        global::Avalonia.Skia.SkiaPlatform.Initialize();
-        // Do not reuse the parent headless application's cached stub glyph typefaces in the Skia scope.
-        var locator = typeof(AvaloniaLocator).GetProperty("CurrentMutable")!.GetValue(null);
-        var fontBackendType = typeof(FontManager).Assembly.GetType("Avalonia.Platform.IFontManagerImpl", throwOnError: true)!;
-        var fontBackend = typeof(AvaloniaLocator).GetMethod("GetService")!.Invoke(locator, [fontBackendType]);
-        var localFonts = Assert.IsType<FontManager>(Activator.CreateInstance(typeof(FontManager), [fontBackend]));
-        typeof(AvaloniaLocator).GetMethod("BindToSelf")!.MakeGenericMethod(typeof(FontManager)).Invoke(locator, [localFonts]);
+        // Scope the Skia backend (FontManager + TextShaper) to this one rendered regression so HeadlessGlyphRunStub cannot leak into Skia rendering.
+        using var renderScope = StockAnalyzer.Avalonia.Tests.TestHelpers.SkiaHeadlessRenderScope.Enter();
         using var fixture = global::StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
         using var baseDirectory = fixture.UseAsBaseDirectory();
         var notesPath = Path.Combine(fixture.DataRoot, PathDiscovery.NotesFolderName);

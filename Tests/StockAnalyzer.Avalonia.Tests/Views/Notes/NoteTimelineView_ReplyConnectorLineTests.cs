@@ -33,7 +33,7 @@ public class NoteTimelineView_ReplyConnectorLineTests
 {
     private static async Task<(NoteTimelineViewModel Timeline, Window Window, NoteTimelineView View, NoteRepository NoteRepository)> MountViewAsync(string tempDir)
     {
-        var (timeline, noteRepository, _) = await CreateTimelineAsync(tempDir);
+        var (timeline, noteRepository, _) = await CreateTimelineAsync(tempDir, dispatcherService: new StockAnalyzer.Avalonia.Services.DispatcherService());
 
         var view = new NoteTimelineView { DataContext = timeline };
         var window = new Window { Content = view, Width = 480, Height = 800 };

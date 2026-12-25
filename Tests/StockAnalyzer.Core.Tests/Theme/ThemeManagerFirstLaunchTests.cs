@@ -38,8 +38,27 @@ public sealed class ThemeManagerFirstLaunchTests : IDisposable
 
         Assert.Equal(new[] { AppThemeMode.Dark }, dispatcher.AppliedModes);
         Assert.Equal(AppThemeMode.Dark, manager.CurrentMode);
-        await WaitForFileAsync(_themeFilePath);
+        await manager.LastSaveTask;
         Assert.True(File.Exists(_themeFilePath));
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenPersistenceFails_InvokesOptionalErrorCallback()
+    {
+        // Pointing at an existing directory path forces an I/O failure during SaveAsync.
+        string? capturedMessage = null;
+        Exception? capturedException = null;
+        var manager = new ThemeManager(null, _directory, (msg, ex) =>
+        {
+            capturedMessage = msg;
+            capturedException = ex;
+        });
+
+        await manager.SaveAsync();
+        await manager.LastSaveTask;
+
+        Assert.NotNull(capturedMessage);
+        Assert.NotNull(capturedException);
     }
 
     [Fact]
@@ -71,15 +90,6 @@ public sealed class ThemeManagerFirstLaunchTests : IDisposable
         Assert.Equal(new[] { AppThemeMode.Dark }, dispatcher.AppliedModes);
         Assert.Equal(corrupt, await File.ReadAllTextAsync(_themeFilePath));
         Assert.False(File.Exists(_themeFilePath + ".bak"));
-    }
-
-    private static async Task WaitForFileAsync(string path)
-    {
-        // The default is saved by a fire-and-forget SaveAsync; poll with a generous bound.
-        for (var i = 0; i < 500 && !File.Exists(path); i++)
-        {
-            await Task.Delay(20);
-        }
     }
 
     private sealed class RecordingDispatcher : IThemeVariantDispatcher

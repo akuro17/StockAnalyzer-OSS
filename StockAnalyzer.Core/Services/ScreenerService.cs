@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
@@ -191,20 +192,64 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         CancellationToken ct)
         => ScreenWithSideFramesAsync(symbols, condition, selection, evaluationContext: null, progress, ct);
 
-    public async Task<ScreenerSideFramesResult> ScreenWithSideFramesAsync(
+    public async Task<ScreenerComparisonFrameResult> ScreenWithComparisonFramesAsync(
+        List<string> symbols, IScreeningCondition condition, bool completeBarsOnly,
+        IScreenerEvaluationContext? evaluationContext, IProgress<int> progress, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(symbols);
+        ArgumentNullException.ThrowIfNull(condition);
+        ct.ThrowIfCancellationRequested();
+        EnforceConditionContract(condition);
+        var sides = ScreenerComparisonSymbols.ActiveSides(condition);
+        var requirement = ScreenerComparisonSymbols.Inspect(sides);
+        if (ScreenerScanRules.GuiComparisonViolation(requirement) is { } violation)
+            throw new ArgumentException(violation.Reason.ToString(), nameof(condition));
+
+        var frames = ScreenerSideFrames.Collect(condition);
+        foreach (TimeFrame frame in frames) RequireSupportedTimeFrame(frame);
+        if (frames.Count == 1 || evaluationContext?.AsOfDate is not null)
+            throw new ArgumentException("A current, mixed-frame GUI condition is required.", nameof(condition));
+
+        var selection = new ScreenerBarSelection(null, completeBarsOnly);
+        var displaySides = sides.OfType<ScreenerIndicatorSideConfig>().Where(ScreenerSideFrames.ReadsBars).ToArray();
+        var comparisons = await ScreenerComparisonFrames.LoadAsync(
+            _dataService, selection, displaySides, requirement, _crossTickerMaxGapBars, ct).ConfigureAwait(false);
+        var projections = new ConcurrentDictionary<string, IReadOnlyDictionary<ScreenerIndicatorSideConfig, decimal?>>(StringComparer.OrdinalIgnoreCase);
+
+        async Task<bool> EvaluateAsync(string symbol, IScreenerBarSet bars, TickerMetadata metadata, IScreenerEvaluationContext? context)
+        {
+            var target = new ScreenerComparisonFrames.Target(comparisons);
+            if (!await condition.IsMetOnBarsAsync(bars, metadata, target, symbol, context).ConfigureAwait(false)) return false;
+            foreach (var side in displaySides)
+                target.Read(side, bars, metadata, symbol, context);
+            projections[symbol] = target.Values;
+            return true;
+        }
+
+        var report = await ScanSideFramesAsync(symbols, condition, selection, evaluationContext, progress, ct, EvaluateAsync).ConfigureAwait(false);
+        return new ScreenerComparisonFrameResult(report, projections);
+    }
+
+    public Task<ScreenerSideFramesResult> ScreenWithSideFramesAsync(
         List<string> symbols,
         IScreeningCondition condition,
         ScreenerBarSelection selection,
         IScreenerEvaluationContext? evaluationContext,
         IProgress<int> progress,
         CancellationToken ct)
+        => ScanSideFramesAsync(symbols, condition, selection, evaluationContext, progress, ct);
+
+    private async Task<ScreenerSideFramesResult> ScanSideFramesAsync(
+        List<string> symbols, IScreeningCondition condition, ScreenerBarSelection selection,
+        IScreenerEvaluationContext? evaluationContext, IProgress<int> progress, CancellationToken ct,
+        Func<string, IScreenerBarSet, TickerMetadata, IScreenerEvaluationContext?, Task<bool>>? evaluate = null)
     {
         ArgumentNullException.ThrowIfNull(symbols);
         ArgumentNullException.ThrowIfNull(condition);
         ArgumentNullException.ThrowIfNull(selection);
         ct.ThrowIfCancellationRequested();
 
-        EnforceConditionContract(condition);
+        if (evaluate is null) EnforceConditionContract(condition);
 
         var noMatch = new ScreenerSideFramesResult(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<ScreenerFrameReport>());
         if (condition is ScreenerConditionTreeCondition tree && !ScreenerConditionTreeEvaluator.HasActiveLeaf(tree.Root))
@@ -243,12 +288,14 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             selection.AsOfDate,
             ct).ConfigureAwait(false);
         var bars = new ScreenerBarsDataService(_dataService, selection);
-        int requiredCandleCount = ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
+        bool dailyOnly = ScreenerHistoryRequirements.HasCanonicalDailyIndicator(condition);
+        int requiredCandleCount = dailyOnly ? ScreenerHistoryRequirements.GetLegacyWindowCount(condition) : ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
 
         List<string> matched = await ScanSymbolsAsync(symbols, progress, ct, async symbol =>
         {
-            IScreenerBarSet barSet = await bars.LoadBarSetAsync(symbol, frames, requiredCandleCount).ConfigureAwait(false);
+            IScreenerBarSet barSet = await bars.LoadBarSetAsync(symbol, frames, requiredCandleCount, dailyOnly).ConfigureAwait(false);
             TickerMetadata metadata = await LoadMetadataAsync(symbol).ConfigureAwait(false);
+            if (evaluate != null) return await evaluate(symbol, barSet, metadata, context).ConfigureAwait(false);
             return await (context == null
                 ? condition.IsMetOnBarsAsync(barSet, metadata)
                 : condition.IsMetOnBarsAsync(barSet, metadata, secondary: null, symbol, context)).ConfigureAwait(false);
@@ -328,7 +375,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             asOfDate: evaluationContext?.AsOfDate,
             ct).ConfigureAwait(false);
         var dataService = _dataService;
-        int requiredCandleCount = ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
+        bool dailyOnly = ScreenerHistoryRequirements.HasCanonicalDailyIndicator(condition);
+        int requiredCandleCount = dailyOnly ? ScreenerHistoryRequirements.GetLegacyWindowCount(condition) : ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
         int effectiveParallelism = ResolveEffectiveParallelism();
         long estimatedScanBytes = (long)effectiveParallelism
             * Math.Max(1, requiredCandleCount)
@@ -340,6 +388,15 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         return await ScanSymbolsAsync(symbols, progress, ct, async symbol =>
         {
             var candles = await dataService.LoadCandlesAsync(symbol, timeFrame, requiredCandleCount);
+            if (dailyOnly && timeFrame == TimeFrame.D1 && candles is not null)
+            {
+                IReadOnlyList<CandleData> full = requiredCandleCount == 0 ? candles
+                    : dataService is ScreenerBarsDataService selected ? await selected.LoadCanonicalDailyHistoryAsync(symbol).ConfigureAwait(false)
+                    : await dataService.LoadCandlesAsync(symbol, timeFrame, 0).ConfigureAwait(false);
+                if (dataService is ScreenerBarsDataService bounded) bounded.VerifyDailyHistoryLimit(symbol, full.Count);
+                candles = CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(candles, full, timeFrame);
+                if (dataService is ScreenerBarsDataService proofSource) proofSource.VerifyDailyHistoryProof(symbol, candles);
+            }
             TickerMetadata metadata = await LoadMetadataAsync(symbol);
 
             // Without comparison-symbol bars or cross-sectional context the original two-argument form runs.
@@ -584,7 +641,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
                         matchedSymbols.Add((index, symbol));
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException && ex is not CanonicalDailyHistoryLimitException && ex is not CanonicalDailyHistoryProofException)
                 {
                     // Log and continue is a key requirement
                     _logger.LogError(ex, "[ScreenerService] Error processing symbol '{Symbol}'", symbol);

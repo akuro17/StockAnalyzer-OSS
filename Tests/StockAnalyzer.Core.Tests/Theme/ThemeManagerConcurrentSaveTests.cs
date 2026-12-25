@@ -49,6 +49,32 @@ public sealed class ThemeManagerConcurrentSaveTests : IDisposable
     }
 
     [Fact]
+    public async Task LoadAsync_MissingFile_DoesNotDeadlockWithConcurrentSaves()
+    {
+        string path = Path.Combine(_directory, "missing_concurrent_theme.json");
+        var manager = new ThemeManager(null, path);
+        var original = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            var tasks = Enumerable.Range(0, 10)
+                .Select(i => (i & 1) == 0 ? manager.LoadAsync() : manager.SaveAsync())
+                .ToArray();
+            var allDone = Task.WhenAll(tasks);
+            var completed = await Task.WhenAny(allDone, Task.Delay(TimeSpan.FromSeconds(10)));
+            Assert.Same(allDone, completed);
+            await allDone;
+            await manager.LastSaveTask;
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        Assert.True(File.Exists(path));
+    }
+
+    [Fact]
     public async Task ConcurrentGetCurrentColorsAndMutations_ReturnConsistentImmutableSnapshots()
     {
         string path = Path.Combine(_directory, "concurrent_theme.json");

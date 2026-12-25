@@ -8,7 +8,7 @@
         Title="{l:Localize Dialog_ColorPicker_Title}"
         MinWidth="420" MinHeight="500" SizeToContent="WidthAndHeight"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         SystemDecorations="BorderOnly">
     <Window.Styles>
         <Style Selector="TextBlock">
@@ -17,18 +17,18 @@
     </Window.Styles>
 
     <Border BorderBrush="{DynamicResource Brush.Dialog.Border}" BorderThickness="1" Background="{DynamicResource Brush.Dialog.Background}">
-        <Grid RowDefinitions="Auto,*,Auto" Margin="15">
-            <TextBlock Text="{l:Localize Dialog_ColorPicker_Title}" FontSize="16" FontWeight="Bold" Margin="0,0,0,10" Foreground="Black" />
+        <Grid RowDefinitions="Auto,*,Auto" Margin="16">
+            <TextBlock Text="{l:Localize Dialog_ColorPicker_Title}" FontSize="{DynamicResource TitleFontSize}" FontWeight="Bold" Margin="0,0,0,12" Foreground="Black" />
 
-            <ScrollViewer Grid.Row="1">
-                <StackPanel Spacing="10">
+            <ScrollViewer Grid.Row="1" AllowAutoHide="False">
+                <StackPanel Spacing="12">
                     <!-- Preview -->
-                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
                         <TextBlock Text="{l:Localize Dialog_ColorPicker_Preview}" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
                         <Border x:Name="ColorPreviewBorder"
                                 Width="60" Height="30"
                                 BorderBrush="{DynamicResource Brush.Dialog.Border}" BorderThickness="1"
-                                CornerRadius="3"
+                                CornerRadius="4"
                                 Background="White"/>
                     </StackPanel>
 
@@ -44,9 +44,9 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,15,0,0">
-                <Button Content="{l:Localize Btn_OK}" Click="OnOkClick" Width="80" Theme="{StaticResource PrimaryButtonStyle}"/>
-                <Button Content="{l:Localize Btn_Cancel}" Click="OnCancelClick" Width="80" Theme="{StaticResource SecondaryButtonStyle}"/>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12" Margin="0,16,0,0">
+                <Button Content="{l:Localize Btn_OK}" Click="OnOkClick" Width="80" Theme="{DynamicResource PrimaryButtonStyle}"/>
+                <Button Content="{l:Localize Btn_Cancel}" Click="OnCancelClick" Width="80" Theme="{DynamicResource SecondaryButtonStyle}"/>
             </StackPanel>
         </Grid>
     </Border>

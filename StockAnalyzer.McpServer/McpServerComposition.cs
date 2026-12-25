@@ -448,7 +448,9 @@ internal static class McpServerComposition
         INoteQueryService? noteQueryService = null,
         bool enableDrawingsWrite = false,
         IAiDrawingWriteService? aiDrawingWriteService = null,
-        string? aiDrawingsDirectory = null)
+        string? aiDrawingsDirectory = null,
+        bool enableWatchlistWrite = false,
+        WatchlistWorkspaceStore? watchlistStore = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsSnapshot limitSnapshot = McpLimitsSnapshot.Create(limits, configuration);
@@ -492,6 +494,15 @@ internal static class McpServerComposition
             }
 
             collection.AddStockAnalyzerDiscussion(configuration, log.Info, log.Error, McpDisclaimerConstants.ResearchNotAdvice);
+        }
+
+        if (enableWatchlistWrite)
+        {
+            collection.AddSingleton<ILogger<WatchlistWorkspaceStore>>(new LogSinkLogger<WatchlistWorkspaceStore>(log));
+            collection.AddSingleton<IWatchlistExternalWriteService>(sp => new WatchlistExternalWriteService(
+                    watchlistStore ?? new WatchlistWorkspaceStore(WorkspaceWriteLease.DefaultPath, sp.GetRequiredService<ILogger<WatchlistWorkspaceStore>>()),
+                    sp.GetRequiredService<IReadOnlyMarketDataSource>(), sp.GetRequiredService<IReadOnlyStockAnalyzerGateway>(),
+                    timeProvider ?? TimeProvider.System));
         }
 
         if (notesDirectory is not null)
@@ -871,6 +882,13 @@ internal static class McpServerComposition
                     services.GetRequiredService<IResourceBudgetCoordinator>()));
             }
 
+            if (enableWatchlistWrite)
+            {
+                var writer = services.GetRequiredService<IWatchlistExternalWriteService>();
+                foreach (var operation in Enum.GetValues<WatchlistOperation>())
+                    tools.Add(new WatchlistWriteTool(operation, writer));
+            }
+
             if (enableDrawingsWrite)
             {
                 identity ??= new ClientIdentity();
@@ -914,7 +932,7 @@ internal static class McpServerComposition
                 enableNotesWrite,
                 enablePortfolioWrite,
                 enableChartExport,
-                enableDrawingsWrite);
+                enableDrawingsWrite, enableWatchlistWrite);
             var degradedShutdown = new CancellationTokenSource();
             ToolExecutor? executor = null;
             try

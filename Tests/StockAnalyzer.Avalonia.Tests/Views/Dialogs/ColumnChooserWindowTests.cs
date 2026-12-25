@@ -17,7 +17,7 @@ namespace StockAnalyzer.Avalonia.Tests.Views.Dialogs;
 
 /// <summary>
 /// Verifies ColumnChooserWindow complies with SA_UI_SUBWINDOW_STANDARD.md:
-/// 1. ExtendClientAreaToDecorationsHint="True", CanResize="False".
+/// 1. ExtendClientAreaToDecorationsHint="True", CanResize="True" (working-area fit).
 /// 2. Scrollable containers have AllowAutoHide="False", VerticalScrollBarVisibility="Auto",
 ///    HorizontalScrollBarVisibility="Disabled", and ListScrollGutter padding.
 /// 3. Footer buttons right-aligned in [OK] [Cancel] [Apply] order with IsDefault="True" and IsCancel="True".
@@ -51,7 +51,7 @@ public class ColumnChooserWindowTests
         try
         {
             Assert.True(window.ExtendClientAreaToDecorationsHint);
-            Assert.False(window.CanResize);
+            Assert.True(window.CanResize);
             Assert.Equal(840, window.Width);
             Assert.Equal(600, window.Height);
         }

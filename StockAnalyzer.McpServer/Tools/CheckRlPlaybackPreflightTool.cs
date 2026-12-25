@@ -48,7 +48,7 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
     public string Name => "sa_check_rl_playback_preflight";
 
     public string Description =>
-        "Checks registered reinforcement learning model replay on stored daily bars: valid anchor date range, episode horizon (128 bars), observation window (64 bars), model metadata. Reads bars; no Data/model registry writes; transient OS-temp folder may be created/deleted. " + ToolJson.DocLink(Name);
+        "Checks registered reinforcement learning model replay on stored daily bars: valid anchor date range, episode horizon (128 bars), observation window (64 bars), model metadata. Reads bars; no Data/model registry writes; transient OS temporary folder may be created/deleted. " + ToolJson.DocLink(Name);
 
     public bool IsHeavy => false;
 

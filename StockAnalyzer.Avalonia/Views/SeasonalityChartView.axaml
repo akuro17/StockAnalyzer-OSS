@@ -17,7 +17,7 @@
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Padding" Value="0" />
-      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -32,7 +32,7 @@
     <Style Selector="StackPanel.SettingsGroup > TextBlock.groupHeader">
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
-      <Setter Property="Margin" Value="0,0,0,2" />
+      <Setter Property="Margin" Value="0,0,0,4" />
     </Style>
   </UserControl.Styles>
 
@@ -41,7 +41,7 @@
     <!-- Col 0: icon rail -->
     <Border Grid.Column="0" Background="{DynamicResource Brush.Background.Secondary}"
             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0">
-      <StackPanel Orientation="Vertical" Spacing="2" Margin="2,6">
+      <StackPanel Orientation="Vertical" Spacing="4" Margin="4,8">
         <Button Classes="SettingsGroupIcon" Classes.selected="{Binding IsBasicGroupOpen}"
                 Command="{Binding ToggleSettingsGroupCommand}"
                 CommandParameter="{x:Static vm:SeasonalityChartViewModel.SettingsGroupBasic}"
@@ -72,27 +72,27 @@
     <!-- Col 1: settings flyout -->
     <Border Grid.Column="1" Width="300" IsVisible="{Binding IsSettingsFlyoutOpen}"
             Background="{DynamicResource Brush.Background.Primary}"
-            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0" Padding="10">
+            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0" Padding="12">
       <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled" Padding="0,0,12,0">
         <!-- Improvement C-3: the settings flyout text tracks Settings -> Seasonality Chart -> Base
              Font Size (VM LegendFontSize). TextElement.FontSize is inherited, so it cascades to the
              child TextBlocks / input controls. -->
-        <StackPanel Spacing="10" TextElement.FontSize="{Binding LegendFontSize}">
+        <StackPanel Spacing="12" TextElement.FontSize="{Binding LegendFontSize}">
 
           <!-- Basic: overlay + scale -->
           <StackPanel Classes="SettingsGroup" Spacing="8" IsVisible="{Binding IsBasicGroupOpen}">
             <TextBlock Classes="groupHeader" Text="{l:Localize Seasonality_Group_Basic}" />
-            <StackPanel Spacing="3">
+            <StackPanel Spacing="4">
               <TextBlock Text="{l:Localize Seasonality_Years}" />
               <NumericUpDown Minimum="{Binding MinYears}" Maximum="{Binding MaxYears}" Increment="1"
                              FormatString="0" Value="{Binding YearsToOverlay}" />
             </StackPanel>
-            <StackPanel Spacing="3">
+            <StackPanel Spacing="4">
               <TextBlock Text="{l:Localize Seasonality_BaseRadius}" />
               <NumericUpDown Minimum="0" Value="{Binding ManualBaseRadius}" />
             </StackPanel>
-            <StackPanel Spacing="3">
+            <StackPanel Spacing="4">
               <TextBlock Text="{l:Localize Seasonality_ScaleFactor}" />
               <NumericUpDown Minimum="0" Value="{Binding ManualScaleFactor}" />
             </StackPanel>
@@ -103,7 +103,7 @@
           <!-- Display: display mode + grid + mean path -->
           <StackPanel Classes="SettingsGroup" Spacing="8" IsVisible="{Binding IsDisplayGroupOpen}">
             <TextBlock Classes="groupHeader" Text="{l:Localize Seasonality_Group_Display}" />
-            <StackPanel Spacing="3">
+            <StackPanel Spacing="4">
               <TextBlock Text="{l:Localize Seasonality_DisplayModeHeader}" />
               <ComboBox HorizontalAlignment="Stretch"
                         ItemsSource="{Binding DisplayModes}"
@@ -115,7 +115,7 @@
                 </ComboBox.ItemTemplate>
               </ComboBox>
             </StackPanel>
-            <StackPanel Spacing="3">
+            <StackPanel Spacing="4">
               <TextBlock Text="{l:Localize Seasonality_GridOpacity}" />
               <NumericUpDown Minimum="10" Maximum="100" Increment="5" FormatString="0" Value="{Binding GridOpacityPercent}" />
             </StackPanel>
@@ -137,7 +137,7 @@
             <ItemsControl ItemsSource="{Binding SeriesRows}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:SeasonalitySeriesRow">
-                  <StackPanel Spacing="2" Margin="0,2">
+                  <StackPanel Spacing="4" Margin="0,4">
                     <ComboBox HorizontalAlignment="Stretch"
                               ItemsSource="{Binding RadiusModes}"
                               SelectedItem="{Binding RadiusMode, Mode=TwoWay}">
@@ -164,10 +164,10 @@
                   <!-- Year label sizes to its 4-digit text (Auto); the thickness field takes the
                        remaining width (*) so its decimals never clip, including when the flyout font
                        (LegendFontSize, improvement C-3) is enlarged. -->
-                  <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="6" Margin="0,2">
+                  <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8" Margin="0,4">
                     <CheckBox Grid.Column="0" MinWidth="0" IsChecked="{Binding IsVisible}"
                               VerticalAlignment="Center" />
-                    <Border Grid.Column="1" Width="12" Height="12" CornerRadius="2"
+                    <Border Grid.Column="1" Width="12" Height="12" CornerRadius="4"
                             VerticalAlignment="Center" Background="{Binding SwatchBrush}" />
                     <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding CalendarYear}" />
                     <NumericUpDown Grid.Column="3" Value="{Binding LineThicknessOverride}"
@@ -187,7 +187,7 @@
     </Border>
 
     <!-- Col 2: status line (empty / loading / error only) + single display area -->
-    <Grid Grid.Column="2" RowDefinitions="Auto,*" Margin="10">
+    <Grid Grid.Column="2" RowDefinitions="Auto,*" Margin="12">
       <TextBlock Text="{Binding StatusText}" IsVisible="{Binding HasStatusText}"
                  Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap" />
 
@@ -223,7 +223,7 @@
           <!-- Fills the display area so it is a real scroll viewport (bars get their own gutter);
                the inner table stays pinned top-left, so a wide table scrolls instead of the
                vertical scrollbar overlapping the average column (S4c). -->
-          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+          <ScrollViewer AllowAutoHide="False" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                         IsVisible="{Binding IsMonthlyReturnsTable}">
             <controls:SeasonalityMonthlyReturnsTableView DataContext="{Binding MonthlyReturns}" />
           </ScrollViewer>

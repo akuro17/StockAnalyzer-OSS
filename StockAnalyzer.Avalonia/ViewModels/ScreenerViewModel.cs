@@ -973,7 +973,12 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
         // on screen (the previous result stays) and calls no service. A side that names no comparison symbol (Price vs Volume) asks for nothing.
         var condition = new ScreenerConditionTreeCondition(conditionTree);
         ScreenerComparisonRequirement comparison = ScreenerComparisonSymbols.Inspect(condition);
-        if (ScreenerScanRules.FirstViolation(condition, comparison) is { } violation)
+        bool comparisonFrames = comparison.OffDailySide != null
+            || (comparison.Symbols.Count > 0 && ScreenerSideFrames.UsesNonDailyBars(condition));
+        var refusalReason = comparisonFrames
+            ? ScreenerScanRules.GuiComparisonViolation(comparison)
+            : ScreenerScanRules.FirstViolation(condition, comparison);
+        if (refusalReason is { } violation)
         {
             StatusMessage = ScreenerUnavailableText.Format(violation.Reason, violation.Argument);
             _ = ScheduleStatusResetAsync();
@@ -1006,7 +1011,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             // The comparison symbols' bars are read once, here inside the try so that every way out (a symbol without bars, a failure, a cancel) goes through the finally that
             // clears IsScanning. A symbol without bars stops the scan before the previous result is cleared: a missing input is told, never turned into "no match".
             IScreenerSecondaryCandles? secondary = null;
-            if (comparison.Symbols.Count > 0)
+            if (!comparisonFrames && comparison.Symbols.Count > 0)
             {
                 IScreenerSecondaryCandles loaded = await _screenerService.LoadComparisonCandlesAsync(comparison.Spellings, TimeFrame.D1, condition, scanCts.Token);
                 scanCts.Token.ThrowIfCancellationRequested();
@@ -1020,8 +1025,11 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            Results.Clear();
-            ResultItems.Clear();
+            if (!comparisonFrames)
+            {
+                Results.Clear();
+                ResultItems.Clear();
+            }
 
             var targetSymbols = TargetSymbols.ToList();
             bool usesRsRating = ScreenerRsRatingInspector.UsesRsRating(condition)
@@ -1097,10 +1105,19 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             // A condition whose enabled sides all read daily bars is the unchanged plain scan. Otherwise every side reads the bars of its own frame, built the way the chart and the
             // MCP Screener build them (daily history aggregated to the frame, an unfinished last period left out unless asked for), not from the stored weekly/monthly files.
             var barSelection = new ScreenerBarSelection(null, CompleteBarsOnly);
-            int barHistory = ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
+            int barHistory = ScreenerHistoryRequirements.HasCanonicalDailyIndicator(condition)
+                ? ScreenerHistoryRequirements.GetLegacyWindowCount(condition) : ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
             ScreenerSideFramesResult? framesResult = null;
+            ScreenerComparisonFrameResult? projected = null;
             List<string> hits;
-            if (!ScreenerSideFrames.UsesNonDailyBars(condition))
+            if (comparisonFrames)
+            {
+                projected = await _screenerService.ScreenWithComparisonFramesAsync(
+                    targetSymbols, condition, barSelection.CompleteBarsOnly, evaluationContext, progress, scanCts.Token);
+                framesResult = projected.Report;
+                hits = framesResult.Matched.ToList();
+            }
+            else if (!ScreenerSideFrames.UsesNonDailyBars(condition))
             {
                 // Without comparison bars the original form is called, so a service that knows only that form (and every scan with no two-symbol side) is unaffected.
                 if (evaluationContext is not null)
@@ -1125,8 +1142,10 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
             scanCts.Token.ThrowIfCancellationRequested();
             // Rebuild dynamic indicator columns on ActiveColumns
             var fixedCols = ActiveColumns.Where(c => !c.MemberName.StartsWith("Indicator_")).ToList();
-            ActiveColumns.Clear();
-            foreach (var col in fixedCols) ActiveColumns.Add(col);
+            var columns = comparisonFrames ? new ObservableCollection<WatchlistColumnMetadata>() : ActiveColumns;
+            var items = comparisonFrames ? new ObservableCollection<WatchlistItemViewModel>() : ResultItems;
+            columns.Clear();
+            foreach (var col in fixedCols) columns.Add(col);
 
             var sideConfigsForColumns = new List<(ScreenerIndicatorSideConfig Config, ScreenerItemCategoryType Category)>();
             var columnPlans = new List<(ScreenerIndicatorSideConfig Config, ScreenerItemCategoryType Category, string MemberKey, bool ReadsFrameBars, ScreenerIndicatorSideConfig DisplayConfig)>();
@@ -1162,17 +1181,17 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                     var (config, category) = sideConfigsForColumns[idx];
                     string headerTitle = ColumnTitle(config, category);
                     string memberKey = $"Indicator_{idx}_{headerTitle}";
-                    ActiveColumns.Add(new WatchlistColumnMetadata(headerTitle, memberKey, "90", 100 + idx));
-                    // A side that reads weekly or monthly bars is given those bars through a daily-framed copy (made once per column): the value extractor reads the frame of the bars it is handed as daily.
+                    columns.Add(new WatchlistColumnMetadata(headerTitle, memberKey, "90", 100 + idx));
+                    // Only legacy display extraction needs a daily-framed copy. Projected cells use the original side.
                     bool readsFrameBars = ReadsSideFrameBars(config, category);
-                    ScreenerIndicatorSideConfig displayConfig = readsFrameBars ? config.WithTimeFrame(TimeFrame.D1) : config;
+                    ScreenerIndicatorSideConfig displayConfig = readsFrameBars && projected == null ? config.WithTimeFrame(TimeFrame.D1) : config;
                     columnPlans.Add((config, category, memberKey, readsFrameBars, displayConfig));
                 }
             }
 
             foreach (var symbol in hits)
             {
-                Results.Add(symbol);
+                if (!comparisonFrames) Results.Add(symbol);
 
                 WatchlistItemViewModel item;
                 var existingVm = _tickerStateStore?.DisplayItems.OfType<WatchlistItemViewModel>().FirstOrDefault(x => string.Equals(x.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
@@ -1202,6 +1221,17 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 if (evaluationContext is not null)
                 {
                     item.RsRating = evaluationContext.GetRsRating(symbol);
+                }
+
+                var projectedValues = projected?.Values[symbol];
+                if (projectedValues != null)
+                {
+                    foreach (var plan in columnPlans)
+                    {
+                        if (projectedValues.TryGetValue(plan.Config, out decimal? value))
+                            item.DynamicIndicatorValues[plan.MemberKey] = plan.Category == ScreenerItemCategoryType.Criteria
+                                ? (value > 0m ? "Match" : "-") : value;
+                    }
                 }
 
                 if (_marketDataProvider != null)
@@ -1306,6 +1336,7 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                                 {
                                     try
                                     {
+                                        if (projectedValues?.ContainsKey(config) == true) continue;
                                         IReadOnlyList<CandleData> valueBars = candles;
                                         if (readsFrameBars && !barsOfFrame.TryGetValue(config.TimeFrame, out valueBars!))
                                         {
@@ -1340,6 +1371,11 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                                         }
                                         else
                                         {
+                                            if (category == ScreenerItemCategoryType.Indicator && IndicatorTimeframePolicy.RequiresCanonicalDaily(config.IndicatorType) && config.TimeFrame == TimeFrame.D1)
+                                            {
+                                                var whole = await _screenerService.LoadScreenerBarsAsync(symbol, TimeFrame.D1, barSelection, 0, scanCts.Token);
+                                                valueBars = CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(valueBars, whole, TimeFrame.D1);
+                                            }
                                             // The comparison bars the scan used (null when the condition names no comparison symbol): the value shown is the one the condition read.
                                             decimal? val = _valueExtractor.ExtractValueNullable(displayConfig, valueBars, default, secondary, symbol, evaluationContext);
                                             item.DynamicIndicatorValues[memberKey] = val;
@@ -1361,7 +1397,19 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                 }
 
                 scanCts.Token.ThrowIfCancellationRequested();
-                ResultItems.Add(item);
+                items.Add(item);
+            }
+
+            if (comparisonFrames)
+            {
+                scanCts.Token.ThrowIfCancellationRequested();
+                if (!CanPublishScanStatus()) return;
+                ActiveColumns.Clear();
+                foreach (var column in columns) ActiveColumns.Add(column);
+                Results.Clear();
+                foreach (var hit in hits) Results.Add(hit);
+                ResultItems.Clear();
+                foreach (var item in items) ResultItems.Add(item);
             }
 
             var counts = new Dictionary<int, int>();
@@ -1391,6 +1439,11 @@ public partial class ScreenerViewModel : ViewModelBase, IDisposable
                     StatusMessage += FrameNote(report);
                 }
             }
+        }
+        catch (MissingScreenerComparisonsException ex)
+        {
+            if (CanPublishScanStatus())
+                StatusMessage = ScreenerUnavailableText.Format(ScreenerUnavailableReason.ComparisonSymbolMissing, string.Join(", ", ex.Symbols));
         }
         catch (OperationCanceledException)
         {

@@ -55,16 +55,22 @@ public static class ScreenerHistoryRequirements
     /// Returns 0 if full available history is required (e.g. AnchoredVWAP, OBV, AllTimeHigh).
     /// </summary>
     public static int GetRequiredCandleCount(IScreeningCondition? condition)
+        => GetRequiredCandleCount(condition, includeDailyOnly: true);
+
+    internal static int GetLegacyWindowCount(IScreeningCondition? condition)
+        => GetRequiredCandleCount(condition, includeDailyOnly: false);
+
+    private static int GetRequiredCandleCount(IScreeningCondition? condition, bool includeDailyOnly)
     {
         if (condition == null) return DefaultStandardCandleCount;
 
-        if (RequiresFullHistory(condition))
+        if (RequiresFullHistory(condition, includeDailyOnly))
         {
             return 0; // 0 indicates load all available historical candles
         }
 
-        int maxPeriod = GetMaxPeriod(condition);
-        int maxOffset = GetMaxOffset(condition);
+        int maxPeriod = GetMaxPeriod(condition, includeDailyOnly);
+        int maxOffset = GetMaxOffset(condition, includeDailyOnly);
 
         // Warm-up bars of a recursive indicator: a history budget (see IndicatorDefaultConstants.EmaConvergenceMultiplier); the indicators themselves calculate the loaded series sequentially.
         int required = (maxPeriod * IndicatorDefaultConstants.EmaConvergenceMultiplier) + maxOffset + HistoryMarginBars;
@@ -78,33 +84,56 @@ public static class ScreenerHistoryRequirements
     /// Checks whether the condition includes indicators requiring full available historical data.
     /// </summary>
     public static bool RequiresFullHistory(IScreeningCondition condition)
+        => RequiresFullHistory(condition, includeDailyOnly: true);
+
+    private static bool IsDailyOnly(ScreenerIndicatorSideConfig? side) => side is { CategoryType: ScreenerItemCategoryType.Indicator }
+        && IndicatorTimeframePolicy.RequiresCanonicalDaily(side.IndicatorType);
+
+    internal static bool HasCanonicalDailyIndicator(IScreeningCondition condition)
+        => condition switch
+        {
+            ScreenerIndicatorEntry entry => IsDailyOnly(entry.LeftHand) || (entry.TargetMode == RightHandTargetMode.Indicator && IsDailyOnly(entry.RightHand)),
+            BundledSignalCondition bundle when bundle.Conditions != null => bundle.Conditions.Any(HasCanonicalDailyIndicator),
+            ScreenerConditionTreeCondition tree => EnumerateEntries(tree.Root).Any(HasCanonicalDailyIndicator),
+            _ => false,
+        };
+
+    private static bool RequiresFullHistory(IScreeningCondition condition, bool includeDailyOnly)
     {
         if (condition is ScreenerIndicatorEntry entry)
         {
-            return CheckSideRequiresFullHistory(entry.LeftHand) ||
-                   (entry.TargetMode == RightHandTargetMode.Indicator && CheckSideRequiresFullHistory(entry.RightHand));
+            return CheckSideRequiresFullHistory(entry.LeftHand, includeDailyOnly) ||
+                   (entry.TargetMode == RightHandTargetMode.Indicator && CheckSideRequiresFullHistory(entry.RightHand, includeDailyOnly));
         }
 
         if (condition is BundledSignalCondition bundle && bundle.Conditions != null)
         {
-            return bundle.Conditions.Any(c => RequiresFullHistory(c));
+            return bundle.Conditions.Any(c => RequiresFullHistory(c, includeDailyOnly));
         }
 
         if (condition is ScreenerConditionTreeCondition treeCondition)
         {
-            return EnumerateEntries(treeCondition.Root).Any(RequiresFullHistory);
+            return EnumerateEntries(treeCondition.Root).Any(c => RequiresFullHistory(c, includeDailyOnly));
         }
 
         return false;
     }
 
-    private static bool CheckSideRequiresFullHistory(ScreenerIndicatorSideConfig? side)
+    // A bounded output window is not a valid starting point for this stateful subset.
+    internal static bool NeedsVerifiedHistory(IndicatorType? type) => type is
+        IndicatorType.ThrustContinuity or IndicatorType.RsiFailureSwing or IndicatorType.ConfirmedLegs or
+        IndicatorType.OscillatorConfirmation or IndicatorType.ResidualChannel or IndicatorType.ReturnHistogram or IndicatorType.CausalHaar or IndicatorType.SwingChannel or IndicatorType.FibonacciMap or IndicatorType.GannMap or IndicatorType.RangeImpulse or IndicatorType.TripleReversal or IndicatorType.BoundaryBreakout or IndicatorType.LiquidityMap;
+
+    private static bool CheckSideRequiresFullHistory(ScreenerIndicatorSideConfig? side, bool includeDailyOnly)
     {
         if (side == null) return false;
+        // BreakoutPersistence warms up in 40 bars, but a past arithmetic reset changes its output.
+        if (IsDailyOnly(side)) return includeDailyOnly && side.IndicatorType is IndicatorType.GapRecovery or IndicatorType.BreakoutPersistence or IndicatorType.CalendarReturns or IndicatorType.SpreadVolume;
 
         var type = side.IndicatorType;
         if (type == IndicatorType.AnchoredVWAP ||
             type == IndicatorType.OBV ||
+            NeedsVerifiedHistory(type) ||
             type == IndicatorType.ADL ||
             type == IndicatorType.ZigZag)
         {
@@ -273,23 +302,23 @@ public static class ScreenerHistoryRequirements
         return false;
     }
 
-    private static int GetMaxPeriod(IScreeningCondition condition)
+    private static int GetMaxPeriod(IScreeningCondition condition, bool includeDailyOnly = true)
     {
         if (condition is ScreenerIndicatorEntry entry)
         {
-            int leftPeriod = ExtractPeriodFromSide(entry.LeftHand);
-            int rightPeriod = entry.TargetMode == RightHandTargetMode.Indicator ? ExtractPeriodFromSide(entry.RightHand) : 0;
+            int leftPeriod = includeDailyOnly || !IsDailyOnly(entry.LeftHand) ? ExtractPeriodFromSide(entry.LeftHand) : 0;
+            int rightPeriod = entry.TargetMode == RightHandTargetMode.Indicator && (includeDailyOnly || !IsDailyOnly(entry.RightHand)) ? ExtractPeriodFromSide(entry.RightHand) : 0;
             return Math.Max(leftPeriod, rightPeriod);
         }
 
         if (condition is BundledSignalCondition bundle && bundle.Conditions != null)
         {
-            return bundle.Conditions.Select(GetMaxPeriod).DefaultIfEmpty(0).Max();
+            return bundle.Conditions.Select(c => GetMaxPeriod(c, includeDailyOnly)).DefaultIfEmpty(0).Max();
         }
 
         if (condition is ScreenerConditionTreeCondition treeCondition)
         {
-            return EnumerateEntries(treeCondition.Root).Select(GetMaxPeriod).DefaultIfEmpty(0).Max();
+            return EnumerateEntries(treeCondition.Root).Select(c => GetMaxPeriod(c, includeDailyOnly)).DefaultIfEmpty(0).Max();
         }
 
         if (condition is RsiOversoldCondition rsi)
@@ -365,23 +394,23 @@ public static class ScreenerHistoryRequirements
             ? GetMinimumBars(side.IndicatorType, side.Parameters, side.Offset)
             : 0;
 
-    private static int GetMaxOffset(IScreeningCondition condition)
+    private static int GetMaxOffset(IScreeningCondition condition, bool includeDailyOnly = true)
     {
         if (condition is ScreenerIndicatorEntry entry)
         {
-            int leftOffset = entry.LeftHand?.Offset ?? 0;
-            int rightOffset = entry.RightHand?.Offset ?? 0;
+            int leftOffset = includeDailyOnly || !IsDailyOnly(entry.LeftHand) ? entry.LeftHand?.Offset ?? 0 : 0;
+            int rightOffset = includeDailyOnly || !IsDailyOnly(entry.RightHand) ? entry.RightHand?.Offset ?? 0 : 0;
             return Math.Max(leftOffset, rightOffset);
         }
 
         if (condition is BundledSignalCondition bundle && bundle.Conditions != null)
         {
-            return bundle.Conditions.Select(GetMaxOffset).DefaultIfEmpty(0).Max();
+            return bundle.Conditions.Select(c => GetMaxOffset(c, includeDailyOnly)).DefaultIfEmpty(0).Max();
         }
 
         if (condition is ScreenerConditionTreeCondition treeCondition)
         {
-            return EnumerateEntries(treeCondition.Root).Select(GetMaxOffset).DefaultIfEmpty(0).Max();
+            return EnumerateEntries(treeCondition.Root).Select(c => GetMaxOffset(c, includeDailyOnly)).DefaultIfEmpty(0).Max();
         }
 
         return 0;

@@ -199,6 +199,7 @@ public sealed class McpToolSweepTests : IDisposable
         ("sa_analyze_cycles", """{"symbol":"MSFT","timeFrame":"D1"}"""),
         ("sa_project_price_path", """{"symbol":"MSFT","timeFrame":"D1","method":"Arima"}"""),
         ("sa_render_chart_image", """{"symbol":"MSFT","timeFrame":"D1","barCount":3,"overlays":[{"id":"s","type":"SMA","parameters":{"Period":2}}]}"""),
+        ("sa_render_sankey_image", """{"nodes":[{"id":"rev","label":"Revenue"},{"id":"cogs","label":"COGS"},{"id":"gp","label":"Gross Profit"}],"links":[{"source":"rev","target":"cogs","value":600},{"source":"rev","target":"gp","value":400}]}"""),
         ("sa_get_seasonality", """{"symbol":"MSFT","timeFrame":"D1"}"""),
         ("sa_calculate_relative_performance", """{"symbol":"MSFT","timeFrame":"D1","comparisonSymbols":["7203.T"]}"""),
         ("sa_calculate_cross_asset_stats", """{"symbols":["MSFT","7203.T"],"timeFrame":"D1"}"""),

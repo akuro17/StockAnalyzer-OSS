@@ -6,7 +6,7 @@
 
 Validates a screener conditionTree or backtest conditions without reading market data. Returns valid:true with structural metrics (node count, depth, rendered comparisons) on success, or valid:false with the first binding error (code, message, path, hint) on invalid input. Read-only.
 
-**Two-ticker conditions** (kind backtest): all 18 indicators with isCrossTicker can be a side, on D1 only; ComparisonSymbol is required except for Correlation, CrossCorrelation and RankCorrelation and must be in the ticker list. A violation gives valid false.
+**Two-ticker conditions** (kind backtest): all 18 indicators with `isCrossTicker` may use a D1, W1 or MN1 side on a D1 primary (omitted side `frame` is D1). A W1/MN1 primary is rejected even for the three optional-blank indicator types. `ComparisonSymbol` is required except for Correlation, CrossCorrelation and RankCorrelation; a supplied symbol must be in the ticker list. A violation gives `valid: false` with the binding issue. This tool does not evaluate bars or return period coverage; see [the Backtest comparison contract](../../API_SPECIFICATION.md#two-symbol-conditions-in-the-backtest).
 
 ## Arguments (`inputSchema`)
 

@@ -144,11 +144,19 @@ public static class CrossTickerCommonDateCalculator
         TimeFrame timeFrame,
         int startIndex,
         out int firstUnmatchedIndex)
+        => CountUnmatched(primary, comparison, timeFrame, startIndex, out firstUnmatchedIndex, null);
+
+    internal static int CountUnmatched(IReadOnlyList<CoreCandleData> primary, IReadOnlyList<CoreCandleData?>? comparison,
+        TimeFrame timeFrame, int startIndex, out int firstUnmatchedIndex, bool[]? unmatchedMask)
     {
         ArgumentNullException.ThrowIfNull(primary);
+        if (unmatchedMask is not null && unmatchedMask.Length != primary.Count)
+            throw new ArgumentException("The mask must match the primary series length.", nameof(unmatchedMask));
         ArgumentOutOfRangeException.ThrowIfNegative(startIndex);
 
         CoreCandleData?[] matched = Match(primary, comparison, timeFrame, out _);
+        if (unmatchedMask is not null)
+            for (int i = startIndex; i < matched.Length; i++) unmatchedMask[i] = matched[i] is null;
         int unmatched = 0;
         firstUnmatchedIndex = -1;
         for (int i = startIndex; i < matched.Length; i++)

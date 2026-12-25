@@ -42,9 +42,16 @@ public class L2_IndicatorCausalityTests
             ICoreIndicator? b = factory.Create(type);
             if (a is null || b is null) return (Outcome.NotEvaluable, "factory returned null", violating);
 
-            IIndicatorResult ra = a.Calculate(original);
+            IReadOnlyList<CoreCandleData> inputA = IndicatorTimeframePolicy.RequiresCanonicalDaily(type)
+                ? CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(original, original, TimeFrame.D1)
+                : original;
+            IReadOnlyList<CoreCandleData> inputB = IndicatorTimeframePolicy.RequiresCanonicalDaily(type)
+                ? CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(poisoned, poisoned, TimeFrame.D1)
+                : poisoned;
+
+            IIndicatorResult ra = a.Calculate(inputA);
             if (!ra.IsSuccessful) return (Outcome.NotEvaluable, $"original run unsuccessful: {ra.ErrorMessage}", violating);
-            IIndicatorResult rb = b.Calculate(poisoned);
+            IIndicatorResult rb = b.Calculate(inputB);
             if (!rb.IsSuccessful) return (Outcome.NotEvaluable, $"poisoned run unsuccessful: {rb.ErrorMessage}", violating);
 
             var detail = new StringBuilder();

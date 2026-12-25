@@ -21,7 +21,7 @@ These filters require bar `offset` 0 and reject an explicit `asOfDate`. Do not u
 
 ### Actual date disclosure (F04-C)
 
-- **Current contract:** `asOfDate` is the inclusive input-data cutoff, not the final trading date actually used in the evaluation. The response's `asOfDate` echoes the request. Weekly or monthly period labels, a Filed receipt date, and bars read by an indicator offset are not aliases for the cutoff or the actual final trading date. `temporalKind` and `supportsAsOfDate` describe column admission only. See [AI integration, Tools](../../SA_AI_INTEGRATION.md#7-tools).
+- **Current contract:** `asOfDate` is the inclusive input-data cutoff, not the final trading date actually used in the evaluation. The response's `asOfDate` echoes the request. Weekly or monthly period labels, a Filed receipt date, and bars read by an indicator offset are not aliases for the cutoff or the actual final trading date. `temporalKind` and `supportsAsOfDate` describe column admission only. See `SA_AI_INTEGRATION.md` (Tools).
 - **Status:** F04-C remains deferred. The tool does not return the final trading date used per symbol and time frame.
 - **Prerequisites for revisiting F04-C:**
   1. Measure enough catalog regression budget headroom for the proposed contract in every affected configuration, including mask 16. This is not a runtime limit.

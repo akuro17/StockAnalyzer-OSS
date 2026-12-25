@@ -14,7 +14,10 @@
 
     <UserControl.Styles>
         <Style Selector="TextBlock.value">
-            <!-- FontFamily is inherited from system default to match Tickers tab -->
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,12,0"/>
+            <Setter Property="FontFeatures" Value="tnum"/>
         </Style>
         <Style Selector="TextBlock.profit">
             <Setter Property="Foreground" Value="{DynamicResource Brush.Semantic.Success}"/>
@@ -38,6 +41,9 @@
         <Style Selector="DataGrid DataGridCell">
             <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
         </Style>
+        <Style Selector="DataGrid DataGridCell TextBlock">
+            <Setter Property="FontFeatures" Value="tnum"/>
+        </Style>
         
         <Style Selector="DataGrid DataGridRow">
             <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
@@ -48,17 +54,17 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
 
-        <!-- Selection Styling: Matching Tickers Tab -->
+        <!-- Selection Styling: WCAG >= 4.5:1 across both Dark and Light themes -->
         <Style Selector="DataGridRow:selected">
-            <Setter Property="Background" Value="{DynamicResource Stock.Brush.Accent}"/>
-            <Setter Property="Foreground" Value="{DynamicResource Stock.Brush.Foreground.Inverse}"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
         </Style>
         <Style Selector="DataGridRow:selected /template/ Rectangle#BackgroundRectangle">
-            <Setter Property="Fill" Value="{DynamicResource Stock.Brush.Accent}"/>
+            <Setter Property="Fill" Value="{DynamicResource Brush.Button.Background}"/>
         </Style>
         <!-- For when the window is inactive -->
         <Style Selector="DataGridRow:selected:not(:focus) /template/ Rectangle#BackgroundRectangle">
-            <Setter Property="Fill" Value="{DynamicResource Stock.Brush.Accent}"/>
+            <Setter Property="Fill" Value="{DynamicResource Brush.Button.Background}"/>
         </Style>
 
         <Style Selector="DataGridRow:pointerover /template/ Rectangle#BackgroundRectangle">
@@ -84,7 +90,7 @@
             <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
         </Style>
         <Style Selector="DataGrid#PositionsDataGrid DataGridRow:selected Border.SymbolBadge">
-            <Setter Property="Background" Value="{DynamicResource Stock.Brush.Accent}"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
         </Style>
         <Style Selector="TreeViewItem /template/ ContentPresenter#PART_HeaderPresenter">
             <Setter Property="Background" Value="Transparent"/>
@@ -156,12 +162,12 @@
         <TabControl Grid.Row="1" Margin="12" ContextMenu="{x:Null}" ContextRequested="OnTabControlContextRequested">
             <!-- Tab 0: Summary -->
             <TabItem Header="{l:Localize Portfolio_TabSummary}">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
                   <StackPanel>
                     <Border Margin="12,12,12,0" Padding="12,8"
                             IsVisible="{Binding HasUnconvertedNotice}"
                             BorderThickness="1"
-                            CornerRadius="6"
+                            CornerRadius="4"
                             BorderBrush="{DynamicResource Brush.Semantic.Warning}"
                             HorizontalAlignment="Left">
                         <TextBlock Text="{Binding UnconvertedNotice}"
@@ -176,7 +182,7 @@
                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                             HorizontalAlignment="Left"
                             VerticalAlignment="Top">
-                        <StackPanel Orientation="Horizontal" Spacing="30">
+                        <StackPanel Orientation="Horizontal" Spacing="24">
                             <StackPanel>
                                 <TextBlock Text="{l:Localize Portfolio_NetAssets}" Foreground="{DynamicResource Brush.Text.Secondary}" FontSize="{DynamicResource HelperFontSize}"/>
                                 <TextBlock Text="{Binding NetAssets, StringFormat={}{0:N0}}" FontSize="{DynamicResource TitleFontSize}" FontWeight="SemiBold" Classes="value"/>
@@ -222,7 +228,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:CurrencyBalanceViewModel">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
                                     <TextBlock Text="{Binding Currency, StringFormat={}{0}:}" Foreground="{DynamicResource Brush.Text.Secondary}" FontSize="{DynamicResource HelperFontSize}"/>
                                     <TextBlock Text="{Binding Balance, StringFormat={}{0:N2}}" FontSize="{DynamicResource HelperFontSize}" Classes="value"/>
                                 </StackPanel>
@@ -240,6 +246,7 @@
                                   AutoGenerateColumns="False" IsReadOnly="True"
                                   CanUserResizeColumns="True"
                                   CanUserSortColumns="True"
+                                  ScrollViewer.AllowAutoHide="False"
                                   GridLinesVisibility="All"
                                   BorderThickness="1"
                                   BorderBrush="{DynamicResource Brush.Border.Primary}"
@@ -260,8 +267,8 @@
                                                         VerticalAlignment="{Binding SymbolVerticalAlignment}"
                                                         Margin="{Binding SymbolMargin}"
                                                         HorizontalAlignment="Center"
-                                                        Padding="6,2"
-                                                        CornerRadius="3">
+                                                        Padding="8,4"
+                                                        CornerRadius="{StaticResource Radius.Sm}">
                                                     <TextBlock Text="{Binding Symbol}"/>
                                                 </Border>
                                             </Panel>
@@ -360,7 +367,7 @@
                         <!-- Overlays -->
                         <Grid IsVisible="{Binding IsLoading}" IsHitTestVisible="False" Background="{DynamicResource Brush.Background.Secondary}">
                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                                <ProgressBar IsIndeterminate="True" Width="200" Margin="0,0,0,10"/>
+                                <ProgressBar IsIndeterminate="True" Width="200" Margin="0,0,0,8"/>
                                 <TextBlock Text="{l:Localize Portfolio_Loading}" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Grid>
@@ -384,6 +391,7 @@
                                   AutoGenerateColumns="False" IsReadOnly="False"
                                   CanUserResizeColumns="True"
                                   CanUserSortColumns="True"
+                                  ScrollViewer.AllowAutoHide="False"
                                   GridLinesVisibility="All"
                                   BorderThickness="1"
                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
@@ -426,6 +434,7 @@
                                   AutoGenerateColumns="False" IsReadOnly="True"
                                   CanUserResizeColumns="True"
                                   CanUserSortColumns="True"
+                                  ScrollViewer.AllowAutoHide="False"
                                   GridLinesVisibility="All"
                                   BorderThickness="1"
                                   BorderBrush="{DynamicResource Brush.Border.Primary}">
@@ -478,13 +487,10 @@
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate x:DataType="vm:ClosedPositionViewModel">
                                             <TextBlock Text="{Binding RealizedPnL, StringFormat={}{0:N0}}"
-                                                       FontSize="{DynamicResource DetailFontSize}"
-                                                       VerticalAlignment="Center" HorizontalAlignment="Right"
-                                                       Margin="0,0,12,0"
                                                        Classes="value"
                                                        Classes.profit="{Binding IsProfit}"
                                                        Classes.loss="{Binding IsLoss}"
-                                                        Classes.neutral="{Binding IsNeutral}"/>
+                                                       Classes.neutral="{Binding IsNeutral}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>

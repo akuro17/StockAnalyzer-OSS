@@ -152,6 +152,8 @@ An explicit `chartType` and its applicable `parameters` use the same typed chart
 
 ## Comparing member styles, indicators and user drawings
 
+Comparison exports use the same single-column legend as `sa_render_chart_image`: visible members with data come first and only consecutive whole entries that fit the price panel are drawn. Member entries may exceed the ordinary eight-entry limit; if none fit or the legend is disabled, the image has no legend. The batch response format does not change.
+
 In `comparisonSeries` (style `UserSettings`), each item accepts optional `color` (`#RRGGBB`; otherwise the ordered theme palette) and `visible` (boolean, default true). Hiding a member does not change other members' dates or bases. This flag differs from chart type `Invisible`.
 
 Each overlay or oscillator can specify a string `targetSymbol`. Omission selects the primary. An explicit target must be a canonical comparison member that is visible and not omitted. Indicators use that member's actual OHLCV, not carried-forward values. Price levels and differences use that member's basis; invariant quantities are unchanged. An overflowing output is omitted with a warning; other outputs remain eligible.

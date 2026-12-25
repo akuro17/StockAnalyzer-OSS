@@ -156,6 +156,22 @@ public class BacktestRunPreparationServiceTests
     }
 
     [Fact]
+    public async Task YFinanceApproximate_RejectsForeignTwoTickerTypeBeforeAnyLoad()
+    {
+        var data = new RecordingDataService(new Dictionary<TimeFrame, IReadOnlyList<CandleData>>());
+        var service = new BacktestRunPreparationService(data);
+        var selected = ImmutableArray.Create(new StrategyIndicatorRequest("a", IndicatorType.Correlation, null, TimeFrame.W1));
+        BacktestRunSnapshot snapshot = Snapshot(selected: selected) with
+        {
+            Configuration = Configuration(ExecutionModel.YFinanceApproximate),
+        };
+
+        await Assert.ThrowsAsync<YFinanceApproximateSourceUnavailableException>(() =>
+            service.PrepareAsync(snapshot, CancellationToken.None));
+        Assert.Empty(data.Calls);
+    }
+
+    [Fact]
     public async Task NoOpForeignFrameOverride_IsLoadedExactlyOnce()
     {
         var data = new RecordingDataService(new Dictionary<TimeFrame, IReadOnlyList<CandleData>>

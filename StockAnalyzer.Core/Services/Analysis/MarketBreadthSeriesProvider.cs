@@ -98,7 +98,7 @@ public sealed class MarketBreadthSeriesProvider : IMarketBreadthSeriesProvider
         try
         {
             int resolveCap = Math.Max(_maxBreadthSymbols, _maxFilterEvaluationSymbols);
-            GroupMembers members = await _groupResolver.ResolveAsync(groupId, resolveCap, ct).ConfigureAwait(false);
+            GroupMembers members = await _groupResolver.ResolveSavedAsync(groupId, resolveCap, ct).ConfigureAwait(false);
             symbolCount = members.Symbols.Count;
             if (symbolCount == 0)
             {

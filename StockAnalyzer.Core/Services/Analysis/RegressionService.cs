@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using StockAnalyzer.Core.MathUtils.OhlcvExpansion;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.Services.Analysis;
@@ -15,7 +16,7 @@ public class RegressionService
         public int Count;
         public bool IsValid;
 
-        public decimal GetValueAt(int x) => Slope * x + Intercept;
+        public decimal GetValueAt(int x) => ResidualChannelMath.At(Slope, x, Intercept);
     }
 
     /// <summary>
@@ -50,28 +51,23 @@ public class RegressionService
         }
 
         // Slope (m) = (N * ΣXY - ΣX * ΣY) / (N * ΣX^2 - (ΣX)^2)
-        decimal denominator = (n * sumX2 - sumX * sumX);
+        decimal denominator = ResidualChannelMath.Denominator(n, sumX2, sumX);
 
         if (denominator == 0)
         {
             return new RegressionResult { IsValid = false };
         }
 
-        decimal slope = (n * sumXY - sumX * sumY) / denominator;
+        var (slope, intercept) = ResidualChannelMath.Solve(n, sumX, sumY, sumXY, denominator);
 
         // Intercept (b) = (ΣY - m * ΣX) / N
-        decimal intercept = (sumY - slope * sumX) / n;
 
         // Standard Deviation
         // StdDev = Sqrt( Σ(Y - (mx+b))^2 / N )
         double sumSqErrors = 0;
         for (int i = 0; i < n; i++)
         {
-            decimal x = i;
-            decimal y = list[i].Close;
-            decimal predicted = slope * x + intercept;
-            decimal error = y - predicted;
-            sumSqErrors += (double)(error * error);
+            sumSqErrors += ResidualChannelMath.ResidualSquare(list[i].Close, slope, i, intercept);
         }
 
         decimal stdDev = (decimal)Math.Sqrt(sumSqErrors / n);

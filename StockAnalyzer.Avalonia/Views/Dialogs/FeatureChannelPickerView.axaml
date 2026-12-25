@@ -24,8 +24,8 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}"/>
         </Style>
         <Style Selector="ListBox.navList ListBoxItem">
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Margin" Value="0"/>
             <Setter Property="CornerRadius" Value="4"/>
         </Style>
         <!-- Scrollbar gutter shared with Indicator Manager/Library's catalog ListBox via the
@@ -36,8 +36,8 @@
             <Setter Property="Padding" Value="{DynamicResource ListScrollGutter}"/>
         </Style>
         <Style Selector="ListBox.catalogList ListBoxItem">
-            <Setter Property="Padding" Value="8,6"/>
-            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Padding" Value="8"/>
+            <Setter Property="Margin" Value="0"/>
             <Setter Property="CornerRadius" Value="4"/>
         </Style>
         <Style Selector="Button.navCategory">
@@ -45,8 +45,8 @@
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Margin" Value="0"/>
             <Setter Property="CornerRadius" Value="4"/>
             <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
         </Style>
@@ -76,14 +76,14 @@
                 MinWidth="180"
                 Background="{DynamicResource Brush.Background.Secondary}"
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
-                BorderThickness="1" CornerRadius="4" Padding="6">
+                BorderThickness="1" CornerRadius="4" Padding="8">
             <ScrollViewer VerticalScrollBarVisibility="Auto" AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Spacing="0">
                     <Button Content="{l:Localize TrainingWizard_Features_Nav_Selected}"
                             Command="{Binding SelectSelectedChannelsCommand}"
                             Classes="navCategory" FontWeight="SemiBold"/>
 
-                    <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,6"/>
+                    <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,8"/>
 
                     <Button Content="{l:Localize TrainingWizard_Features_AllCategories}"
                             Command="{Binding ClearCategoryCommand}"
@@ -105,7 +105,7 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,6"/>
+                    <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,8"/>
 
                     <Button Content="{l:Localize TrainingWizard_Features_Tab_Templates}"
                             Command="{Binding SelectTemplatesCommand}"
@@ -123,7 +123,7 @@
                       VerticalAlignment="Stretch"
                       Cursor="SizeWestEast"
                       Background="{DynamicResource Brush.Background.Primary}"
-                      Margin="2,0"/>
+                      Margin="4,0"/>
 
         <!-- Catalog (middle) column: switches by FeaturePickerMode. Fixed-width column (see root Grid
              comment); ClipToBounds guards against any child measuring wider than the fixed track. -->
@@ -132,7 +132,7 @@
                 ClipToBounds="True"
                 Background="{DynamicResource Brush.Background.Secondary}"
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
-                BorderThickness="1" CornerRadius="4" Padding="6">
+                BorderThickness="1" CornerRadius="4" Padding="8">
             <Grid>
 
                 <!-- Mode: Category / All Categories -> indicator catalog -->
@@ -140,7 +140,7 @@
                     <TextBox Grid.Row="0"
                              Text="{Binding SearchText, Mode=TwoWay}"
                              Watermark="{l:Localize TrainingWizard_Features_SearchWatermark}"
-                             Height="30" Margin="0,0,0,6"
+                             Height="30" Margin="0,0,0,8"
                              Background="{DynamicResource Brush.Background.Tertiary}"
                              BorderBrush="{DynamicResource Brush.Border.Primary}"/>
                     <ListBox Grid.Row="1" Classes="catalogList"
@@ -162,7 +162,7 @@
                                      instead of ellipsising. Trimming both lines lets the column stay at
                                      its proportional width and both names ellipsise, matching Indicator
                                      Manager/Library's catalog column. -->
-                                <StackPanel Spacing="2">
+                                <StackPanel Spacing="4">
                                     <TextBlock Text="{Binding ShortName}"
                                                FontWeight="SemiBold"
                                                FontSize="{DynamicResource DetailFontSize}"
@@ -201,13 +201,13 @@
                 <!-- Mode: Selected -> composed channel list (reorder/remove), same display as before -->
                 <ScrollViewer IsVisible="{Binding IsSelectedCategory}"
                               VerticalScrollBarVisibility="Auto" AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel Spacing="6">
+                    <StackPanel Spacing="8">
                         <ItemsControl ItemsSource="{Binding Channels}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="dialogs:FeatureChannelRowViewModel">
-                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,2">
+                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,4">
                                         <Button Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                                Background="Transparent" Padding="6,4" Margin="0,1" CornerRadius="4"
+                                                Background="Transparent" Padding="8,4" Margin="0" CornerRadius="4"
                                                 Command="{Binding $parent[ItemsControl].((dialogs:FeatureChannelPickerViewModel)DataContext).SelectChannelCommand}"
                                                 CommandParameter="{Binding}">
                                             <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"/>
@@ -216,7 +216,7 @@
                                                 Theme="{DynamicResource SecondaryButtonStyle}"
                                                 Command="{Binding $parent[ItemsControl].((dialogs:FeatureChannelPickerViewModel)DataContext).MoveChannelUpCommand}"
                                                 CommandParameter="{Binding}"/>
-                                        <Button Grid.Column="2" Width="26" Height="26" Padding="0" Content="▼" Margin="2,0"
+                                        <Button Grid.Column="2" Width="26" Height="26" Padding="0" Content="▼" Margin="4,0"
                                                 Theme="{DynamicResource SecondaryButtonStyle}"
                                                 Command="{Binding $parent[ItemsControl].((dialogs:FeatureChannelPickerViewModel)DataContext).MoveChannelDownCommand}"
                                                 CommandParameter="{Binding}"/>
@@ -262,7 +262,7 @@
                                  ScrollViewer.AllowAutoHide="False">
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="templates:FeatureSpecTemplate">
-                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,2">
+                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,4">
                                         <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                         <Button Grid.Column="1" Width="28" Height="28" Padding="0" Margin="0,0,4,0"
                                                 Theme="{DynamicResource SecondaryButtonStyle}"
@@ -306,7 +306,7 @@
                       VerticalAlignment="Stretch"
                       Cursor="SizeWestEast"
                       Background="{DynamicResource Brush.Background.Primary}"
-                      Margin="2,0"/>
+                      Margin="4,0"/>
 
         <!-- Detail (right) column: switches by FeaturePickerMode -->
         <Border Grid.Column="4"
@@ -323,7 +323,7 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
                               behaviors:WheelScrollRedirectBehavior.IsEnabled="True">
-                    <StackPanel Spacing="10"
+                    <StackPanel Spacing="12"
                                 IsVisible="{Binding SelectedCatalogItem, Converter={x:Static ObjectConverters.IsNotNull}}">
                         <TextBlock Text="{Binding SelectedCatalogItem.DisplayName}"
                                    FontSize="{DynamicResource TitleFontSize}"
@@ -331,7 +331,7 @@
                                    Foreground="{DynamicResource Brush.Text.Primary}"
                                    TextWrapping="Wrap"/>
 
-                        <StackPanel Spacing="6"
+                        <StackPanel Spacing="8"
                                     IsVisible="{Binding SelectedIndicatorSettings.ParameterObject, Converter={x:Static ObjectConverters.IsNotNull}}">
                             <TextBlock Text="{l:Localize TrainingWizard_Features_Parameters}" Classes="fieldLabel"/>
                             <controls:DynamicIndicatorSettingsView
@@ -358,7 +358,7 @@
 
                 <!-- Mode: Price -> selected field + normalization + add -->
                 <StackPanel IsVisible="{Binding IsPriceCategory}"
-                            Spacing="10"
+                            Spacing="12"
                             IsEnabled="{Binding SelectedPriceField, Converter={x:Static ObjectConverters.IsNotNull}}">
                     <TextBlock Text="{Binding SelectedPriceField.Label}"
                                FontSize="{DynamicResource TitleFontSize}"
@@ -388,7 +388,7 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
                               behaviors:WheelScrollRedirectBehavior.IsEnabled="True">
-                    <StackPanel Spacing="10"
+                    <StackPanel Spacing="12"
                                 IsVisible="{Binding SelectedChannel, Converter={x:Static ObjectConverters.IsNotNull}}">
                         <TextBlock Text="{Binding SelectedChannel.Label}"
                                    FontSize="{DynamicResource TitleFontSize}"
@@ -399,7 +399,7 @@
                         <!-- Per-parameter editor (period etc.) for an indicator row, same control as the
                              "Indicator" nav entry's detail column - lets an already-added channel's
                              settings be changed in place instead of only its Normalization. -->
-                        <StackPanel Spacing="6"
+                        <StackPanel Spacing="8"
                                     IsVisible="{Binding SelectedChannelSettings.ParameterObject, Converter={x:Static ObjectConverters.IsNotNull}}">
                             <TextBlock Text="{l:Localize TrainingWizard_Features_Parameters}" Classes="fieldLabel"/>
                             <controls:DynamicIndicatorSettingsView
@@ -424,7 +424,7 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
                               behaviors:WheelScrollRedirectBehavior.IsEnabled="True">
-                    <StackPanel Spacing="10"
+                    <StackPanel Spacing="12"
                                 IsVisible="{Binding SelectedTemplate, Converter={x:Static ObjectConverters.IsNotNull}}">
                         <TextBlock Text="{Binding SelectedTemplate.Name}"
                                    FontSize="{DynamicResource TitleFontSize}"
@@ -434,7 +434,7 @@
                         <ItemsControl ItemsSource="{Binding SelectedTemplateChannelLabels}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding}" FontSize="{DynamicResource DetailFontSize}" Margin="0,2" Foreground="{DynamicResource Brush.Text.Secondary}"/>
+                                    <TextBlock Text="{Binding}" FontSize="{DynamicResource DetailFontSize}" Margin="0,4" Foreground="{DynamicResource Brush.Text.Secondary}"/>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>

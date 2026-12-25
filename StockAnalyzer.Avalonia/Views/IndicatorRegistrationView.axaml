@@ -23,7 +23,7 @@
         <!-- ModeSwitch button style linked to Theme with sufficient padding preventing bottom edge clipping -->
         <Style Selector="Button.ModeSwitch">
             <Setter Property="MinHeight" Value="34"/>
-            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Padding" Value="12,4"/>
             <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
@@ -49,7 +49,7 @@
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
                 BorderThickness="1"
                 CornerRadius="4"
-                Padding="6">
+                Padding="8">
             <ListBox ItemsSource="{Binding NavGroups}"
                      SelectedItem="{Binding SelectedGroupItem}"
                      Background="Transparent"
@@ -59,9 +59,9 @@
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListBox.Styles>
                     <Style Selector="ListBoxItem" x:DataType="vm:ScreenerGroupDisplayItem">
-                        <Setter Property="Padding" Value="10,6"/>
-                        <Setter Property="Margin" Value="0,1"/>
-                        <Setter Property="CornerRadius" Value="3"/>
+                        <Setter Property="Padding" Value="12,8"/>
+                        <Setter Property="Margin" Value="0"/>
+                        <Setter Property="CornerRadius" Value="4"/>
                         <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
                         <Setter Property="IsEnabled" Value="{Binding CanSelect}"/>
                     </Style>
@@ -80,8 +80,8 @@
                             <Border IsVisible="{Binding IsHeader}"
                                     Background="{DynamicResource Brush.Background.Tertiary}"
                                     CornerRadius="4"
-                                    Padding="6,4"
-                                    Margin="-6,4,-6,2">
+                                    Padding="8,4"
+                                    Margin="0,4">
                                 <TextBlock Text="{Binding DisplayName}"
                                            FontWeight="Bold"
                                            FontSize="{DynamicResource DetailFontSize}"
@@ -91,7 +91,7 @@
                             <!-- Top-Level "All Filters" Row (Unified ListBoxItem Selection & Hover Background with Filter Icon & Accent Color) -->
                             <StackPanel IsVisible="{Binding IsAllFilters}"
                                         Orientation="Horizontal"
-                                        Spacing="6"
+                                        Spacing="8"
                                         VerticalAlignment="Center">
                                 <PathIcon Data="M10,18h4v-2h-4V18z M3,6v2h18V6H3z M6,13h12v-2H6V13z"
                                           Width="14" Height="14"
@@ -113,7 +113,7 @@
                             <Border IsVisible="{Binding IsDivider}"
                                     Height="1"
                                     Background="{DynamicResource Brush.Border.Primary}"
-                                    Margin="-6,4,-6,4"/>
+                                    Margin="0,4"/>
 
                             <!-- Templates Item Row -->
                             <TextBlock IsVisible="{Binding IsTemplates}"
@@ -135,7 +135,7 @@
                       HorizontalAlignment="Stretch"
                       VerticalAlignment="Stretch"
                       Cursor="SizeWestEast"
-                      Margin="2,0"/>
+                      Margin="4,0"/>
 
         <!-- Column 2: Items Catalog List & Search / Templates View -->
         <Border Grid.Column="2"
@@ -168,14 +168,14 @@
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.Styles>
                             <Style Selector="ListBoxItem">
-                                <Setter Property="Padding" Value="8,6"/>
-                                <Setter Property="Margin" Value="0,1"/>
+                                <Setter Property="Padding" Value="8"/>
+                                <Setter Property="Margin" Value="0"/>
                                 <Setter Property="CornerRadius" Value="4"/>
                             </Style>
                         </ListBox.Styles>
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="models:ScreenerCatalogItem">
-                                <StackPanel Spacing="2">
+                                <StackPanel Spacing="4">
                                     <TextBlock Text="{Binding ShortName}"
                                                FontWeight="SemiBold"
                                                FontSize="{DynamicResource DetailFontSize}"
@@ -222,7 +222,7 @@
                             <ListBox.Styles>
                                 <Style Selector="ListBoxItem">
                                     <Setter Property="Padding" Value="4"/>
-                                    <Setter Property="Margin" Value="0,1"/>
+                                    <Setter Property="Margin" Value="0"/>
                                 </Style>
                                 <Style Selector="ListBoxItem:selected TextBlock">
                                     <Setter Property="FontWeight" Value="SemiBold"/>
@@ -230,7 +230,7 @@
                             </ListBox.Styles>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid ColumnDefinitions="*, Auto, Auto, Auto" Margin="4,2" Background="Transparent">
+                                    <Grid ColumnDefinitions="*, Auto, Auto, Auto" Margin="4" Background="Transparent">
                                         <TextBlock Grid.Column="0"
                                                    Text="{Binding Name}"
                                                    FontSize="{DynamicResource DetailFontSize}"
@@ -289,7 +289,7 @@
                       HorizontalAlignment="Stretch"
                       VerticalAlignment="Stretch"
                       Cursor="SizeWestEast"
-                      Margin="2,0"/>
+                      Margin="4,0"/>
 
         <!-- Column 3: Focus-Bind Condition Configuration Area -->
         <Border Grid.Column="4"
@@ -298,15 +298,15 @@
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
                 BorderThickness="1"
                 CornerRadius="4"
-                Padding="10">
+                Padding="12">
             <Grid>
                 <!-- Mode A: Focus-Bind Condition Configuration Area (when not templates) -->
                 <ScrollViewer IsVisible="{Binding IsNotTemplatesSelected}" VerticalScrollBarVisibility="Auto" AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled" Padding="{DynamicResource ListScrollGutter}">
-                    <StackPanel Spacing="10">
+                    <StackPanel Spacing="12">
 
                     <!-- Container 1: Left Target (Source) -->
                     <Border Classes.active="{Binding IsLeftActive}"
-                            CornerRadius="6"
+                            CornerRadius="8"
                             Padding="12"
                             PointerPressed="OnLeftContainerPointerPressed">
                         <Border.Styles>
@@ -332,10 +332,10 @@
                                                Foreground="{DynamicResource Brush.Accent.Primary}"/>
                                     <Border IsVisible="{Binding IsLeftActive}"
                                             Background="{DynamicResource Brush.Accent.Primary}"
-                                            CornerRadius="3"
-                                            Padding="6,2">
+                                            CornerRadius="4"
+                                            Padding="8,0">
                                         <TextBlock Text="ACTIVE FOCUS"
-                                                   FontSize="10"
+                                                   FontSize="{DynamicResource HelperFontSize}"
                                                    FontWeight="Bold"
                                                    Foreground="White"/>
                                     </Border>
@@ -353,7 +353,7 @@
                             <!-- Left Parameters Form Card Box -->
                             <Border BorderBrush="{DynamicResource Brush.Border.Primary}"
                                     BorderThickness="1"
-                                    CornerRadius="6"
+                                    CornerRadius="4"
                                     Background="{DynamicResource Brush.Background.Primary}"
                                     ClipToBounds="True"
                                     Padding="0"
@@ -456,7 +456,7 @@
                                                            Increment="1"
                                                            Height="30"
                                                            Width="140"
-                                                           Padding="6,2"
+                                                           Padding="8,4"
                                                            Margin="12,0,0,0"
                                                            HorizontalAlignment="Left"
                                                            VerticalAlignment="Center"/>
@@ -471,8 +471,8 @@
                     <Border Background="{DynamicResource Brush.Background.Tertiary}"
                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                             BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="14,10">
+                            CornerRadius="8"
+                            Padding="16,12">
                         <Grid ColumnDefinitions="Auto, 14, Auto, 14, Auto, 14, Auto" RowDefinitions="Auto" HorizontalAlignment="Center">
                             <!-- Action Button on Column 0 -->
                             <Button Grid.Column="0"
@@ -480,8 +480,8 @@
                                     Command="{Binding RegisterIndicatorCommand}"
                                     IsEnabled="{Binding LeftSelectedIndicator, Converter={x:Static ObjectConverters.IsNotNull}}"
                                     Theme="{DynamicResource PrimaryButtonStyle}"
-                                    Height="34"
-                                    Padding="16,6"
+                                    MinHeight="34"
+                                    Padding="16,4"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"/>
 
@@ -571,7 +571,7 @@
 
                     <!-- Container 2: Right Target -->
                     <Border Classes.active="{Binding IsRightActive}"
-                            CornerRadius="6"
+                            CornerRadius="8"
                             Padding="12"
                             PointerPressed="OnRightContainerPointerPressed">
                         <Border.Styles>
@@ -597,10 +597,10 @@
                                                Foreground="{DynamicResource Brush.Accent.Primary}"/>
                                     <Border IsVisible="{Binding IsRightActive}"
                                             Background="{DynamicResource Brush.Accent.Primary}"
-                                            CornerRadius="3"
-                                            Padding="6,2">
+                                            CornerRadius="4"
+                                            Padding="8,0">
                                         <TextBlock Text="ACTIVE FOCUS"
-                                                   FontSize="10"
+                                                   FontSize="{DynamicResource HelperFontSize}"
                                                    FontWeight="Bold"
                                                    Foreground="White"/>
                                     </Border>
@@ -611,7 +611,7 @@
                             <Border IsVisible="{Binding IsRightStringMode}"
                                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                                     BorderThickness="1"
-                                    CornerRadius="6"
+                                    CornerRadius="4"
                                     Background="{DynamicResource Brush.Background.Primary}"
                                     ClipToBounds="True"
                                     Padding="0"
@@ -649,7 +649,7 @@
                             <Border IsVisible="{Binding IsRightNumericMode}"
                                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                                     BorderThickness="1"
-                                    CornerRadius="6"
+                                    CornerRadius="4"
                                     Background="{DynamicResource Brush.Background.Primary}"
                                     ClipToBounds="True"
                                     Padding="0"
@@ -677,7 +677,7 @@
                                                    FormatString="0.00"
                                                    Height="30"
                                                    Width="140"
-                                                   Padding="6,2"
+                                                   Padding="8,4"
                                                    Margin="12,0,0,0"
                                                    HorizontalAlignment="Left"
                                                    VerticalAlignment="Center"/>
@@ -697,7 +697,7 @@
                                 <!-- Right Parameters Form Card Box -->
                                 <Border BorderBrush="{DynamicResource Brush.Border.Primary}"
                                         BorderThickness="1"
-                                        CornerRadius="6"
+                                        CornerRadius="4"
                                         Background="{DynamicResource Brush.Background.Primary}"
                                         ClipToBounds="True"
                                         Padding="0"
@@ -800,7 +800,7 @@
                                                                Increment="1"
                                                                Height="30"
                                                                Width="140"
-                                                               Padding="6,2"
+                                                               Padding="8,4"
                                                                Margin="12,0,0,0"
                                                                HorizontalAlignment="Left"
                                                                VerticalAlignment="Center"/>

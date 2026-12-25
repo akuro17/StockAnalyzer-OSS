@@ -60,6 +60,8 @@ public static class PatternFlagIndicatorCatalog
         .Concat(Waves.WavePatternFlagSpecs.CreateSpecs())
         .Concat(Rules.RulePatternFlagSpecs.CreateSpecs())
         .Concat(Smc.SmcPatternFlagSpecs.CreateSpecs())
+        .Concat(Ohlcv.OhlcvPatternFlagSpecs.CreateSpecs())
+        .Append(Formations.FormationPatternFlagSpecs.TripleReversal())
         .ToArray();
 
     private static readonly FrozenDictionary<IndicatorType, PatternFlagSpec> ByType = BuildIndex(RowList);

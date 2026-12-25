@@ -91,7 +91,53 @@ public sealed class ThemeWarningTextColorTests : IDisposable
 
         Assert.Equal(custom, copy.ShellWarningText);
         Assert.Contains("\"ShellWarningText\":\"#FF010203\"", JsonSerializer.Serialize(copy));
-        Assert.Contains("\"ShellWarningText\":\"#FF9A6700\"", JsonSerializer.Serialize(ThemeColors.Light));
+        Assert.Contains("\"ShellWarningText\":\"#FF8A5A00\"", JsonSerializer.Serialize(ThemeColors.Light));
         Assert.Contains("\"ShellWarningText\":\"#FFFFC107\"", JsonSerializer.Serialize(ThemeColors.Dark));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LoadAsync_LegacyFileWithoutNewShellTokens_UsesModeDefaults(bool dark)
+    {
+        var preset = dark ? ThemeColors.Dark : ThemeColors.Light;
+        var colors = JsonNode.Parse(JsonSerializer.Serialize(preset))!.AsObject();
+        foreach (var key in new[]
+        {
+            nameof(ThemeColors.ShellBackgroundSecondary),
+            nameof(ThemeColors.ShellBackgroundTertiary),
+            nameof(ThemeColors.ShellBackgroundHover),
+            nameof(ThemeColors.ShellTertiaryText),
+            nameof(ThemeColors.ShellDisabledText),
+            nameof(ThemeColors.ShellAccentSecondary),
+            nameof(ThemeColors.ShellAccentHover),
+            nameof(ThemeColors.ShellBorderFocus),
+            nameof(ThemeColors.ShellBorderControl),
+            nameof(ThemeColors.ButtonInactiveBackground),
+            nameof(ThemeColors.ButtonInactiveHover),
+            nameof(ThemeColors.ShellInfo)
+        })
+        {
+            Assert.True(colors.Remove(key));
+        }
+
+        var file = new JsonObject { ["Mode"] = dark ? (int)AppThemeMode.Dark : (int)AppThemeMode.Light, ["Colors"] = colors };
+        await File.WriteAllTextAsync(_themeFilePath, file.ToJsonString());
+
+        var manager = new ThemeManager(null, _themeFilePath);
+        await manager.LoadAsync();
+
+        Assert.Equal(preset.ShellBackgroundSecondary, manager.CurrentTheme.ShellBackgroundSecondary);
+        Assert.Equal(preset.ShellBackgroundTertiary, manager.CurrentTheme.ShellBackgroundTertiary);
+        Assert.Equal(preset.ShellBackgroundHover, manager.CurrentTheme.ShellBackgroundHover);
+        Assert.Equal(preset.ShellTertiaryText, manager.CurrentTheme.ShellTertiaryText);
+        Assert.Equal(preset.ShellDisabledText, manager.CurrentTheme.ShellDisabledText);
+        Assert.Equal(preset.ShellAccentSecondary, manager.CurrentTheme.ShellAccentSecondary);
+        Assert.Equal(preset.ShellAccentHover, manager.CurrentTheme.ShellAccentHover);
+        Assert.Equal(preset.ShellBorderFocus, manager.CurrentTheme.ShellBorderFocus);
+        Assert.Equal(preset.ShellBorderControl, manager.CurrentTheme.ShellBorderControl);
+        Assert.Equal(preset.ButtonInactiveBackground, manager.CurrentTheme.ButtonInactiveBackground);
+        Assert.Equal(preset.ButtonInactiveHover, manager.CurrentTheme.ButtonInactiveHover);
+        Assert.Equal(preset.ShellInfo, manager.CurrentTheme.ShellInfo);
     }
 }

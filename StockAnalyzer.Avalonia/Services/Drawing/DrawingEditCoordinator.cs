@@ -32,6 +32,11 @@ public interface IDrawingEditCoordinator : IDisposable
     /// </summary>
     event EventHandler? StateChanged;
 
+    /// <summary>
+    /// Raised after <see cref="Undo"/>, <see cref="Redo"/>, or <see cref="Cancel"/> materializes a restored document snapshot.
+    /// </summary>
+    event EventHandler? SnapshotRestored;
+
     DrawingBeginResult BeginEdit(DrawingOperationKind kind);
     DrawingCommandResult Commit(DrawingEditToken token);
     DrawingCommandResult Cancel(DrawingEditToken token);
@@ -58,6 +63,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
     private readonly DrawingHistoryService _historyService;
     private readonly DrawingDocumentSession _session;
     private readonly Func<IReadOnlyList<CoreCandleData>?>? _candlesProvider;
+    private readonly Func<string?>? _symbolProvider;
     private readonly IReadOnlyDictionary<ChartDrawingContextType, DrawingCoordinateMetadata>? _coordinateMetadata;
     private readonly DrawingDocumentSessionStore? _sessionStore;
     private readonly Action? _beforeMutation;
@@ -74,6 +80,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
 
     public event EventHandler<DrawingDocumentState>? CommitSucceeded;
     public event EventHandler? StateChanged;
+    public event EventHandler? SnapshotRestored;
 
     public DrawingEditCoordinator(
         ChartObjectManager manager,
@@ -83,7 +90,8 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
         Func<IReadOnlyList<CoreCandleData>?>? candlesProvider = null,
         IReadOnlyDictionary<ChartDrawingContextType, DrawingCoordinateMetadata>? coordinateMetadata = null,
         DrawingDocumentSessionStore? sessionStore = null,
-        Action? beforeMutation = null)
+        Action? beforeMutation = null,
+        Func<string?>? symbolProvider = null)
     {
         _beforeMutation = beforeMutation;
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
@@ -92,6 +100,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
         _layerService = layerService;
         if(layerService is DrawingLayerService activeLayers) activeLayers.GroupOwner=manager;
         _candlesProvider = candlesProvider;
+        _symbolProvider = symbolProvider;
         _coordinateMetadata = coordinateMetadata;
         _sessionStore = sessionStore;
 
@@ -543,9 +552,10 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
             var candles = _candlesProvider?.Invoke();
             if (candles != null && candles.Count > 0)
             {
+                var context = new DrawingCalculationContext(candles, Symbol: _symbolProvider?.Invoke());
                 foreach (var obj in materialized.Objects.Values.SelectMany(x => x))
                 {
-                    DeferredComputationRecalculator.TryRecalculate(obj, candles);
+                    DeferredComputationRecalculator.TryRecalculate(obj, context);
                 }
             }
 
@@ -592,6 +602,15 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
                 {
                     System.Diagnostics.Debug.WriteLine($"CommitSucceeded subscriber error: {ex.Message}");
                 }
+            }
+
+            try
+            {
+                SnapshotRestored?.Invoke(this, EventArgs.Empty);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"SnapshotRestored subscriber error: {ex.Message}");
             }
         }
         finally

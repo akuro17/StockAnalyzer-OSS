@@ -111,19 +111,19 @@ public sealed class ScreenerColumnTemporalCapabilityTests : IDisposable
             {
                 string leaf = JsonSerializer.Serialize(new { left = new { column = alias }, comparison = "Equal", right = text ? (object)"x" : 0m });
                 using JsonDocument tree = JsonDocument.Parse(leaf);
-                BoundScreenerCondition bound = _binder.Bind(tree.RootElement, "conditionTree");
+                BoundScreenerCondition bound = _binder.BindForRunScreener(tree.RootElement, "conditionTree");
                 AssertAdmission(expected, () => _binder.RequireAsOfCompatible(bound.Leaves, false, "asOfDate"), "conditionTree.left.column");
                 checkedConditions++;
                 using JsonDocument sort = JsonDocument.Parse(JsonSerializer.Serialize(new { column = alias }));
                 if (text || ScreenerCrossSectionalColumns.TryResolve(bound.Leaves[0].Entry.LeftHand, out _))
                 {
-                    ToolException error = Assert.Throws<ToolException>(() => _binder.BindSortSide(sort.RootElement, "sortBy"));
+                    ToolException error = Assert.Throws<ToolException>(() => _binder.BindSortSideForRunScreener(sort.RootElement, "sortBy"));
                     Assert.Equal(ToolErrorCodes.InvalidArgument, error.Code);
                     Assert.False(expected);
                 }
                 else
                 {
-                    BoundSortSide ranked = _binder.BindSortSide(sort.RootElement, "sortBy");
+                    BoundSortSide ranked = _binder.BindSortSideForRunScreener(sort.RootElement, "sortBy");
                     AssertAdmission(expected, () => _binder.RequireAsOfCompatible(ranked, "asOfDate"), "sortBy.column");
                 }
                 checkedRanks++;

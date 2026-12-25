@@ -35,9 +35,9 @@
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="Margin" Value="0,1"/>
-            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="CornerRadius" Value="4"/>
             <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
         </Style>
         <Style Selector="Button.navCategory:pointerover">
@@ -67,7 +67,7 @@
         </Border>
 
         <!-- Main Content (3-Column Layout) -->
-        <Border Grid.Row="1" Margin="10,10,10,0" Background="{DynamicResource Brush.Background.Secondary}" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+        <Border Grid.Row="1" Margin="12,12,12,0" Background="{DynamicResource Brush.Background.Secondary}" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
             <Grid ColumnDefinitions="220*, Auto, 280*, Auto, 450*">
 
                 <!-- Column 0: Left Navigation Panel (Selected + Categories) -->
@@ -77,7 +77,7 @@
                         BorderThickness="0,0,1,0"
                         Background="{DynamicResource Brush.Background.Secondary}">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,0">
-                        <StackPanel Spacing="0" Margin="6,8">
+                        <StackPanel Spacing="0" Margin="8">
                             <!-- "Selected" button (Always at the top) -->
                             <Button Content="{l:Localize TrainingWizard_Features_Nav_Selected}"
                                     Command="{Binding SelectSelectedCommand}"
@@ -85,7 +85,7 @@
                                     FontWeight="Bold"/>
 
                             <!-- Divider line under "Selected" -->
-                            <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,6"/>
+                            <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,8"/>
 
                             <!-- "All Categories" button -->
                             <Button Content="{l:Localize Library_AllCategories}"
@@ -103,12 +103,12 @@
                                      BorderThickness="0"
                                      ItemsSource="{Binding Categories}"
                                      SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
-                                     Margin="0,2">
+                                     Margin="0,4">
                                 <ListBox.Styles>
                                     <Style Selector="ListBoxItem">
-                                        <Setter Property="Padding" Value="8,5"/>
-                                        <Setter Property="Margin" Value="0,1"/>
-                                        <Setter Property="CornerRadius" Value="3"/>
+                                        <Setter Property="Padding" Value="8,4"/>
+                                        <Setter Property="Margin" Value="0"/>
+                                        <Setter Property="CornerRadius" Value="4"/>
                                         <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
                                     </Style>
                                 </ListBox.Styles>
@@ -122,7 +122,7 @@
                             </ListBox>
 
                             <!-- Divider between categories and templates -->
-                            <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,6"/>
+                            <Border Height="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,8"/>
 
                             <!-- "Templates" category button -->
                             <Button Content="{l:Localize Library_Templates}"
@@ -143,7 +143,7 @@
                               VerticalAlignment="Stretch"
                               Cursor="SizeWestEast"
                               Background="{DynamicResource Brush.Background.Primary}"
-                              Margin="2,0"/>
+                              Margin="4,0"/>
 
                 <!-- Column 2: Center Panel (Catalog or Selected Items List or Templates) -->
                 <Border Grid.Column="2"
@@ -164,14 +164,14 @@
                                              BorderThickness="0">
                                         <ListBox.Styles>
                                              <Style Selector="ListBoxItem">
-                                                 <Setter Property="Padding" Value="6,4"/>
-                                                 <Setter Property="Margin" Value="0,1"/>
+                                                 <Setter Property="Padding" Value="8,4"/>
+                                                 <Setter Property="Margin" Value="0"/>
                                                  <Setter Property="CornerRadius" Value="4"/>
                                              </Style>
                                         </ListBox.Styles>
                                         <ListBox.ItemTemplate>
                                              <DataTemplate x:DataType="models:CoreIndicatorSettings">
-                                                 <Grid ColumnDefinitions="*, Auto" Margin="2" Background="Transparent">
+                                                 <Grid ColumnDefinitions="*, Auto" Margin="4" Background="Transparent">
                                                      <TextBlock Grid.Column="0"
                                                                 Foreground="{DynamicResource Brush.Text.Primary}"
                                                                 VerticalAlignment="Center"
@@ -209,7 +209,7 @@
                                                Foreground="{DynamicResource Brush.Text.Secondary}"
                                                HorizontalAlignment="Center"
                                                VerticalAlignment="Center"
-                                               Margin="0,50,0,0"/>
+                                               Margin="0,32,0,0"/>
                                 </Panel>
                             </ScrollViewer>
                         </Grid>
@@ -238,14 +238,14 @@
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.Styles>
                                      <Style Selector="ListBoxItem">
-                                         <Setter Property="Padding" Value="8,6"/>
-                                         <Setter Property="Margin" Value="0,1"/>
+                                         <Setter Property="Padding" Value="8"/>
+                                         <Setter Property="Margin" Value="0"/>
                                          <Setter Property="CornerRadius" Value="4"/>
                                      </Style>
                                 </ListBox.Styles>
                                 <ListBox.ItemTemplate>
                                      <DataTemplate x:DataType="vm:IndicatorCatalogItem">
-                                         <StackPanel Spacing="2">
+                                         <StackPanel Spacing="4">
                                              <TextBlock Text="{Binding ShortName}"
                                                         FontWeight="SemiBold"
                                                         FontSize="{DynamicResource DetailFontSize}"
@@ -292,7 +292,7 @@
                                     <ListBox.Styles>
                                         <Style Selector="ListBoxItem">
                                             <Setter Property="Padding" Value="4"/>
-                                            <Setter Property="Margin" Value="0,1"/>
+                                            <Setter Property="Margin" Value="0"/>
                                         </Style>
                                         <Style Selector="ListBoxItem:selected TextBlock">
                                             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -300,7 +300,7 @@
                                     </ListBox.Styles>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
-                                            <Grid ColumnDefinitions="*, Auto, Auto, Auto" Margin="4,2" Background="Transparent">
+                                            <Grid ColumnDefinitions="*, Auto, Auto, Auto" Margin="4" Background="Transparent">
                                                 <TextBlock Grid.Column="0"
                                                            Text="{Binding Name}"
                                                            FontSize="{DynamicResource DetailFontSize}"
@@ -359,7 +359,7 @@
                               VerticalAlignment="Stretch"
                               Cursor="SizeWestEast"
                               Background="{DynamicResource Brush.Background.Primary}"
-                              Margin="2,0"/>
+                              Margin="4,0"/>
 
                 <!-- Column 4: Right Panel (Indicator Parameter Customizer & Register Button) -->
                 <!-- Notice: "Sub Window Panel" selection is intentionally omitted per requirements -->
@@ -384,16 +384,16 @@
                                           AllowAutoHide="False"
                                           VerticalScrollBarVisibility="Auto"
                                           HorizontalScrollBarVisibility="Disabled"
-                                          Padding="0,0,14,0"
+                                          Padding="0,0,16,0"
                                           behaviors:WheelScrollRedirectBehavior.IsEnabled="True">
-                                <StackPanel Spacing="10" Margin="4">
+                                <StackPanel Spacing="12" Margin="4">
                                     <!-- Indicator Header Card: Preview Name & UseShortName -->
                                     <Border Background="{DynamicResource Brush.Background.Tertiary}"
                                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                                             BorderThickness="1"
-                                            CornerRadius="6"
-                                            Padding="12,10">
-                                        <StackPanel Spacing="6">
+                                            CornerRadius="8"
+                                            Padding="12">
+                                        <StackPanel Spacing="8">
                                             <TextBlock Text="{Binding PreviewName}"
                                                        FontSize="{DynamicResource TitleFontSize}"
                                                        FontWeight="Bold"
@@ -411,9 +411,9 @@
                                     <Border Background="{DynamicResource Brush.Background.Tertiary}"
                                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                                             BorderThickness="1"
-                                            CornerRadius="6"
-                                            Padding="12,10">
-                                        <StackPanel Spacing="6">
+                                            CornerRadius="8"
+                                            Padding="12">
+                                        <StackPanel Spacing="8">
                                             <TextBlock Text="{l:Localize Label_PriceType}"
                                                        FontSize="{DynamicResource BaseFontSize}"
                                                        FontWeight="SemiBold"
@@ -428,10 +428,10 @@
                                     <Border Background="{DynamicResource Brush.Background.Tertiary}"
                                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                                             BorderThickness="1"
-                                            CornerRadius="6"
-                                            Padding="12,10"
+                                            CornerRadius="8"
+                                            Padding="12"
                                             IsVisible="{Binding HasMultipleOutputs}">
-                                        <StackPanel Spacing="6">
+                                        <StackPanel Spacing="8">
                                             <TextBlock Text="{l:Localize Label_DisplayItemSelection}"
                                                        FontSize="{DynamicResource BaseFontSize}"
                                                        FontWeight="SemiBold"
@@ -447,8 +447,8 @@
                                     <Border Background="{DynamicResource Brush.Background.Tertiary}"
                                             BorderBrush="{DynamicResource Brush.Border.Primary}"
                                             BorderThickness="1"
-                                            CornerRadius="6"
-                                            Padding="12,10"
+                                            CornerRadius="8"
+                                            Padding="12"
                                             IsVisible="{Binding EditingSettings.ParameterObject, Converter={x:Static ObjectConverters.IsNotNull}}">
                                         <StackPanel Spacing="8">
                                             <TextBlock Text="{l:Localize Label_Parameters}"
@@ -513,10 +513,10 @@
         </Border>
 
         <!-- Toast Notification Overlay -->
-        <controls:ToastOverlay Grid.Row="0" Grid.RowSpan="3"
+        <controls:ToastOverlay Grid.Row="1"
                                Service="{Binding ToastService}" Icon="✅"
                                VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                               Margin="0,0,0,74"
+                               Margin="0,0,0,12"
                                ZIndex="1000"/>
     </Grid>
 </Window>

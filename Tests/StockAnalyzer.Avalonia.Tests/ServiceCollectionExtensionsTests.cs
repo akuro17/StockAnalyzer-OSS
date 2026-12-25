@@ -281,7 +281,7 @@ public class ServiceCollectionExtensionsTests
     {
         var services = new ServiceCollection();
         services.AddCommonServices(new ConfigurationBuilder().Build());
-        using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
 
         // JSON backend: the diagnostics resolve to the null object (never a null, never a conflict) and the refresher declines before reading any source.
         var diagnostics = provider.GetRequiredService<StockAnalyzer.Core.Models.IAttestedEvidenceDiagnostics>();

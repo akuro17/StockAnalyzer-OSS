@@ -98,7 +98,8 @@ internal sealed class GetActiveWorkspaceTool : IMcpTool
         List<CoreIndicatorSettings> requested = RequestedIndicators(workspace.Indicators, workspaceById, registeredById, notes);
         if (timeFrame is { } chartFrame)
         {
-            requested = WithoutRefusedTimeframes(requested, chartFrame, notes);
+            requested = WithoutRefusedTimeframes(requested, chartFrame,
+                Enum.TryParse<ChartType>(workspace.ChartType, true, out var chartType) && chartType.IsTimeBased(), notes);
         }
 
         bool requestFits = requested.Count <= _limits.MaxIndicatorsPerCall;
@@ -258,14 +259,22 @@ internal sealed class GetActiveWorkspaceTool : IMcpTool
     /// sa_calculate_indicators can run (it rejects a finer indicator frame for the whole call) and never shows a value the chart does not draw.
     /// An indicator of a chain is never refused (a chain is calculated on the chart's own frame), so no upstream is removed from under a downstream indicator.
     /// </summary>
-    private static List<CoreIndicatorSettings> WithoutRefusedTimeframes(List<CoreIndicatorSettings> requested, TimeFrame chartFrame, List<string> notes)
+    private static List<CoreIndicatorSettings> WithoutRefusedTimeframes(List<CoreIndicatorSettings> requested, TimeFrame chartFrame, bool canonicalChart, List<string> notes)
     {
         HashSet<string> chainParticipants = IndicatorTimeframePlan.CollectChainParticipants(requested);
         var kept = new List<CoreIndicatorSettings>(requested.Count);
+        var refusedDaily = new HashSet<string>(StringComparer.Ordinal);
         foreach (CoreIndicatorSettings settings in requested)
         {
             IndicatorTimeframePlan plan = IndicatorTimeframePlan.Classify(settings, chartFrame, chainParticipants);
-            if (plan.IsRefused)
+            if (settings.TypeEnum is { } type && IndicatorTimeframePolicy.RequiresCanonicalDaily(type)
+                && (!IndicatorTimeframePolicy.CanCalculateCanonicalDaily(type, canonicalChart, chartFrame, settings.Timeframe)
+                    || IndicatorTimeframePolicy.HasOwnChainInput(settings)))
+            {
+                refusedDaily.Add(settings.Id);
+                notes.Add($"Indicator '{settings.Id}' ({settings.TypeEnum}) is not in the request: {IndicatorTimeframePolicy.CanonicalDailyRequired}");
+            }
+            else if (plan.IsRefused)
             {
                 notes.Add($"Indicator '{settings.Id}' ({settings.TypeEnum}) is not in the request: the application does not calculate this time frame combination ({plan.RefusalMessage(chartFrame)})");
             }
@@ -275,6 +284,17 @@ internal sealed class GetActiveWorkspaceTool : IMcpTool
             }
         }
 
+        while (refusedDaily.Count != 0)
+        {
+            int removed = kept.RemoveAll(s =>
+            {
+                if (!(s.SourceIndicatorId is { } source && refusedDaily.Contains(source)) && !(s.DynamicPeriodIndicatorId is { } driver && refusedDaily.Contains(driver))) return false;
+                refusedDaily.Add(s.Id);
+                notes.Add($"Indicator '{s.Id}' is not in the request: its daily-only input is unavailable.");
+                return true;
+            });
+            if (removed == 0) break;
+        }
         return kept;
     }
 

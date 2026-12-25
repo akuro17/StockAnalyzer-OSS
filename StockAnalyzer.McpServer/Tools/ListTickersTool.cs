@@ -83,7 +83,7 @@ internal sealed class ListTickersTool : IMcpTool
             .String("groupId", "Identifier of the ticker group.")
             .String("groupKind", "Kind of the ticker group.")
             .Integer("groupUnregisteredMemberCount", "Member count of unregistered tickers in the group.")
-            .StringArray("groupUnknownRuleFields", "Unknown rule fields found in dynamic rule definitions.")
+            .StringArray("groupUnknownRuleFields", "Backward-compatibility array; always [] because unknown fields in saved filters are rejected with INVALID_ARGUMENT.")
             .Integer("totalCount", "Total number of tickers matching the criteria.", required: true)
             .Integer("offset", "Paging offset applied.", required: true)
             .Integer("limit", "Page size limit applied.", required: true)

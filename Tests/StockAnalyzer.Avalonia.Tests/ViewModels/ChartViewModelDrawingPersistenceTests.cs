@@ -13,6 +13,7 @@ using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services.Drawing;
 using StockAnalyzer.Avalonia.Tests.Services;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
@@ -27,7 +28,8 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 /// root cause per sa_minimal_fix's Step 1 ("prefer executable reproduction... do not attempt a
 /// second-guess fix without evidence").
 /// </summary>
-public class ChartViewModelDrawingPersistenceTests : IDisposable
+[Collection("ReadOnlyDataRoot")]
+public class ChartViewModelDrawingPersistenceTests : IClassFixture<IsolatedUiDataRootFixture>, IDisposable
 {
     private const string TickerA = "ZZTEST-DRAWA";
     private const string TickerB = "ZZTEST-DRAWB";
@@ -111,9 +113,12 @@ public class ChartViewModelDrawingPersistenceTests : IDisposable
             var manager=_sut.ObjectManager;
             var coordinator=_sut.DrawingEditCoordinator;Assert.Equal(key,coordinator!.Key);
             var service=new AiDrawingAdoptionService(writer);
-            var run=service.AdoptToUserLayerAsync(TickerA,TimeFrame.D1,DrawingContextNames.Standard,source,manager,cancellationToken:cancel.Token);
+            Task<AiDrawingAdoptionOutcome>? run = null;
             // Let the real Avalonia dispatcher process registration without blocking its UI thread.
-            await Task.Run(()=>Assert.True(before.Wait(TimeSpan.FromSeconds(15))));
+            try
+            {
+                run = service.AdoptToUserLayerAsync(TickerA,TimeFrame.D1,DrawingContextNames.Standard,source,manager,cancellationToken:cancel.Token);
+                await Task.Run(()=>Assert.True(before.Wait(TimeSpan.FromSeconds(15))));
             var copy=Assert.Single(manager.Objects);
             var oldRevision=manager.Revision;
             var selections=new System.Collections.Generic.List<string>();
@@ -167,6 +172,8 @@ public class ChartViewModelDrawingPersistenceTests : IDisposable
                 if(scenario=="restore")Assert.Null(manager.GetObject(copy.Id));
             }
             if(scenario=="close")Assert.DoesNotContain(TickerB,selections);
+            }
+            finally { resume.Set(); if (run is not null) { try { await run; } catch { } } }
         }
         finally { resume.Set(); if(Directory.Exists(root)) Directory.Delete(root,true); }
     }
@@ -242,7 +249,7 @@ public class ChartViewModelDrawingPersistenceTests : IDisposable
                     if(mode=="close-after-commit")tab.Dispose();else cancel.Cancel();
                 }
             }
-            finally{resume.Set();}
+            finally{resume.Set(); try { await run; } catch { }}
             var finished=await run;Assert.True(finished.IsSuccess,finished.ErrorMessage);
             var final=await s.ReadSnapshotAsync(TickerA,TimeFrame.D1,4);
             Assert.Equal(2,final.Document!.Revision);Assert.Equal(2,final.Audit.Count);
@@ -352,7 +359,7 @@ public class ChartViewModelDrawingPersistenceTests : IDisposable
                 Assert.Equal(beforeStart,tab.VisibleStartIndex);Assert.Equal(0,PersistedObjectCount(TickerA));
                 Assert.Equal(1,(await seed.ReadSnapshotAsync(TickerA,TimeFrame.D1,3)).Document!.Revision);
                 if(decision=="cancel")token.Cancel();
-            } finally{resume.Set();}
+            } finally{resume.Set(); try { await run; } catch { }}
             if(decision=="cancel") await Assert.ThrowsAnyAsync<OperationCanceledException>(async()=>await run);
             else Assert.Equal(decision=="success",(await run).IsSuccess);
             await ChartViewModelTestWaits.AwaitLoadsAsync(tab);

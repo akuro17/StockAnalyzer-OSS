@@ -150,6 +150,8 @@ internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
         if (arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty(ScreenerArgument, out JsonElement screenerElement))
         {
             screener = _binder.Bind(screenerElement.GetProperty(ConditionKey), screenerPath);
+            if (ScreenerHistoryRequirements.HasCanonicalDailyIndicator(screener.Condition))
+                throw new ToolException(ToolErrorCodes.InvalidArgument, StockAnalyzer.Core.Models.Indicators.IndicatorTimeframePolicy.ExplicitDailyRequestRequired, screenerPath);
             comparisonSymbols = await _comparisonSymbols.ResolveAsync(screener.ComparisonSymbols, screenerPath, allowUnregistered, warnings, cancellationToken).ConfigureAwait(false);
         }
 
@@ -423,11 +425,6 @@ internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
             if (group.UnregisteredCount > 0)
             {
                 warnings.Add($"{group.UnregisteredCount} member(s) of the group are not registered and were left out.");
-            }
-
-            if (group.UnknownRuleFields.Count > 0)
-            {
-                warnings.Add($"The saved group filter names unknown field(s) that match nothing: {string.Join(", ", group.UnknownRuleFields)}.");
             }
 
             return new Universe("group", group.Symbols.Count + group.UnregisteredCount, group.UnregisteredCount, group.Symbols.ToList(), groupId.ToString("D").ToLowerInvariant());

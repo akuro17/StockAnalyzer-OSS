@@ -215,7 +215,11 @@ public class ParameterViewBuilder
         // Input Control
         Control? inputControl = null;
 
-        if (prop.PropertyType == typeof(int) || prop.PropertyType == typeof(decimal) || prop.PropertyType == typeof(double))
+        if (IsFormationBarsProperty(prop))
+        {
+            inputControl = BuildFormationBarsControl(prop, parameterObject, rangeAttribute!, displayLabel, inline: true);
+        }
+        else if (prop.PropertyType == typeof(int) || prop.PropertyType == typeof(decimal) || prop.PropertyType == typeof(double))
         {
             var nud = new NumericUpDown
             {
@@ -479,7 +483,11 @@ public class ParameterViewBuilder
 
         Control? inputControl = null;
 
-        if (prop.PropertyType == typeof(int) || prop.PropertyType == typeof(decimal) || prop.PropertyType == typeof(double))
+        if (IsFormationBarsProperty(prop))
+        {
+            inputControl = BuildFormationBarsControl(prop, parameterObject, rangeAttribute!, displayLabel, inline: false);
+        }
+        else if (prop.PropertyType == typeof(int) || prop.PropertyType == typeof(decimal) || prop.PropertyType == typeof(double))
         {
             var nud = new NumericUpDown
             {
@@ -667,6 +675,166 @@ public class ParameterViewBuilder
         if (IsValidLocalization(loc)) return loc;
 
         return categoryName;
+    }
+
+
+    private static bool IsFormationBarsProperty(PropertyInfo prop) =>
+        prop.PropertyType == typeof(int) &&
+        ((prop.DeclaringType == typeof(CoreTripleReversalParameter) &&
+          prop.Name is nameof(CoreTripleReversalParameter.MinTripleTopFormationBars)
+              or nameof(CoreTripleReversalParameter.MinTripleBottomFormationBars)) ||
+         (prop.DeclaringType == typeof(CoreBoundaryBreakoutParameter) &&
+          prop.Name is "MinRectangleFormationBars" or "MinRisingWedgeFormationBars"
+              or "MinFallingWedgeFormationBars" or "MinAscendingTriangleFormationBars"
+              or "MinDescendingTriangleFormationBars" or "MinSymmetricTriangleFormationBars"
+              or "MinPennantFormationBars"));
+
+    private static Control BuildFormationBarsControl(
+        PropertyInfo prop, object parameterObject, RangeAttribute range, string displayLabel, bool inline)
+    {
+        var editor = new FormationBarsNumericUpDown
+        {
+            Minimum = Convert.ToDecimal(range.Minimum, CultureInfo.InvariantCulture),
+            Maximum = Convert.ToDecimal(range.Maximum, CultureInfo.InvariantCulture),
+            NumberFormat = CultureInfo.InvariantCulture.NumberFormat,
+            FormatString = "F0",
+            Increment = 1,
+            Height = inline ? 30 : LayoutConstants.IndicatorFormControlHeight,
+            Width = inline ? 140 : double.NaN,
+            Padding = new Thickness(6, 2),
+            HorizontalAlignment = inline ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        global::Avalonia.Automation.AutomationProperties.SetName(editor, displayLabel);
+        ToolTip.SetTip(editor, string.Create(CultureInfo.InvariantCulture, $"Range: {editor.Minimum} - {editor.Maximum}"));
+        editor.Bind(NumericUpDown.ValueProperty, new Binding(prop.Name)
+        {
+            Source = parameterObject,
+            Mode = BindingMode.TwoWay,
+            Converter = new DecimalToIntConverter()
+        });
+
+        var panel = new StackPanel
+        {
+            Margin = inline ? new Thickness(12, 0, 0, 0) : new Thickness(0),
+            Spacing = LayoutConstants.IndicatorFormLabelInputSpacing,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        panel.Children.Add(editor);
+        panel.Children.Add(editor.RejectionReason);
+        return panel;
+    }
+
+    // NumericUpDown normally converts raw Text on every keystroke. Only formation minima
+    // stage the raw text until an explicit commit, before the integer binding can truncate it.
+    private sealed class FormationBarsNumericUpDown : NumericUpDown
+    {
+        private TextBox? _editor;
+        private bool _synchronizing;
+        private bool _pendingText;
+
+        protected override Type StyleKeyOverride => typeof(NumericUpDown);
+
+        public TextBlock RejectionReason { get; } = new()
+        {
+            IsVisible = false,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        protected override void OnApplyTemplate(global::Avalonia.Controls.Primitives.TemplateAppliedEventArgs e)
+        {
+            _synchronizing = true;
+            try
+            {
+                SetCurrentValue(TextProperty, Value?.ToString(FormatString, NumberFormat));
+                base.OnApplyTemplate(e);
+                _editor = e.NameScope.Find<TextBox>("PART_TextBox");
+            }
+            finally
+            {
+                _synchronizing = false;
+            }
+        }
+
+        protected override void OnTextChanged(string? oldValue, string? newValue)
+        {
+            // The template still supplies the raw Text property. Do not call the base method:
+            // its eager decimal parser would write numeric prefixes to the two-way binding.
+            if (!_synchronizing)
+                _pendingText = true;
+        }
+
+        protected override void OnValueChanged(decimal? oldValue, decimal? newValue)
+        {
+            bool wasSynchronizing = _synchronizing;
+            _synchronizing = true;
+            try
+            {
+                base.OnValueChanged(oldValue, newValue);
+                _pendingText = false;
+                RejectionReason.IsVisible = false;
+            }
+            finally
+            {
+                _synchronizing = wasSynchronizing;
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter && !CommitText())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnLostFocus(global::Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            CommitText();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnSpin(SpinEventArgs e)
+        {
+            if (CommitText())
+                base.OnSpin(e);
+        }
+
+        private bool CommitText()
+        {
+            if (!_pendingText)
+                return true;
+
+            bool valid = int.TryParse(Text, NumberStyles.Integer, NumberFormat, out int candidate)
+                && candidate >= Minimum && candidate <= Maximum;
+            _synchronizing = true;
+            try
+            {
+                if (valid)
+                    SetCurrentValue(ValueProperty, (decimal?)candidate);
+
+                string? committed = Value?.ToString(FormatString, NumberFormat);
+                SetCurrentValue(TextProperty, committed);
+                _editor?.SetCurrentValue(TextBox.TextProperty, committed);
+                _pendingText = false;
+                if (!valid)
+                {
+                    RejectionReason.Text = string.Format(CultureInfo.InvariantCulture,
+                        LocalizationManager.Instance.Get("Param_FormationBarsInvalid"),
+                        Minimum, Maximum);
+                }
+
+                RejectionReason.IsVisible = !valid;
+                return valid;
+            }
+            finally
+            {
+                _synchronizing = false;
+            }
+        }
     }
 
     private static string ResolveDisplayName(PropertyInfo prop, string rawDisplayName)

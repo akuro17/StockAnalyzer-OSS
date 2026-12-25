@@ -480,3 +480,13 @@ public interface IReadOnlyStockAnalyzerGateway
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException($"{GetType().Name} does not support multivariate stat-arb operations.");
 }
+
+/// <summary>Internal invocation-scoped budget capability for canonical D1-only screening.
+/// It deliberately does not add a public gateway or wire contract.</summary>
+internal interface ICanonicalDailyScreenerGateway
+{
+    Task<(ScreenerBarsResult Screened, ScreenerSideFramesResult? Frames)> RunCanonicalDailyScreenerAsync(
+        IReadOnlyList<string> symbols, IScreeningCondition condition, ScreenerIndicatorTemplate? template,
+        TimeFrame frame, IReadOnlyList<string> comparisonSymbols, ScreenerBarSelection? selection,
+        bool sideFrames, IScreenerEvaluationContext? context, int maxBars, CancellationToken token);
+}

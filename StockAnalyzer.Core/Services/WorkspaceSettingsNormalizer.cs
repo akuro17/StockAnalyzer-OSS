@@ -172,7 +172,8 @@ public static class WorkspaceSettingsNormalizer
         HashSet<string>? chainParticipants = null;
         foreach (var indicator in indicators)
         {
-            if (indicator.Timeframe == IndicatorTimeframe.SameAsChart)
+            if (indicator.Timeframe == IndicatorTimeframe.SameAsChart
+                || (indicator.TypeEnum is { } type && IndicatorTimeframePolicy.RequiresCanonicalDaily(type)))
             {
                 continue;
             }

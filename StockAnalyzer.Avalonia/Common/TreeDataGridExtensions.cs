@@ -25,6 +25,7 @@ namespace StockAnalyzer.Avalonia.Common;
 public static class TreeDataGridExtensions
 {
     private static readonly Thickness DefaultCellMargin = new(WatchlistConstants.CellHorizontalMargin, 0);
+    private static readonly FontFeatureCollection TabularNumeralFeatures = new() { FontFeature.Parse("tnum") };
 
     private class DynamicColumnsOwner { }
 
@@ -639,7 +640,8 @@ public static class TreeDataGridExtensions
                 {
                     VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
                     HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
-                    Margin = DefaultCellMargin
+                    Margin = DefaultCellMargin,
+                    FontFeatures = TabularNumeralFeatures
                 };
                 if (item != null)
                 {
@@ -707,7 +709,8 @@ public static class TreeDataGridExtensions
                 {
                     VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
                     HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
-                    Margin = DefaultCellMargin
+                    Margin = DefaultCellMargin,
+                    FontFeatures = TabularNumeralFeatures
                 };
                 tb.Bind(global::Avalonia.Controls.TextBlock.TextProperty,
                     new global::Avalonia.Data.Binding(bindingPath)
@@ -1050,7 +1053,8 @@ public static class TreeDataGridExtensions
                 var tb = new global::Avalonia.Controls.TextBlock
                 {
                     VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
-                    Margin = DefaultCellMargin
+                    Margin = DefaultCellMargin,
+                    FontFeatures = TabularNumeralFeatures
                 };
                 tb.Bind(global::Avalonia.Controls.TextBlock.TextProperty,
                     new global::Avalonia.Data.Binding(textProperty));
@@ -1141,7 +1145,8 @@ public static class TreeDataGridExtensions
                 var tb = new global::Avalonia.Controls.TextBlock
                 {
                     VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
-                    Margin = DefaultCellMargin
+                    Margin = DefaultCellMargin,
+                    FontFeatures = TabularNumeralFeatures
                 };
                 tb.Bind(global::Avalonia.Controls.TextBlock.TextProperty,
                     new global::Avalonia.Data.Binding(textProperty));
@@ -1320,7 +1325,8 @@ public static class TreeDataGridExtensions
                 var tb = new global::Avalonia.Controls.TextBlock
                 {
                     VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
-                    Margin = DefaultCellMargin
+                    Margin = DefaultCellMargin,
+                    FontFeatures = leftAlign ? null : TabularNumeralFeatures
                 };
                 tb.Bind(global::Avalonia.Controls.TextBlock.TextProperty,
                     new global::Avalonia.Data.Binding(propertyName));

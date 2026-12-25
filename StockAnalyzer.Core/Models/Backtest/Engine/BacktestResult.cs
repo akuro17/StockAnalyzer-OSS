@@ -35,6 +35,9 @@ public sealed class BacktestResult
     /// </summary>
     public ImmutableArray<BacktestComparisonCoverage> ComparisonCoverage { get; }
 
+    public ImmutableArray<BacktestPeriodComparisonCoverage> PeriodComparisonCoverage { get; }
+    internal ImmutableArray<PeriodComparisonEvidence> PeriodEvidence { get; init; } = ImmutableArray<PeriodComparisonEvidence>.Empty;
+
     public BacktestResult(
         ImmutableArray<BacktestOrder> orders,
         ImmutableArray<BacktestFill> fills,
@@ -47,7 +50,8 @@ public sealed class BacktestResult
         byte[] reproducibilityHash,
         bool isInsufficientData,
         ImmutableArray<BacktestWarning> warnings = default,
-        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = default)
+        ImmutableArray<BacktestComparisonCoverage> comparisonCoverage = default,
+        ImmutableArray<BacktestPeriodComparisonCoverage> periodComparisonCoverage = default)
     {
         Orders = orders.IsDefault ? ImmutableArray<BacktestOrder>.Empty : orders;
         Fills = fills.IsDefault ? ImmutableArray<BacktestFill>.Empty : fills;
@@ -60,6 +64,7 @@ public sealed class BacktestResult
         _reproducibilityHash = (byte[])(reproducibilityHash ?? throw new ArgumentNullException(nameof(reproducibilityHash))).Clone();
         IsInsufficientData = isInsufficientData;
         Warnings = warnings.IsDefault ? ImmutableArray<BacktestWarning>.Empty : warnings;
+        PeriodComparisonCoverage = periodComparisonCoverage.IsDefault ? ImmutableArray<BacktestPeriodComparisonCoverage>.Empty : periodComparisonCoverage;
         ComparisonCoverage = comparisonCoverage.IsDefault ? ImmutableArray<BacktestComparisonCoverage>.Empty : comparisonCoverage;
     }
 

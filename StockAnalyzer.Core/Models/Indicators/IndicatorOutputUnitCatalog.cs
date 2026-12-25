@@ -66,6 +66,154 @@ public static class IndicatorOutputUnitCatalog
     private static readonly FrozenDictionary<IndicatorType, FrozenDictionary<string, DslIndicatorUnit>> NonDslSeriesUnits =
         new Dictionary<IndicatorType, FrozenDictionary<string, DslIndicatorUnit>>
         {
+            [IndicatorType.TripleReversal] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.BooleanFlag),
+                (IndicatorSeriesNames.PatternDirection, DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Formations.CoreTripleReversalIndicator.BullishTripleReversal), DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Formations.CoreTripleReversalIndicator.BearishTripleReversal), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.SpreadVolume] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.BooleanFlag),
+                (IndicatorSeriesNames.PatternDirection, DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Ohlcv.CoreSpreadVolumeIndicator.BullishSpreadVolume), DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Ohlcv.CoreSpreadVolumeIndicator.BearishSpreadVolume), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.RsiFailureSwing] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.BooleanFlag),
+                (IndicatorSeriesNames.PatternDirection, DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Ohlcv.CoreRsiFailureSwingIndicator.BullishRsiFailureSwing), DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Ohlcv.CoreRsiFailureSwingIndicator.BearishRsiFailureSwing), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.WilliamsFractal] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.BooleanFlag),
+                (IndicatorSeriesNames.PatternDirection, DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Ohlcv.CoreWilliamsFractalIndicator.BullishWilliamsFractal), DslIndicatorUnit.SignalFlag),
+                (nameof(PatternFlags.Ohlcv.CoreWilliamsFractalIndicator.BearishWilliamsFractal), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.LiquidityMap] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreLiquidityMapIndicator.BuyLevel), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreLiquidityMapIndicator.SellLevel), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreLiquidityMapIndicator.EqualHigh), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreLiquidityMapIndicator.EqualLow), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreLiquidityMapIndicator.Illiquidity), DslIndicatorUnit.InverseTradedValue),
+            }),
+            [IndicatorType.BoundaryBreakout] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Shape), DslIndicatorUnit.Dimensionless),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Break), DslIndicatorUnit.SignalFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Rectangle), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.RisingWedge), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.FallingWedge), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.AscendingTriangle), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.DescendingTriangle), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.SymmetricTriangle), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Pennant), DslIndicatorUnit.BooleanFlag),
+            }),
+            [IndicatorType.RangeImpulse] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreRangeImpulseIndicator.Equilibrium), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreRangeImpulseIndicator.Position), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreRangeImpulseIndicator.PremiumSide), DslIndicatorUnit.Dimensionless),
+                (nameof(Ohlcv.CoreRangeImpulseIndicator.Impulse), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.GannMap] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreGannMapIndicator.Ray), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreGannMapIndicator.Balance), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreGannMapIndicator.Cross), DslIndicatorUnit.SignalFlag),
+                (nameof(Ohlcv.CoreGannMapIndicator.SquareUp), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreGannMapIndicator.SquareDown), DslIndicatorUnit.PriceNative),
+            }),
+            [IndicatorType.FibonacciMap] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreFibonacciMapIndicator.Retrace), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreFibonacciMapIndicator.Extension), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreFibonacciMapIndicator.TimeHit), DslIndicatorUnit.BooleanFlag),
+            }),
+            [IndicatorType.SwingChannel] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreSwingChannelIndicator.Support), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreSwingChannelIndicator.Upper), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreSwingChannelIndicator.Break), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.CalendarReturns] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreCalendarReturnsIndicator.Samples), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreCalendarReturnsIndicator.Mean), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreCalendarReturnsIndicator.WinRate), DslIndicatorUnit.Ratio),
+            }),
+            [IndicatorType.CausalHaar] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreCausalHaarIndicator.Approximation), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreCausalHaarIndicator.Detail), DslIndicatorUnit.PriceNative),
+            }),
+            [IndicatorType.ResidualChannel] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreResidualChannelIndicator.Fit), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreResidualChannelIndicator.Upper), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreResidualChannelIndicator.Lower), DslIndicatorUnit.PriceNative),
+            }),
+            [IndicatorType.BreakoutPersistence] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreBreakoutPersistenceIndicator.HighRate), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreBreakoutPersistenceIndicator.LowRate), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreBreakoutPersistenceIndicator.AdverseRatio), DslIndicatorUnit.Ratio),
+            }),
+            [IndicatorType.ReturnHistogram] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreReturnHistogramIndicator.Count), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreReturnHistogramIndicator.Frequency), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreReturnHistogramIndicator.CurrentBin), DslIndicatorUnit.Dimensionless),
+            }),
+            [IndicatorType.GapRecovery] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreGapRecoveryIndicator.FilledCount), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreGapRecoveryIndicator.NewestFillAge), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreGapRecoveryIndicator.ActiveCount), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreGapRecoveryIndicator.MaturedHit), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreGapRecoveryIndicator.Probability), DslIndicatorUnit.Ratio),
+            }),
+            [IndicatorType.OscillatorConfirmation] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreOscillatorConfirmationIndicator.Converges), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreOscillatorConfirmationIndicator.Reentry), DslIndicatorUnit.SignalFlag),
+            }),
+            [IndicatorType.ConfirmedLegs] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.PivotPrice), DslIndicatorUnit.PriceNative),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.PivotSide), DslIndicatorUnit.Dimensionless),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.PriceRatio), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.TimeRatio), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.Symmetric), DslIndicatorUnit.BooleanFlag),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.Depth), DslIndicatorUnit.Ratio),
+                (nameof(Ohlcv.CoreConfirmedLegsIndicator.RecoveryBars), DslIndicatorUnit.PeriodCount),
+            }),
+            [IndicatorType.ThrustContinuity] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
+            {
+                (IndicatorResult.MainSeriesName, DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreThrustContinuityIndicator.UpRun), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreThrustContinuityIndicator.DownRun), DslIndicatorUnit.PeriodCount),
+                (nameof(Ohlcv.CoreThrustContinuityIndicator.BodyRatio), DslIndicatorUnit.Ratio),
+            }),
             [IndicatorType.CointegrationSpread] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
             {
                 (nameof(IndicatorType.CointegrationSpread), DslIndicatorUnit.PriceNative),
@@ -157,6 +305,7 @@ public static class IndicatorOutputUnitCatalog
         DslIndicatorUnit.Radians => "radians",
         DslIndicatorUnit.Degrees => "degrees",
         DslIndicatorUnit.Dimensionless => "dimensionless",
+        DslIndicatorUnit.InverseTradedValue => "inverse_traded_value",
         _ => throw new ArgumentOutOfRangeException(nameof(unit), unit, $"Unsupported {nameof(DslIndicatorUnit)} value."),
     };
 
@@ -237,6 +386,14 @@ public static class IndicatorOutputUnitCatalog
             return ComparisonIndicatorTransformKind.Unknown;
         }
 
+        if (type == IndicatorType.LiquidityMap && unit == DslIndicatorUnit.PriceNative)
+            return ComparisonIndicatorTransformKind.PriceLevel;
+
+        // The two Haar outputs have the same physical unit but different rebasing rules.
+        if (type == IndicatorType.CausalHaar && unit == DslIndicatorUnit.PriceNative)
+            return string.Equals(seriesName, nameof(Ohlcv.CoreCausalHaarIndicator.Detail), StringComparison.OrdinalIgnoreCase)
+                ? ComparisonIndicatorTransformKind.PriceDifference : ComparisonIndicatorTransformKind.PriceLevel;
+
         return unit switch
         {
             DslIndicatorUnit.SameAsInput => upstreamInputKind switch
@@ -263,6 +420,7 @@ public static class IndicatorOutputUnitCatalog
                 or DslIndicatorUnit.Dimensionless
                 or DslIndicatorUnit.BooleanFlag
                 or DslIndicatorUnit.SignalFlag => ComparisonIndicatorTransformKind.Invariant,
+            DslIndicatorUnit.InverseTradedValue => ComparisonIndicatorTransformKind.Unknown,
             _ => ComparisonIndicatorTransformKind.Unknown,
         };
     }

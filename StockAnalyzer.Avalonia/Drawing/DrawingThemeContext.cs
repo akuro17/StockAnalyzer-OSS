@@ -18,6 +18,7 @@ public static class DrawingThemeContext
 {
     public static SKColor TextColor { get; private set; } = SKColors.Black;
     public static SKColor ChartBackground { get; private set; } = SKColors.White;
+    public static bool IsDark { get; private set; }
     public static float FontSize { get; private set; } = (float)StockAnalyzer.Avalonia.Services.FontDefaults.Detail;
     public static float DetailFontSize => FontSize;
     public static float HelperFontSize { get; private set; } = (float)StockAnalyzer.Avalonia.Services.FontDefaults.Helper;
@@ -71,6 +72,9 @@ public static class DrawingThemeContext
 
     /// <summary>Testability seam: sets the control-point hide timeout directly, bypassing the once-only Initialize() guard.</summary>
     internal static void SetControlPointHideTimeoutMsForTesting(int ms) => ControlPointHideTimeoutMs = ms;
+
+    /// <summary>Testability seam: sets <see cref="IsDark"/> directly, bypassing the once-only Initialize() guard.</summary>
+    internal static void SetIsDarkForTesting(bool isDark) => IsDark = isDark;
 
     private static StockAnalyzer.Core.Services.IChartSettingsManager? _chartSettingsManager;
 
@@ -151,6 +155,7 @@ public static class DrawingThemeContext
 
     private static void UpdateTextColor(IThemeManager themeManager)
     {
+        IsDark = themeManager.CurrentTheme.IsDark;
         TextColor = themeManager.CurrentTheme.AxisText.ToSkColor();
 
         var mainTextSk = themeManager.CurrentTheme.ShellText.ToSkColor();

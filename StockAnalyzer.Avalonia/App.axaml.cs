@@ -16,6 +16,8 @@ using System;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Messaging;
 using StockAnalyzer.Core.Services.Notes;
@@ -58,15 +60,40 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
     /// </summary>
     public IServiceProvider? Services { get; private set; }
 
+    private static int _buttonTextRenderingRegistered;
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
         StockAnalyzer.Avalonia.Services.FontSettingsManager.SeedDefaultResources(Resources);
         System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Common.TreeDataGridExtensions).TypeHandle);
+        RegisterButtonTextRenderingMode();
     }
 
-    public override void OnFrameworkInitializationCompleted()
+    private static void RegisterButtonTextRenderingMode()
     {
+        if (Interlocked.Exchange(ref _buttonTextRenderingRegistered, 1) != 0)
+            return;
+
+        // Avoid Windows/Skia LCD subpixel color fringing on thin button glyph stems (e.g. "l" in "Cancel"):
+        // in Avalonia's GPU compositor, RenderOptions does not inherit from ContentPresenter down to its
+        // generated AccessText child, so Antialias must be applied directly to button AccessText/TextBlock visuals.
+        Control.LoadedEvent.AddClassHandler<TextBlock>((tb, _) =>
+        {
+            if (RenderOptions.GetTextRenderingMode(tb) != TextRenderingMode.Unspecified)
+                return;
+
+            var button = tb.FindAncestorOfType<Button>();
+            if (button is not null && button is not CheckBox && button is not RadioButton)
+            {
+                RenderOptions.SetTextRenderingMode(tb, TextRenderingMode.Antialias);
+            }
+        });
+    }
+
+    public override async void OnFrameworkInitializationCompleted()
+    {
+        bool deferredStartup = false;
         ActualThemeVariantChanged += OnRequestedThemeVariantChanged;
         try
         {
@@ -104,6 +131,11 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                     }
                     services.AddSingleton<StockAnalyzer.Core.Common.IDataStorageState>(new StockAnalyzer.Core.Common.DataStorageState(dataStorage));
 
+                    // Hold through all final saves. A contended startup yields to the dispatcher.
+                    var acquisition = WorkspaceWriteLease.StartGuiAsync(WorkspaceWriteLease.DefaultPath, dataStorage.IsWritable);
+                    deferredStartup = !acquisition.IsCompleted;
+                    var workspaceLease = await acquisition;
+                    services.AddSingleton(workspaceLease);
                     services.AddCommonServices(config);
                     services.AddViewModels();
                     services.AddSingleton<IThemeVariantDispatcher>(this);
@@ -376,6 +408,9 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
             }
 
             base.OnFrameworkInitializationCompleted();
+            // The lifetime may have passed its initial Show while the lease was contended.
+            if (deferredStartup && ApplicationLifetime is IClassicDesktopStyleApplicationLifetime resumed)
+                resumed.MainWindow?.Show();
         }
         catch (Exception ex)
         {
@@ -397,6 +432,7 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                         }
                     }
                 };
+                if (deferredStartup) desktop.MainWindow.Show();
             }
             else
             {
@@ -472,6 +508,14 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
     {
         if (!_disposed)
         {
+            if (Services?.GetService<IThemeManager>() is ThemeManager themeManager)
+            {
+                try
+                {
+                    Task.Run(() => themeManager.LastSaveTask).Wait(TimeSpan.FromSeconds(5));
+                }
+                catch { }
+            }
             // Only a lifetime this application started: resolving it here would wait for (or rethrow the failure of) the backend initialisation.
             if (_operations is { } operations)
             {
@@ -544,22 +588,52 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
         return actual == global::Avalonia.Styling.ThemeVariant.Light ? AppThemeMode.Light : AppThemeMode.Dark;
     }
 
+    private long _themeSyncSeq;
+    private long _appliedThemeSyncSeq;
+
     private void SyncThemeResources(ThemeColors colors)
     {
+        long seq = Interlocked.Increment(ref _themeSyncSeq);
         if (!global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
-            global::Avalonia.Threading.Dispatcher.UIThread.Post(() => SyncThemeResources(colors));
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() => ApplyThemeResourcesCore(colors, seq));
             return;
         }
+
+        ApplyThemeResourcesCore(colors, seq);
+    }
+
+    internal void ApplyThemeResourcesCore(ThemeColors colors, long seq)
+    {
+        if (seq <= Volatile.Read(ref _appliedThemeSyncSeq))
+        {
+            return;
+        }
+        Volatile.Write(ref _appliedThemeSyncSeq, seq);
 
         // Helper to convert IndicatorColor to Avalonia Color
         static global::Avalonia.Media.Color ToAvColor(IndicatorColor c) =>
             global::Avalonia.Media.Color.FromArgb(c.A, c.R, c.G, c.B);
 
+        void SetColorResource(string key, global::Avalonia.Media.Color color)
+        {
+            if (Resources.TryGetValue(key, out var obj) && obj is global::Avalonia.Media.Color existing && existing == color)
+            {
+                return;
+            }
+
+            Resources[key] = color;
+        }
+
         void SetOrUpdateBrush(string key, global::Avalonia.Media.Color color)
         {
-            if (Resources.TryGetValue(key, out var obj) && obj is SolidColorBrush brush)
+            if (Resources.TryGetValue(key, out var obj) && obj is SolidColorBrush brush && obj is not global::Avalonia.Media.IImmutableBrush)
             {
+                if (brush.Color == color)
+                {
+                    return;
+                }
+
                 brush.Color = color;
             }
             else
@@ -568,61 +642,93 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
             }
         }
 
-        // Update Backgrounds
+        // Update Backgrounds (preserve 3-tier hierarchy + hover surface)
         SetOrUpdateBrush("Brush.TrainingPeriod.Train", ToAvColor(colors.TrainingPeriodTrain));
         SetOrUpdateBrush("Brush.TrainingPeriod.Validation", ToAvColor(colors.TrainingPeriodValidation));
         SetOrUpdateBrush("Brush.TrainingPeriod.Oos", ToAvColor(colors.TrainingPeriodOos));
         SetOrUpdateBrush("Brush.Attention.Heat", ToAvColor(colors.AttentionHeat));
-        var bg = ToAvColor(colors.ShellBackground);
-        Resources["Color.Background.Primary"] = bg;
-        Resources["Color.Background.Secondary"] = bg;
-        Resources["Color.Background.Tertiary"] = bg;
+
+        var bgPrimary = ToAvColor(colors.ShellBackground);
+        var bgSecondary = ToAvColor(colors.ShellBackgroundSecondary);
+        var bgTertiary = ToAvColor(colors.ShellBackgroundTertiary);
+        var bgHover = ToAvColor(colors.ShellBackgroundHover);
+
+        SetColorResource("Color.Background.Primary", bgPrimary);
+        SetColorResource("Color.Background.Secondary", bgSecondary);
+        SetColorResource("Color.Background.Tertiary", bgTertiary);
+        SetColorResource("Color.Background.Hover", bgHover);
+        SetOrUpdateBrush("Brush.Background.Primary", bgPrimary);
+        SetOrUpdateBrush("Brush.Background.Secondary", bgSecondary);
+        SetOrUpdateBrush("Brush.Background.Tertiary", bgTertiary);
+        SetOrUpdateBrush("Brush.Background.Header", bgTertiary);
+        SetOrUpdateBrush("Brush.Background.Hover", bgHover);
+        SetOrUpdateBrush("Brush.Toolbar.Hover", bgHover);
 
         var chartBg = ToAvColor(colors.ChartBackground);
-        Resources["Color.Chart.Background"] = chartBg;
+        SetColorResource("Color.Chart.Background", chartBg);
         SetOrUpdateBrush("Brush.Chart.Background", chartBg);
 
         // Update Texts
         var text = ToAvColor(colors.ShellText);
         var secText = ToAvColor(colors.ShellSecondaryText);
-        Resources["Color.Text.Primary"] = text;
-        Resources["Color.Foreground.Primary"] = text;
-        Resources["Color.Text.Secondary"] = secText;
-        Resources["Color.Foreground.Secondary"] = secText;
+        var terText = ToAvColor(colors.ShellTertiaryText);
+        var disText = ToAvColor(colors.ShellDisabledText);
+        var warnText = ToAvColor(colors.ShellWarningText);
+        SetColorResource("Color.Text.Primary", text);
+        SetColorResource("Color.Foreground.Primary", text);
+        SetColorResource("Color.Text.Secondary", secText);
+        SetColorResource("Color.Foreground.Secondary", secText);
+        SetColorResource("Color.Text.Tertiary", terText);
+        SetColorResource("Color.Text.Disabled", disText);
+        SetOrUpdateBrush("Brush.Text.Primary", text);
+        SetOrUpdateBrush("Brush.Foreground.Primary", text);
         SetOrUpdateBrush("Brush.Text.Secondary", secText);
-        SetOrUpdateBrush("Brush.Text.Warning", ToAvColor(colors.ShellWarningText));
+        SetOrUpdateBrush("Brush.Foreground.Secondary", secText);
+        SetOrUpdateBrush("Brush.Text.Tertiary", terText);
+        SetOrUpdateBrush("Brush.Text.Disabled", disText);
+        SetOrUpdateBrush("Brush.Text.Warning", warnText);
 
         // Update Accents
         var accent = ToAvColor(colors.ShellAccent);
-        Resources["Color.Accent.Primary"] = accent;
-        SetOrUpdateBrush("Stock.Brush.Accent", accent);
+        var accentSec = ToAvColor(colors.ShellAccentSecondary);
+        var accentGlow = ToAvColor(colors.ShellAccentHover);
+        SetColorResource("Color.Accent.Primary", accent);
+        SetColorResource("Color.Accent.Secondary", accentSec);
+        SetColorResource("Color.Accent.Glow", accentGlow);
+        SetOrUpdateBrush("Brush.Accent.Primary", accent);
+        SetOrUpdateBrush("Brush.Accent.Secondary", accentSec);
+        SetOrUpdateBrush("Brush.Accent.Glow", accentGlow);
 
         // Update Button Colors
         var btnBg = ToAvColor(colors.ButtonBackground);
         var btnText = ToAvColor(colors.ButtonText);
         var btnHover = ToAvColor(colors.ButtonHover);
         var btnPressed = ToAvColor(colors.ButtonPressed);
+        var btnInactive = ToAvColor(colors.ButtonInactiveBackground);
+        var btnInactiveHover = ToAvColor(colors.ButtonInactiveHover);
 
-        Resources["Color_ActionPrimary"] = btnBg;
-        Resources["Color_ActionPrimaryHover"] = btnHover;
+        SetColorResource("Color.Button.Background", btnBg);
+        SetColorResource("Color.Button.Text", btnText);
+        SetColorResource("Color.Button.Hover", btnHover);
+        SetColorResource("Color.Button.Pressed", btnPressed);
+        SetColorResource("Color_ActionPrimary", btnBg);
+        SetColorResource("Color_ActionPrimaryHover", btnHover);
         SetOrUpdateBrush("Brush_ActionPrimary", btnBg);
         SetOrUpdateBrush("Brush_ActionPrimaryHover", btnHover);
         SetOrUpdateBrush("Brush.Button.Background", btnBg);
         SetOrUpdateBrush("Brush.Button.Text", btnText);
         SetOrUpdateBrush("Brush.Button.Hover", btnHover);
         SetOrUpdateBrush("Brush.Button.Pressed", btnPressed);
+        SetOrUpdateBrush("Brush.Button.InactiveBackground", btnInactive);
+        SetOrUpdateBrush("Brush.Button.InactiveHover", btnInactiveHover);
 
-        // Set secondary button colors directly to the custom button background color
-        Resources["Color_ActionSecondary"] = btnBg;
-        Resources["Color_ActionSecondaryHover"] = btnHover;
-        SetOrUpdateBrush("Brush_ActionSecondary", btnBg);
-        SetOrUpdateBrush("Brush_ActionSecondaryHover", btnHover);
+        // Separate Secondary Action resources from Primary ButtonBackground
+        SetColorResource("Color_ActionSecondary", bgSecondary);
+        SetColorResource("Color_ActionSecondaryHover", bgHover);
+        SetOrUpdateBrush("Brush_ActionSecondary", bgSecondary);
+        SetOrUpdateBrush("Brush_ActionSecondaryHover", bgHover);
 
-        // Set Stock action button brushes
-        SetOrUpdateBrush("Stock.Brush.Background", btnBg);
-        SetOrUpdateBrush("Stock.Brush.Background.Hover", btnHover);
-
-        // Update FluentTheme accent button resources (used for OK/Cancel/Apply action buttons)
+        // Update FluentTheme accent button resources (used for OK/Apply primary action buttons)
         SetOrUpdateBrush("AccentButtonBackground", btnBg);
         SetOrUpdateBrush("AccentButtonForeground", btnText);
         SetOrUpdateBrush("AccentButtonBackgroundPointerOver", btnHover);
@@ -657,25 +763,54 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
         SetOrUpdateBrush("ComboBoxBackgroundPressed", ctrlPressed);
         SetOrUpdateBrush("ComboBoxForegroundPressed", text);
 
-        // Set button text color
-        Resources["Color.Text.Inverse"] = btnText;
+        // Set button text / inverse color
+        SetColorResource("Color.Text.Inverse", btnText);
         SetOrUpdateBrush("Brush.Text.Inverse", btnText);
 
         // Update Borders
         var border = ToAvColor(colors.ShellBorder);
-        Resources["Color.Border.Primary"] = border;
+        var borderFocus = ToAvColor(colors.ShellBorderFocus);
+        var borderControl = ToAvColor(colors.ShellBorderControl);
+        SetColorResource("Color.Border.Primary", border);
+        SetColorResource("Color.Border.Focus", borderFocus);
+        SetColorResource("Color.Border.Control", borderControl);
+        SetOrUpdateBrush("Brush.Border.Primary", border);
         SetOrUpdateBrush("Brush.Border", border);
+        SetOrUpdateBrush("Brush.Border.Focus", borderFocus);
+        SetOrUpdateBrush("Brush.Border.Control", borderControl);
 
         // Update Semantic Colors
         var semPlus = ToAvColor(colors.SemanticPlus);
         var semMinus = ToAvColor(colors.SemanticMinus);
         var semNeutral = ToAvColor(colors.SemanticNeutral);
-        Resources["Color.Semantic.Success"] = semPlus;
-        Resources["Color.Semantic.Error"] = semMinus;
-        Resources["Color.Semantic.Neutral"] = semNeutral;
+        var semInfo = ToAvColor(colors.ShellInfo);
+        SetColorResource("Color.Semantic.Success", semPlus);
+        SetColorResource("Color.Semantic.Warning", warnText);
+        SetColorResource("Color.Semantic.Error", semMinus);
+        SetColorResource("Color.Semantic.Neutral", semNeutral);
+        SetColorResource("Color.Semantic.Info", semInfo);
 
         SetOrUpdateBrush("Brush.Semantic.Success", semPlus);
+        SetOrUpdateBrush("Brush.Semantic.Warning", warnText);
         SetOrUpdateBrush("Brush.Semantic.Error", semMinus);
         SetOrUpdateBrush("Brush.Semantic.Neutral", semNeutral);
+        SetOrUpdateBrush("Brush.Semantic.Info", semInfo);
+
+        // Sync all 12 Stock.Brush.* keys across Light and Dark (TMP-03)
+        var stockBullishDark = global::Avalonia.Media.Color.FromArgb(0xFF, 0x1B, 0x5E, 0x20);
+        var stockBearish = ToAvColor(colors.IsDark ? IndicatorColor.FromUInt(0xFFFF6B6B) : colors.SemanticMinus);
+        var stockBearishDark = global::Avalonia.Media.Color.FromArgb(0xFF, 0xB7, 0x1C, 0x1C);
+        SetOrUpdateBrush("Stock.Brush.Background", btnBg);
+        SetOrUpdateBrush("Stock.Brush.Background.Hover", btnHover);
+        SetOrUpdateBrush("Stock.Brush.Foreground", text);
+        SetOrUpdateBrush("Stock.Brush.Foreground.Inverse", btnText);
+        SetOrUpdateBrush("Stock.Brush.Border", border);
+        SetOrUpdateBrush("Stock.Brush.Accent", accent);
+        SetOrUpdateBrush("Stock.Brush.Disabled", ctrlPressed);
+        SetOrUpdateBrush("Stock.Brush.Focus", borderFocus);
+        SetOrUpdateBrush("Stock.Brush.Bullish", semPlus);
+        SetOrUpdateBrush("Stock.Brush.Bullish.Dark", stockBullishDark);
+        SetOrUpdateBrush("Stock.Brush.Bearish", stockBearish);
+        SetOrUpdateBrush("Stock.Brush.Bearish.Dark", stockBearishDark);
     }
 }

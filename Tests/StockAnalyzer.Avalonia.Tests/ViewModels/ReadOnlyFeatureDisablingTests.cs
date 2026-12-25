@@ -208,7 +208,10 @@ public sealed class ReadOnlyFeatureDisablingTests
             var note = new Note(Guid.NewGuid(), "body", DateTime.Now, DateTime.Now);
             await noteRepository.CreateAsync(note);
             await timeline.RefreshAsync();
-            Assert.Empty(timeline.DisplayedNotes); // S5: in read-only mode the notes database is not read at all, so the timeline stays empty
+            // StorageAwareNoteReadConnectionFactory uses ReadOnlyNoteConnectionFactory when storage is read-only:
+            // an existing notes.db stays readable while all write/compose entrypoints remain blocked.
+            var readOnlyItem = Assert.Single(timeline.DisplayedNotes);
+            Assert.Equal(note.Id, readOnlyItem.Note.Id);
 
             // A card is built with the gate its timeline would hand it.
             Action<NoteTimelineItemViewModel> noOp = _ => { };

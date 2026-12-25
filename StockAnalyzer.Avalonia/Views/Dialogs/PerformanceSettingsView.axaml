@@ -24,7 +24,7 @@
         </Style>
     </UserControl.Styles>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="16" Margin="16">
 
             <TextBlock Text="{l:Localize Settings_Performance_Intro}"
@@ -43,7 +43,7 @@
                     Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Semantic.Warning}"
                     BorderThickness="1"
-                    CornerRadius="6"
+                    CornerRadius="4"
                     Padding="12">
                 <TextBlock Text="{Binding RestartBannerText}"
                            AutomationProperties.AutomationId="PerformanceSettings_RestartBanner"
@@ -65,7 +65,7 @@
                     Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Semantic.Warning}"
                     BorderThickness="1"
-                    CornerRadius="6"
+                    CornerRadius="4"
                     Padding="12">
                 <StackPanel Spacing="4">
                     <TextBlock Text="{l:Localize Settings_Performance_SoftWarningHeader}"
@@ -128,13 +128,13 @@
                         <Button Grid.Column="2"
                                 Content="{l:Localize Settings_Performance_SaveAsCustom}"
                                 Command="{Binding SaveAsNewCustomCommand}"
-                                Padding="12,6"
+                                Padding="12,4"
                                 AutomationProperties.AutomationId="PerformanceSettings_SaveAsCustom"/>
                         <Button Grid.Column="3"
                                 Content="{l:Localize Settings_Performance_DeleteCustom}"
                                 Command="{Binding DeleteSelectedCustomCommand}"
                                 IsEnabled="{Binding CanDeleteSelectedCustom}"
-                                Padding="12,6"
+                                Padding="12,4"
                                 AutomationProperties.AutomationId="PerformanceSettings_DeleteCustom"/>
                     </Grid>
                 </StackPanel>
@@ -164,7 +164,7 @@
                     </Grid>
 
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                        <StackPanel Spacing="2">
+                        <StackPanel Spacing="4">
                             <TextBlock Text="{l:Localize Settings_Performance_ReservedCores}" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding ReservedCoresHelpText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                         </StackPanel>
@@ -208,7 +208,7 @@
                                Foreground="{DynamicResource Brush.Accent.Primary}"/>
 
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                        <StackPanel Spacing="2">
+                        <StackPanel Spacing="4">
                             <TextBlock Text="{l:Localize Settings_Performance_MaxWorkingMemoryMiB}" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding WorkingMemoryHelpText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                         </StackPanel>
@@ -222,7 +222,7 @@
                     </Grid>
 
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                        <StackPanel Spacing="2">
+                        <StackPanel Spacing="4">
                             <TextBlock Text="{l:Localize Settings_Performance_MaxGpuCacheMiB}" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding GpuCacheHelpText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                         </StackPanel>
@@ -250,7 +250,7 @@
                                Foreground="{DynamicResource Brush.Accent.Primary}"/>
 
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                        <StackPanel Spacing="2">
+                        <StackPanel Spacing="4">
                             <TextBlock Text="{l:Localize Settings_Performance_ExpandedDslEnabled}" FontWeight="SemiBold"/>
                             <TextBlock Text="{l:Localize Settings_Performance_ExpandedDslHelp}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                         </StackPanel>
@@ -260,7 +260,7 @@
                                       AutomationProperties.AutomationId="PerformanceSettings_ExpandedDsl"/>
                     </Grid>
 
-                    <StackPanel Spacing="10" IsEnabled="{Binding IsExpandedDslControlsEnabled}">
+                    <StackPanel Spacing="12" IsEnabled="{Binding IsExpandedDslControlsEnabled}">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                             <TextBlock Text="{l:Localize Settings_Performance_DslMaxOps}" VerticalAlignment="Center" FontWeight="SemiBold"/>
                             <NumericUpDown Grid.Column="1" Classes="PerfInput"

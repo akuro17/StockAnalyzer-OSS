@@ -64,7 +64,8 @@
                  and extends past the card bottom into the 12px margin gap to seamlessly meet the next card's top edge -->
             <Border x:Name="ThreadBottomConnectorLine"
                     Width="2"
-                    Margin="0,36,0,-12"
+                    Margin="0,24,0,0"
+                    RenderTransform="translateY(12px)"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Stretch"
                     Background="{DynamicResource Brush.Border.Primary}"
@@ -73,14 +74,14 @@
             <!-- Circular action badge: 24x24 circle centered at Y=24 (aligning with card header bar) -->
             <Border x:Name="ThreadActionBadge"
                     Width="24" Height="24"
-                    CornerRadius="12"
+                    CornerRadius="8"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Top"
                     Margin="0,12,0,0"
                     IsVisible="{Binding HasThreadActionBadge}">
                 <Panel>
                     <!-- Normal Reply Badge (Blue background with white speech bubble) -->
-                    <Border CornerRadius="12"
+                    <Border CornerRadius="8"
                             Background="{DynamicResource Brush.Accent.Primary}"
                             IsVisible="{Binding !IsTombstoneBadge}">
                         <PathIcon Data="{Binding ThreadBadgeIconData}"
@@ -90,7 +91,7 @@
                     </Border>
 
                     <!-- Tombstone Badge (Secondary background with Delete icon) -->
-                    <Border CornerRadius="12"
+                    <Border CornerRadius="8"
                             Background="{DynamicResource Brush.Background.Secondary}"
                             BorderBrush="{DynamicResource Brush.Border}"
                             BorderThickness="1"
@@ -117,7 +118,7 @@
                 <Grid ColumnDefinitions="*,Auto">
                     <Border x:Name="TickerFrameBorder" Grid.Column="0" HorizontalAlignment="Left"
                             BorderBrush="{DynamicResource Brush.Border.Primary}"
-                            BorderThickness="1" CornerRadius="4" Padding="6,2"
+                            BorderThickness="1" CornerRadius="4" Padding="8,4"
                             IsVisible="{Binding Note.RelatedTicker, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                         <TextBlock x:Name="TickerTextBlock"
                                    Text="{Binding Note.RelatedTicker}"
@@ -191,7 +192,7 @@
                         IsVisible="{Binding IsQuote}"
                         BorderBrush="{DynamicResource Brush.Border.Primary}"
                         BorderThickness="1" CornerRadius="4" Padding="8">
-                    <StackPanel Spacing="2">
+                    <StackPanel Spacing="4">
                         <TextBlock Text="{Binding QuotedNotePreview.CreatedAt, StringFormat='yyyy/MM/dd HH:mm'}"
                                    IsVisible="{Binding HasQuotedNotePreview}"
                                    Foreground="{Binding BodyTextColor, Converter={x:Static conv:RawColorToBrushConverter.Instance}}"
@@ -237,7 +238,7 @@
                      the card's full content width regardless of how many thumbnails it actually held
                      (fix request: the frame "stretches to the card's right edge" instead of hugging its
                      content). HorizontalAlignment="Left" makes it size to its content instead. -->
-                <Border BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="6" Padding="12"
+                <Border x:Name="AttachmentThumbnailsBorder" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="4" Padding="12"
                         HorizontalAlignment="Left"
                         IsVisible="{Binding Note.AttachmentIds.Length, Converter={x:Static conv:NumericalConverters.IsGreaterThanZero}}">
                     <StackPanel Orientation="Horizontal" Spacing="12">

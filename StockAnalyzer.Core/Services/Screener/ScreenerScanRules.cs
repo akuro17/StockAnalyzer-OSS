@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Immutable;
 using System.Globalization;
+using System.Linq;
+using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Watchlist;
 
@@ -44,6 +48,30 @@ public sealed record ScreenerScanViolation(ScreenerUnavailableReason Reason, str
 /// </summary>
 public static class ScreenerScanRules
 {
+    /// <summary>Consumers that cannot supply comparison bars in side-frame mode must refuse the whole template.</summary>
+    public static ScreenerScanViolation? SideFrameTemplateViolation(ScreenerIndicatorTemplate template)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        var leaves = template.Entries.Where(entry => entry.IsEnabled)
+            .Select(entry => (IScreenerConditionNode)new ScreenerConditionLeaf(entry)).ToImmutableArray();
+        var condition = new ScreenerConditionTreeCondition(new ScreenerConditionGroup(LogicalOperator.And, leaves));
+        var requirement = ScreenerComparisonSymbols.Inspect(condition);
+        // A sort side can force this mode even if the template itself is daily.
+        return FirstViolation(condition, requirement) ?? (requirement.Symbols.Count > 0
+            ? new ScreenerScanViolation(ScreenerUnavailableReason.ComparisonWithOtherFrames, null)
+            : null);
+    }
+
+    /// <summary>The GUI comparison scan supplies all requested frames.</summary>
+    public static ScreenerScanViolation? GuiComparisonViolation(ScreenerComparisonRequirement requirement)
+    {
+        ArgumentNullException.ThrowIfNull(requirement);
+        if (requirement.SymbolRequiredSide is { } missing)
+            return new ScreenerScanViolation(ScreenerUnavailableReason.ComparisonSymbolRequired, missing.DisplayName);
+
+        return SymbolLimitViolation(requirement);
+    }
+
     /// <summary>
     /// The first rule <paramref name="condition"/> breaks, or null. <paramref name="requirement"/> is <see cref="ScreenerComparisonSymbols.Inspect(IScreeningCondition?)"/> of the
     /// same condition. Order: a two-symbol side off D1, a required symbol that is blank, a named symbol next to weekly or monthly sides, too many symbols.
@@ -71,6 +99,11 @@ public static class ScreenerScanRules
             return new ScreenerScanViolation(ScreenerUnavailableReason.ComparisonWithOtherFrames, null);
         }
 
+        return SymbolLimitViolation(requirement);
+    }
+
+    private static ScreenerScanViolation? SymbolLimitViolation(ScreenerComparisonRequirement requirement)
+    {
         if (requirement.Symbols.Count > WatchlistConstants.MaxRelativePerformanceTargets)
         {
             // The same most the chart aligns for the two-symbol indicators of one view.

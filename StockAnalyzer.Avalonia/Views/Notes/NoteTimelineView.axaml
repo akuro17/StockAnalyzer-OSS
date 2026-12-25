@@ -15,7 +15,7 @@
     <UserControl.Resources>
         <!-- Suggestion item template for Related Ticker AutoCompleteBox -->
         <DataTemplate x:Key="TickerSuggestionItemTemplate">
-            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,2">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,4">
                 <TextBlock Text="{Binding}"
                            FontWeight="Bold"
                            Foreground="{DynamicResource Brush.Semantic.Success}"
@@ -23,11 +23,11 @@
                 <TextBlock Grid.Column="1" Text="{l:Localize AddTicker_SymbolSeparator}" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center"/>
                 <TextBlock Grid.Column="2" Text="{l:Localize AddTicker_SymbolDescription}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}"/>
 
-                <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,1" CornerRadius="2" Margin="6,0">
+                <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,0" CornerRadius="4" Margin="8,0">
                     <TextBlock Text="{l:Localize AddTicker_MarketLabel}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontWeight="Bold"/>
                 </Border>
 
-                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2">
+                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4">
                     <Path Data="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z"
                           Fill="{DynamicResource Brush.Semantic.Success}" Width="10" Height="10" Stretch="Uniform" VerticalAlignment="Center"/>
                     <TextBlock Text="{l:Localize AddTicker_ValidLabel}" Foreground="{DynamicResource Brush.Semantic.Success}" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
@@ -80,14 +80,14 @@
                     <Button x:Name="NewTimelineNoteButton" Theme="{DynamicResource PrimaryButtonStyle}" Content="{l:Localize Note_NewNoteButton}"
                             Command="{Binding BeginCreateCommand}" ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"/>
                     <Grid ColumnDefinitions="*,*">
-                        <Button Grid.Column="0" Margin="0,0,3,0" Theme="{DynamicResource PrimaryButtonStyle}"
+                        <Button Grid.Column="0" Margin="0,0,4,0" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Command="{Binding OpenTrashCommand}" HorizontalAlignment="Stretch" ToolTip.Tip="{Binding TrashButtonToolTip}" ToolTip.ShowOnDisabled="True">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4">
                                 <PathIcon Data="{x:Static c:SharedIconGeometries.Delete}" Width="14" Height="14"/>
                                 <TextBlock Text="{Binding DeletedNotesCount}" FontSize="{DynamicResource DetailFontSize}" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button Grid.Column="1" Margin="3,0,0,0" Theme="{DynamicResource PrimaryButtonStyle}"
+                        <Button Grid.Column="1" Margin="4,0,0,0" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Command="{Binding OpenOrphanedFilesCommand}" HorizontalAlignment="Stretch" ToolTip.Tip="{Binding OrphanedButtonToolTip}" ToolTip.ShowOnDisabled="True">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4">
                                 <Grid Width="16" Height="14" VerticalAlignment="Center">
@@ -106,7 +106,7 @@
             <!-- Row 0: Aggregated Composer Controls at Top of Left Column (Shown when EditingNote != null) -->
             <Border Grid.Row="0" Classes="PremiumCard" Padding="8" Margin="0,0,0,8"
                     IsVisible="{Binding EditingNote, Converter={x:Static ObjectConverters.IsNotNull}}">
-                <StackPanel Spacing="6" DataContext="{Binding EditingNote}" x:DataType="vm:NoteEditorViewModel">
+                <StackPanel Spacing="8" DataContext="{Binding EditingNote}" x:DataType="vm:NoteEditorViewModel">
                     <!-- Ticker AutoCompleteBox (Full width) -->
                     <AutoCompleteBox Height="28" HorizontalAlignment="Stretch"
                                      TabIndex="2"
@@ -118,7 +118,7 @@
                                      SelectionChanged="RelatedTickerBox_SelectionChanged"
                                      BorderBrush="{DynamicResource Brush.Border}"
                                      BorderThickness="1"
-                                     CornerRadius="6">
+                                     CornerRadius="4">
                         <AutoCompleteBox.ItemTemplate>
                             <StaticResource ResourceKey="TickerSuggestionItemTemplate"/>
                         </AutoCompleteBox.ItemTemplate>
@@ -132,23 +132,23 @@
                                         Watermark="{l:Localize Note_CatalystDate_Watermark}"
                                         BorderBrush="{DynamicResource Brush.Border}"
                                         BorderThickness="1"
-                                        CornerRadius="6"/>
+                                        CornerRadius="4"/>
 
                     <!-- Row B: Action Buttons (Save, Cancel, Attach) -->
                     <Grid ColumnDefinitions="*,*,*">
-                        <Button Grid.Column="0" Margin="0,0,2,0" x:Name="SaveTimelineNoteButton" TabIndex="4" Theme="{DynamicResource PrimaryButtonStyle}"
+                        <Button Grid.Column="0" Margin="0,0,4,0" x:Name="SaveTimelineNoteButton" TabIndex="4" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Btn_Save}"
                                 Command="{Binding $parent[UserControl].((vm:NoteTimelineViewModel)DataContext).SaveEditCommand}"
                                 ToolTip.Tip="{Binding StorageDisabledToolTip}" ToolTip.ShowOnDisabled="True"
-                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
-                        <Button Grid.Column="1" Margin="2,0,2,0" x:Name="CancelTimelineNoteButton" TabIndex="5" Theme="{DynamicResource PrimaryButtonStyle}"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4"/>
+                        <Button Grid.Column="1" Margin="0,0,4,0" x:Name="CancelTimelineNoteButton" TabIndex="5" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Btn_Cancel}"
                                 Command="{Binding $parent[UserControl].((vm:NoteTimelineViewModel)DataContext).CancelEditCommand}"
-                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
-                        <Button Grid.Column="2" Margin="2,0,0,0" x:Name="AttachTimelineNoteButton" TabIndex="6" Theme="{DynamicResource PrimaryButtonStyle}"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4"/>
+                        <Button Grid.Column="2" Margin="0" x:Name="AttachTimelineNoteButton" TabIndex="6" Theme="{DynamicResource PrimaryButtonStyle}"
                                 Content="{l:Localize Note_AttachImageButton}"
                                 Click="AttachImageButton_Click"
-                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4,2"/>
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="4"/>
                     </Grid>
                 </StackPanel>
             </Border>
@@ -180,7 +180,7 @@
                         IsVisible="{Binding EditingNote, Converter={x:Static ObjectConverters.IsNotNull}}">
                     <ScrollViewer Theme="{StaticResource SidebarScrollViewerTheme}" AllowAutoHide="False"
                                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel Spacing="10" DataContext="{Binding EditingNote}" x:DataType="vm:NoteEditorViewModel">
+                        <StackPanel Spacing="8" DataContext="{Binding EditingNote}" x:DataType="vm:NoteEditorViewModel">
                             <!-- Multiline Body Editor (Occupies wide center column) -->
                             <TextBox x:Name="ComposeBodyTextBox" TabIndex="1"
                                      Text="{Binding Body}" Watermark="{l:Localize Note_ComposeBody_Watermark}"
@@ -210,9 +210,9 @@
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:PendingImageAttachment">
-                                                <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="6,4" Margin="0,0,6,6"
+                                                <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="8,4" Margin="0,0,8,8"
                                                         ToolTip.Tip="{Binding OriginalFileName}">
-                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
                                                         <Image Source="{Binding Preview}"
                                                                Width="{Binding $parent[ItemsControl].((vm:NoteEditorViewModel)DataContext).ThumbnailSizePixels}"
                                                                Height="{Binding $parent[ItemsControl].((vm:NoteEditorViewModel)DataContext).ThumbnailSizePixels}"
@@ -260,12 +260,12 @@
                       AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
         <Grid RowDefinitions="Auto,*">
             <!-- ROW 0: Unified Search & Filter Card -->
-            <Border Grid.Row="0" Classes="PremiumCard" Margin="4,0,0,8" Padding="10">
+            <Border Grid.Row="0" Classes="PremiumCard" Margin="4,0,0,8" Padding="12">
                 <StackPanel Spacing="8">
                     <Border x:Name="NotesReadOnlyBanner" IsVisible="{Binding !IsStorageWritable}"
                             Background="{DynamicResource Brush.Background.Secondary}"
                             BorderBrush="{DynamicResource Brush.Semantic.Warning}"
-                            BorderThickness="1" CornerRadius="4" Padding="8,6">
+                            BorderThickness="1" CornerRadius="4" Padding="8,4">
                         <TextBlock Text="{l:Localize Note_ReadOnlyBanner}" TextWrapping="Wrap"
                                    FontSize="{DynamicResource HelperFontSize}"
                                    Foreground="{DynamicResource Brush.Semantic.Warning}"/>
@@ -280,7 +280,7 @@
                                      SelectionChanged="SearchSuggestionBox_SelectionChanged"
                                      BorderBrush="{DynamicResource Brush.Border}"
                                      BorderThickness="1"
-                                     CornerRadius="6">
+                                     CornerRadius="4">
                         <AutoCompleteBox.ItemTemplate>
                             <StaticResource ResourceKey="SuggestionRowTemplate"/>
                         </AutoCompleteBox.ItemTemplate>
@@ -307,10 +307,10 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="x:String">
-                                <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="6,2" Margin="0,0,4,4">
+                                <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="8,4" Margin="0,0,4,4">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <TextBlock Text="{Binding}" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
-                                        <Button Content="{l:Localize Note_RemoveAttachmentButton_Symbol}" Padding="2,0"
+                                        <Button Content="{l:Localize Note_RemoveAttachmentButton_Symbol}" Padding="4,0"
                                                 Command="{Binding $parent[ItemsControl].((vm:NoteTimelineViewModel)DataContext).RemoveTickerFilterCommand}"
                                                 CommandParameter="{Binding}"/>
                                     </StackPanel>
@@ -322,14 +322,14 @@
             </Border>
 
             <!-- ROW 1: Upcoming Catalysts Stream Card -->
-            <Border Grid.Row="1" Classes="PremiumCard" Margin="4,0,0,0" Padding="10">
+            <Border Grid.Row="1" Classes="PremiumCard" Margin="4,0,0,0" Padding="12">
             <Grid RowDefinitions="Auto,Auto,*">
                 <!-- Sidebar Header -->
                 <Grid Grid.Row="0" ColumnDefinitions="Auto,*" Margin="0,0,0,8">
                     <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Calendar}" Width="16" Height="16"
                               Foreground="{DynamicResource Brush.Accent.Primary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBlock Grid.Column="1" Text="{l:Localize Note_UpcomingCatalysts_Title}"
-                               FontWeight="Bold" FontSize="{DynamicResource SubtitleFontSize}" VerticalAlignment="Center"/>
+                               FontWeight="Bold" FontSize="{DynamicResource BaseFontSize}" VerticalAlignment="Center"/>
                 </Grid>
 
                 <StackPanel Grid.Row="1" Spacing="4" Margin="0,0,0,8">
@@ -364,7 +364,7 @@
                                             Command="{Binding ChooseCommand}" CommandParameter="{Binding Date}"
                                             IsEnabled="{Binding CanSelect}" AutomationProperties.Name="{Binding Description}"
                                             ToolTip.Tip="{Binding Description}" HorizontalAlignment="Stretch"
-                                            HorizontalContentAlignment="Center" Padding="1,2" MinWidth="0">
+                                            HorizontalContentAlignment="Center" Padding="0,4" MinWidth="0">
                                         <Button.Styles>
                                             <Style Selector="Button.CatalystCalendarDay.catalystselected">
                                                 <Setter Property="Background" Value="{DynamicResource Brush.Accent.Muted}"/>
@@ -422,25 +422,25 @@
                                         Margin="0,0,0,8" Padding="0">
                                     <Border Background="{DynamicResource Brush.Background.Secondary}"
                                             BorderBrush="{DynamicResource Brush.Border}"
-                                            BorderThickness="1" CornerRadius="6" Padding="8">
+                                            BorderThickness="1" CornerRadius="4" Padding="8">
                                         <StackPanel Spacing="4">
                                             <!-- Header: Ticker, Date, Countdown badge -->
-                                            <StackPanel Spacing="3">
+                                            <StackPanel Spacing="4">
                                                 <!-- Ticker badge (when present) -->
                                                 <Border Background="{DynamicResource Brush.Background.Primary}"
-                                                        CornerRadius="4" Padding="4,1" HorizontalAlignment="Left"
+                                                        CornerRadius="4" Padding="4,0" HorizontalAlignment="Left"
                                                         IsVisible="{Binding Ticker, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                                                     <TextBlock Text="{Binding Ticker}" FontWeight="Bold" FontSize="{DynamicResource HelperFontSize}"
                                                                Foreground="{DynamicResource Brush.Semantic.Success}"/>
                                                 </Border>
 
                                                 <!-- Date and countdown badge side-by-side on same line -->
-                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding FormattedDate}"
                                                                FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"
                                                                VerticalAlignment="Center"/>
                                                     <Border Classes.urgent="{Binding IsUrgent}"
-                                                            Background="{DynamicResource Brush.Accent.Muted}" CornerRadius="4" Padding="6,2"
+                                                            Background="{DynamicResource Brush.Accent.Muted}" CornerRadius="4" Padding="8,0"
                                                             VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding CountdownText}" FontWeight="SemiBold"
                                                                    FontSize="{DynamicResource HelperFontSize}"

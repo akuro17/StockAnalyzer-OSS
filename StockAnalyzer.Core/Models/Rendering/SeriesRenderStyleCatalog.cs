@@ -220,6 +220,10 @@ public static class SeriesRenderStyleCatalog
             return SeriesPrimitiveType.Histogram;
         }
 
+        if (setting?.TypeEnum == IndicatorType.BoundaryBreakout &&
+            Indicators.Ohlcv.CoreBoundaryBreakoutIndicator.IsShapeSeries(seriesName))
+            return SeriesPrimitiveType.Histogram;
+
         if (setting?.TypeEnum == IndicatorType.Volume)
         {
             return SeriesPrimitiveType.Histogram;

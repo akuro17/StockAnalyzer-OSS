@@ -24,7 +24,7 @@
                             IsEnabled="{Binding DeletedNotes.Count, Converter={x:Static conv:NumericalConverters.IsGreaterThanZero}}"/>
                 </Border>
 
-                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
                     <ItemsControl ItemsSource="{Binding DeletedNotes}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:NoteTrashItemViewModel">
@@ -70,7 +70,7 @@
                            FontSize="{Binding BodyFontSize}"
                            IsVisible="{Binding OrphanedAttachmentFileNames.Count, Converter={x:Static conv:NumericalConverters.IsEqualToZero}}"/>
 
-                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
                     <ItemsControl ItemsSource="{Binding OrphanedAttachmentFileNames}">
                         <ItemsControl.ItemTemplate>
                             <!-- Items are plain strings with no ViewModel of their own, so BodyTextColor/

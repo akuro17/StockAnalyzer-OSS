@@ -59,7 +59,7 @@ internal interface IMcpTool
 
     /// <summary>
     /// Optional tool-specific guidance included in <c>LIMIT_EXCEEDED</c> hints when <c>MaxResponseTokens</c> is exceeded.
-    /// Every argument named here must exist in <see cref="InputSchemaJson"/>. Default is null (falls back to a generic hint).
+    /// Target arguments must exist in <see cref="InputSchemaJson"/>. Watchlist hints may also name explicitly qualified outer proxy options. Default is null (falls back to a generic hint).
     /// </summary>
     string? CompactUsageHint => null;
 
@@ -91,6 +91,10 @@ internal sealed record StagedToolResult(string StructuredJson, CompleteStagedToo
 /// They are governed by their opt-in flag alone: <c>--toolset</c> keeps them and an analysis cannot attach them to a discussion.
 /// </summary>
 internal interface IUserDataWriteTool : IMcpTool
+{
+}
+
+internal interface IWatchlistWriteTool : IUserDataWriteTool
 {
 }
 

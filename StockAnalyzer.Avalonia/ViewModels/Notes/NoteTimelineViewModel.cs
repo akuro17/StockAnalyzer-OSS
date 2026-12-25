@@ -2254,12 +2254,12 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             tombstoneIds = threadedOrder.TombstoneNoteIds;
             leafIds = threadedOrder.LeafNoteIds;
 
+            deletedNotesCount = await _noteQueryService.CountDeletedAsync(ct).ConfigureAwait(false);
+            var tags = await _noteQueryService.GetAllUsedHashtagsAsync(ct).ConfigureAwait(false);
+            availableHashtags = tags.ToList();
+
             if (shouldRefreshMetadata)
             {
-                deletedNotesCount = await _noteQueryService.CountDeletedAsync(ct).ConfigureAwait(false);
-                var tags = await _noteQueryService.GetAllUsedHashtagsAsync(ct).ConfigureAwait(false);
-                availableHashtags = tags.ToList();
-
                 var today = DateTime.Today;
                 var fromDate = DateOnly.FromDateTime(today.AddDays(_notesSettingsManager.UpcomingCatalystsPastDaysRetention));
                 try

@@ -36,20 +36,20 @@
                     <Border Grid.Column="1" Margin="20,0,0,0" Padding="16" 
                             Background="{DynamicResource Brush.Background.Primary}" CornerRadius="8"
                             BorderThickness="1" BorderBrush="{DynamicResource Brush.Border.Primary}">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="{l:Localize Allocation_Label_Sectors}" FontWeight="Bold" Margin="0,0,0,10"/>
+                        <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="{l:Localize Allocation_Label_Sectors}" FontWeight="Bold" Margin="0,0,0,8"/>
                                 <ItemsControl ItemsSource="{Binding SectorAllocations}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AllocationEntryViewModel">
                                             <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
-                                                <Border Grid.Column="0" Width="12" Height="12" CornerRadius="2" 
+                                                <Border Grid.Column="0" Width="12" Height="12" CornerRadius="4"
                                                         Background="{Binding Color, Converter={StaticResource RawColorToBrushConverter}}" 
                                                         Margin="0,0,8,0" VerticalAlignment="Center"/>
                                                 <TextBlock Grid.Column="1" Text="{Binding Category}" VerticalAlignment="Center" 
                                                            TextTrimming="CharacterEllipsis" FontSize="{DynamicResource DetailFontSize}"/>
                                                 <TextBlock Grid.Column="2" Text="{Binding DisplayPercentage}" FontWeight="SemiBold" 
-                                                           VerticalAlignment="Center" Margin="10,0,0,0" FontSize="{DynamicResource DetailFontSize}"
+                                                           VerticalAlignment="Center" Margin="8,0,0,0" FontSize="{DynamicResource DetailFontSize}"
                                                            FontFamily="MS Gothic, Courier New, monospace"/>
                                             </Grid>
                                         </DataTemplate>
@@ -70,19 +70,19 @@
                             Background="{DynamicResource Brush.Background.Primary}" CornerRadius="8"
                             BorderThickness="1" BorderBrush="{DynamicResource Brush.Border.Primary}"
                             VerticalAlignment="Stretch">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="{l:Localize Allocation_Label_AssetClasses}" FontWeight="Bold" Margin="0,0,0,10"/>
+                        <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="{l:Localize Allocation_Label_AssetClasses}" FontWeight="Bold" Margin="0,0,0,8"/>
                                 <ItemsControl ItemsSource="{Binding AssetAllocations}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AllocationEntryViewModel">
                                             <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
-                                                <Border Grid.Column="0" Width="12" Height="12" CornerRadius="2" 
+                                                <Border Grid.Column="0" Width="12" Height="12" CornerRadius="4"
                                                         Background="{Binding Color, Converter={StaticResource RawColorToBrushConverter}}" 
                                                         Margin="0,0,8,0" VerticalAlignment="Center"/>
                                                 <TextBlock Grid.Column="1" Text="{Binding Category}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}"/>
                                                 <TextBlock Grid.Column="2" Text="{Binding DisplayPercentage}" FontWeight="SemiBold" 
-                                                           VerticalAlignment="Center" Margin="10,0,0,0" FontSize="{DynamicResource DetailFontSize}"
+                                                           VerticalAlignment="Center" Margin="8,0,0,0" FontSize="{DynamicResource DetailFontSize}"
                                                            FontFamily="MS Gothic, Courier New, monospace"/>
                                             </Grid>
                                         </DataTemplate>
@@ -98,7 +98,7 @@
         <!-- Loading Overlay -->
         <Grid Grid.RowSpan="2" IsVisible="{Binding IsLoading}" Background="{DynamicResource Brush.Background.Secondary}" Opacity="0.5">
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                <ProgressBar IsIndeterminate="True" Width="200" Margin="0,0,0,10"/>
+                <ProgressBar IsIndeterminate="True" Width="200" Margin="0,0,0,8"/>
                 <TextBlock Text="{l:Localize Allocation_Status_Loading}" HorizontalAlignment="Center"/>
             </StackPanel>
         </Grid>

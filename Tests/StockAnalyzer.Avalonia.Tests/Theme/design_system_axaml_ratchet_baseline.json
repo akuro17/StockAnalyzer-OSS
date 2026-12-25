@@ -1,0 +1,1032 @@
+{
+  "App.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Assets/CalendarDatePickerIcon.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Assets/Colors.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Assets/ModernTheme.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Assets/StockStyles.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Assets/Styles.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Assets/TrainingGroupHeader.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/AllocationPanelView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Backtest/BacktestConfigurationView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Backtest/BacktestIndicatorSelectionView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Backtest/BacktestResultsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Backtest/BacktestTradingSignalView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Backtest/BacktestWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Chart/ChartView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Chart/FloatingStyleBar.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/AdvancedColorPicker.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/DrawingToolSidebar.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/FavoritesFloatingPalette.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/HelpTip.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/RunStatusStrip.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/SeasonalityMonthlyReturnsTableView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Controls/ToastOverlay.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/DataWindowView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/DetachedWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/AboutSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/AddTickerWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/AIPredictionsSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/BacktestMetricsColumnChooserWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/BacktestSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/BacktestTradeHistoryColumnChooserWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/BulkTagEditWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/AreaSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/CandlestickSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/DotSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/DrawingSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/HeikinAshiSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/KagiSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/LineSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/OhlcBarSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/PnfSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/RelativePerformanceSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/RenkoSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/ReverseWatchSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/Chart/ThreeLineBreakSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ChartGeneralSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ColorPickerDialog.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ColumnChooserWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ConditionGroupEditWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/DrawingSettingsDialog.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/DynamicPeriodDriverRegistrationWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/EditTickerNotesDialog.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/EditTransactionDialog.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ExportChartImageView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/FeatureChannelPickerView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/FilterSettingsWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/FilterTemplatePickerDialog.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/FontsSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/IndicatorPropertiesDialog.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/McpServerSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ModelExplainabilityView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/NotesSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/PairResearchSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/PerformanceSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/PlaceholderSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/PredictionModelsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/PythonSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/PythonSyncGuidanceWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/RlPlaybackView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ScatterAnalysisSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ScatterMetricRegistrationWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/SeasonalitySettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/SettingsWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/SourceIndicatorRegistrationWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/ThemeSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/TickersSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/TrainingResourceSettingsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/TrainingWizardWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Dialogs/UserTimeSeriesImportWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/DrawingObjectsView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/DrawingToolPresetView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/DslWorkbenchWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/HeatmapPanelView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/IndicatorRegistrationView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/IndicatorSettingsWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/LogViewerView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/MainWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/MultiSyncProgressWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Notes/NoteCardView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Notes/NoteDetailView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Notes/NoteTimelineView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Notes/NoteTrashView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Notes/NoteTrashWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/PortfolioRlWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/PortfolioSummaryView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/PredictionModelsWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/ReverseWatchCurveWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/RlPlaybackWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/RlTrainingWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/ScatterPlotView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/Screener/ScreenerConditionTreeView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/ScreenerWindow.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/SeasonalityChartView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  },
+  "Views/TickerListView.axaml": {
+    "Non4pxSpacing": 0,
+    "TwoPxExceptBorder": 0,
+    "InvalidCornerRadius": 0,
+    "MissingAllowAutoHideFalse": 0,
+    "ParentWindowClose": 0,
+    "UnscopedButtonStyle": 0,
+    "LiteralFontSize": 0,
+    "StaticResourceDynamicKey": 0
+  }
+}

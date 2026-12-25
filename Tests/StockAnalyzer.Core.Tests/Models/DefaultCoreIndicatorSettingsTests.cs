@@ -54,7 +54,8 @@ public class DefaultCoreIndicatorSettingsTests
         // + 2 PolynomialRegression + NonlinearRegression (disabled by default, DSL expansion run I-4).
         // + 5 OneSampleTTest + TwoSampleTTest + KsTwoSampleTest + MannWhitneyUTest + KlDivergence (disabled by default, DSL expansion run I-5).
         // + 6 SmcMarketStructureShift + SmcLiquiditySweep + SmcOrderBlock + SmcBreakerBlock + SmcFairValueGap + SmcInversionFvg (disabled by default, SMC suite). Canonical specification: ../../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md.
-        Assert.Equal(214, defaults.Count);
+        // + 4 PatternFlag OHLCV/Formation flags (WilliamsFractal + RsiFailureSwing + SpreadVolume + TripleReversal) + 15 OHLCV indicators (ThrustContinuity ... LiquidityMap).
+        Assert.Equal(233, defaults.Count);
     }
 
     [Fact]

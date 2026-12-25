@@ -409,13 +409,12 @@ public static class BacktestConditionValidator
         ValidateTwoSymbolSide(side, index, sideName);
     }
 
-    // A two-symbol indicator pairs the daily bars of both symbols, and without a comparison symbol only the types that then compare Price with Volume
-    // have a value. Another single-symbol side of the same condition may still use a weekly or monthly Frame.
+    // A named pair matches both instruments on its declared side frame; only the three correlation types also accept Price vs Volume.
     private static void ValidateTwoSymbolSide(BacktestConditionSide side, int index, string sideName)
     {
         string? refusal = BacktestComparisonRequests.FirstSideViolation(side.IndicatorType, side.Parameters, side.Frame) switch
         {
-            BacktestComparisonRule.DailyFrameOnly => BacktestComparisonRequests.DailyFrameOnlyMessage(side.IndicatorType, side.Frame!.Value),
+            BacktestComparisonRule.DailyFrameOnly => BacktestComparisonRequests.UnsupportedSideFrameMessage(side.IndicatorType, side.Frame!.Value),
             BacktestComparisonRule.SymbolRequired => BacktestComparisonRequests.SymbolRequiredMessage(side.IndicatorType),
             _ => null,
         };

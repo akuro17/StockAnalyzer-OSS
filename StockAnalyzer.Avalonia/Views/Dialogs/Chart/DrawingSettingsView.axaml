@@ -16,7 +16,7 @@
         <x:Double x:Key="DrawingModeComboBoxWidth">180</x:Double>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <!-- Section: Modifier Key Hints -->
@@ -45,7 +45,7 @@
                     <StackPanel Spacing="12">
                         <!-- Line Thickness -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_StrokeThickness}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_StrokeThickness_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -63,7 +63,7 @@
 
                         <!-- Default Drawing Color -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingDefaultColor}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingDefaultColor_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -74,7 +74,7 @@
 
                         <!-- Control Point Color (Red Circle) -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingHandleColor}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingHandleColor_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -85,7 +85,7 @@
 
                         <!-- Anchor Point Color -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingAnchorPointColor}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingAnchorPointColor_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -96,7 +96,7 @@
 
                         <!-- Drawing Text Font Size -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingFontSize}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingFontSize_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -114,7 +114,7 @@
 
                         <!-- Drawing Icon Font Size -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingIconFontSize}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingIconFontSize_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -143,7 +143,7 @@
                     <StackPanel Spacing="12">
                         <!-- Enable Smart Guides -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_SmartGuidesEnabled}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_SmartGuidesEnabled_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -154,7 +154,7 @@
 
                         <!-- Smart Guide Snap Distance -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_SmartGuideSnapThreshold}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_SmartGuideSnapThreshold_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -173,7 +173,7 @@
 
                         <!-- Control Point Hide Timeout -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_ControlPointHideTimeout}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_ControlPointHideTimeout_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -191,7 +191,7 @@
 
                         <!-- Drawing Tool Continuation Mode -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingToolContinuationMode}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingToolContinuationMode_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -208,7 +208,7 @@
 
                         <!-- Drawing Link Mode -->
                         <Grid ColumnDefinitions="*, Auto">
-                            <StackPanel Spacing="2">
+                            <StackPanel Spacing="4">
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingLinkMode}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Text="{l:Localize Settings_Chart_DrawingLinkMode_Desc}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" TextWrapping="Wrap"/>
                             </StackPanel>

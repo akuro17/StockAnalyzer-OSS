@@ -270,6 +270,14 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         CancellationToken cancellationToken,
         Func<string, TimeFrame, DateOnly, CancellationToken, Task<IReadOnlyList<CandleData>>>? loadOwnFrameComparisonAsync = null)
     {
+        bool needsFullHistory = requests.Any(r => ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum));
+        DateOnly? fullHistoryCutoff = endDate;
+        if (needsFullHistory && fullHistoryCutoff is null)
+        {
+            try { fullHistoryCutoff = await _loader.GetLatestDailyDateAsync(symbol, cancellationToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception) { /* No source cutoff: only indicators requiring verified history lack the proof. */ }
+        }
         bool reportPartial = completeBarsOnly is not null && TimeFrameAggregator.IsPeriodFrame(timeFrame);
         DateTime? referenceDate = reportPartial ? await _loader.ReferenceDateAsync(symbol, endDate, cancellationToken).ConfigureAwait(false) : null;
 
@@ -307,6 +315,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
             droppedLeadingBar = false;
             droppedPartialBar = true;
             windowEnd = effectiveEnd;
+            if (needsFullHistory) fullHistoryCutoff = effectiveEnd;
             if (loaded.Count == 0)
             {
                 throw new ToolException(
@@ -332,7 +341,9 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        await LoadOwnBarsAsync(symbol, requests, DateOnly.FromDateTime(loaded[^1].Timestamp), cancellationToken).ConfigureAwait(false);
+        await LoadOwnBarsAsync(symbol,
+            requests.Where(r => !ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum)).ToList(),
+            DateOnly.FromDateTime(loaded[^1].Timestamp), cancellationToken).ConfigureAwait(false);
 
         // The token is checked before each indicator starts (gateway and pipeline), so a call that has run out of time starts no further indicator. An indicator that is
         // already running is not interrupted (except HiddenMarkovModel, which observes the token; one fed through an indicator chain does not): the call is awaited, so that calculation
@@ -341,7 +352,23 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         var results = new Dictionary<string, IIndicatorResult>();
         if (ownBarRequests.Count > 0)
         {
-            Merge(results, await CalculateAsync(candles, ownBarRequests.Select(r => r.Settings).ToList(), secondary, timeFrame, windowEnd, cancellationToken).ConfigureAwait(false));
+            IReadOnlyList<CoreCandleData> input = candles;
+            if (timeFrame == TimeFrame.D1 && ownBarRequests.Any(r => r.Settings.TypeEnum is { } type && IndicatorTimeframePolicy.RequiresCanonicalDaily(type)))
+            {
+                // Lookback is the output window, not the beginning of cumulative GapRecovery state.
+                int probeCount = _limits.MaxCandlesPerRequest < int.MaxValue ? _limits.MaxCandlesPerRequest + 1 : int.MaxValue;
+                try
+                {
+                    var full = await _gateway.GetCandlesUpToAsync(symbol, TimeFrame.D1, DateOnly.FromDateTime(loaded[^1].Timestamp), probeCount, cancellationToken).ConfigureAwait(false);
+                    if (full.Count <= _limits.MaxCandlesPerRequest)
+                        input = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(candles, full.Select(ToCore).ToList(), timeFrame);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception) { /* No proof: the new item fails; independent legacy items retain their original input. */ }
+            }
+            if (ownBarRequests.Any(r => ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum)))
+                input = await LoadProvenFullHistoryAsync(symbol, timeFrame, fullHistoryCutoff, windowEnd, completeBarsOnly, input, cancellationToken).ConfigureAwait(false);
+            Merge(results, await CalculateAsync(input, ownBarRequests.Select(r => r.Settings).ToList(), secondary, timeFrame, windowEnd, cancellationToken).ConfigureAwait(false));
         }
 
         DateOnly dailyWindowEnd = windowEnd
@@ -352,9 +379,43 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         HashSet<(TimeFrame Frame, string Symbol)>? ownFrameExcluded = null;
         foreach (IGrouping<TimeFrame, RequestedIndicator> frame in requests.Where(r => r.OwnTimeFrame is not null).GroupBy(r => r.OwnTimeFrame!.Value))
         {
-            // Checkpoint between the calculations: a call cancelled meanwhile starts no further time frame.
+            // A same-frame chain must run on one pipeline input; otherwise the missing upstream silently falls back to raw price.
             cancellationToken.ThrowIfCancellationRequested();
-            List<CoreCandleData> frameCandles = frame.First().OwnBars!.Select(ToCore).ToList();
+            var verified = frame.Where(r => ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum)).ToList();
+            var ordinary = frame.Where(r => !ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum)).ToList();
+            List<CoreCandleData>? frameCandles = ordinary.Count == 0 ? null : ordinary[0].OwnBars!.Select(ToCore).ToList();
+            IReadOnlyList<CoreCandleData>? proven = null;
+            if (verified.Count > 0 && fullHistoryCutoff is { } cutoff)
+            {
+                int cap = _limits.MaxCandlesPerRequest;
+                try
+                {
+                    var bars = await _loader.LoadUpToAsync(symbol, frame.Key, cutoff, cap < int.MaxValue ? cap + 1 : cap, cancellationToken).ConfigureAwait(false);
+                    if (bars.Count > 0 && bars.Count <= cap)
+                    {
+                        foreach (var request in verified) request.OwnBars = bars;
+                        var full = bars.Select(ToCore).ToList();
+                        proven = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(full, full,
+                            _gateway, symbol, frame.Key, cutoff, completeBarsOnly);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception) { /* Without a proven history only the affected requests and their dependants fail. */ }
+            }
+
+            // The legacy request retains its original window and cutoff; share only the identical effective bars and cutoff.
+            bool shared = proven is not null && frameCandles is not null && dailyWindowEnd == fullHistoryCutoff
+                && frameCandles.Count == proven.Count && FullHistoryIndicatorInput<CoreCandleData>.IsExactSuffix(frameCandles, proven);
+            if (!shared)
+            {
+                if (proven is not null)
+                    Merge(results, await CalculateAsync(proven, verified.Select(r => r.Settings).ToList(), null, frame.Key, fullHistoryCutoff, cancellationToken).ConfigureAwait(false));
+                else
+                    foreach (var request in verified)
+                        results[request.Settings.Id] = IndicatorResult.Failure(FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(request.Settings.TypeEnum));
+                if (frameCandles is null) continue;
+            }
+
             List<string> frameComparisonSymbols = CollectComparisonSymbols(frame);
             Dictionary<string, IReadOnlyList<CoreCandleData?>>? frameSecondary = null;
             if (frameComparisonSymbols.Count > 0)
@@ -364,7 +425,7 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
                 {
                     if (SymbolHelper.IsSameSymbol(compSym, symbol))
                     {
-                        frameSecondary[compSym] = frameCandles.Select(b => (CoreCandleData?)b).ToList();
+                        frameSecondary[compSym] = frameCandles!.Select(b => (CoreCandleData?)b).ToList();
                         continue;
                     }
 
@@ -383,7 +444,16 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
                 }
             }
 
-            Merge(results, await CalculateAsync(frameCandles, frame.Select(r => r.Settings).ToList(), frameSecondary, frame.Key, dailyWindowEnd, cancellationToken).ConfigureAwait(false));
+            // If the inputs could not be shared, retain the strict settings in the ordinary calculation so the
+            // pipeline rejects their dependants transitively. Keep the authoritative strict results above.
+            var part = await CalculateAsync(shared ? proven! : frameCandles!,
+                frame.Select(r => !shared && ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum) ? r.Settings.Snapshot() : r.Settings).ToList(),
+                frameSecondary, frame.Key, dailyWindowEnd, cancellationToken).ConfigureAwait(false);
+            if (shared)
+                Merge(results, part);
+            else
+                foreach (var request in ordinary)
+                    if (part.TryGetValue(request.Settings.Id, out var result)) results[request.Settings.Id] = result;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -394,6 +464,24 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
     /// One calculation through the gateway. A gateway that checks the token between indicators gets it; any other gateway (a fake, a wrapper) is called as before,
     /// so the call then runs every indicator once it has started.
     /// </summary>
+    private async Task<IReadOnlyList<CoreCandleData>> LoadProvenFullHistoryAsync(string symbol, TimeFrame frame,
+        DateOnly? sourceCutoff, DateOnly? calculationCutoff, bool? completeBarsOnly,
+        IReadOnlyList<CoreCandleData> window, CancellationToken token)
+    {
+        if (sourceCutoff is not { } cutoff) return window;
+        int cap = _limits.MaxCandlesPerRequest;
+        try
+        {
+            var history = await _loader.LoadUpToAsync(symbol, frame, cutoff, cap < int.MaxValue ? cap + 1 : cap, token).ConfigureAwait(false);
+            if (history.Count <= cap)
+                return FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window, history.Select(ToCore).ToList(),
+                    _gateway, symbol, frame, calculationCutoff, completeBarsOnly, cutoff);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception) { /* Missing full history rejects only the affected indicator. */ }
+        return window;
+    }
+
     private Task<Dictionary<string, IIndicatorResult>> CalculateAsync(
         IReadOnlyList<CoreCandleData> candles,
         IReadOnlyList<CoreIndicatorSettings> settings,

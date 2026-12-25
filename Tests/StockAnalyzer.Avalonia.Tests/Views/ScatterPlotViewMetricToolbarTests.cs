@@ -183,8 +183,8 @@ public sealed class ScatterPlotViewMetricToolbarTests
             Assert.Equal(32, gear.Bounds.Height, 0.5);
             Assert.True(window.TryFindResource("SecondaryButtonStyle", window.ActualThemeVariant, out object? secondary));
             Assert.Same(secondary, gear.Theme);
-            Assert.True(window.TryFindResource("Brush.Button.Text", window.ActualThemeVariant, out object? buttonText));
-            Assert.Equal(((global::Avalonia.Media.ISolidColorBrush)buttonText!).Color, ((global::Avalonia.Media.ISolidColorBrush)gear.Foreground!).Color);
+            Assert.True(window.TryFindResource("Brush.Text.Primary", window.ActualThemeVariant, out object? primaryText));
+            Assert.Equal(((global::Avalonia.Media.ISolidColorBrush)primaryText!).Color, ((global::Avalonia.Media.ISolidColorBrush)gear.Foreground!).Color);
             Assert.Same(vm.OpenMetricRegistrationCommand, gear.Command);
             Assert.False(string.IsNullOrWhiteSpace(ToolTip.GetTip(gear)?.ToString()));
         }

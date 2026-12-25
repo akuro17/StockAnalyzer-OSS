@@ -47,6 +47,10 @@ public sealed class BacktestInput
     /// </summary>
     public BacktestComparisonData? ComparisonData { get; }
 
+    // Set only when the preparation service loaded canonical D1 and kept its complete prefix.
+    // Reconstructed/replaced BacktestInput instances do not inherit this evidence.
+    internal bool CanonicalDailyPrepared { get; init; }
+
     public BacktestInput(
         ImmutableArray<CandleData> bars,
         string symbol,

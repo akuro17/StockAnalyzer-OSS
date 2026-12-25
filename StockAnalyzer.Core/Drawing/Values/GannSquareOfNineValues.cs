@@ -36,7 +36,7 @@ public static class GannSquareOfNineValues
 
         for (int i = 0; i < FactorsArray.Length; i++)
         {
-            if (IndicatorCalculationHelper.ToDecimalOrNull(Math.Pow(baseSqrt + FactorsArray[i], 2)) is { } priceUp)
+            if (Level(baseSqrt, FactorsArray[i]) is { } priceUp)
             {
                 values.Add(new DrawingCalculatedValue($"Res_{LabelsArray[i]}", $"Resistance +{LabelsArray[i]}", priceUp, string.Create(DrawingValueFormat.Culture, $"{priceUp:F3}"), color));
             }
@@ -44,14 +44,28 @@ public static class GannSquareOfNineValues
 
         for (int i = 0; i < FactorsArray.Length; i++)
         {
-            double sqrtDown = baseSqrt - FactorsArray[i];
-            if (sqrtDown > 0 && IndicatorCalculationHelper.ToDecimalOrNull(Math.Pow(sqrtDown, 2)) is { } priceDown)
+            if (Lower(baseSqrt, FactorsArray[i]) is { } priceDown)
             {
                 values.Add(new DrawingCalculatedValue($"Sup_{LabelsArray[i]}", $"Support -{LabelsArray[i]}", priceDown, string.Create(DrawingValueFormat.Culture, $"{priceDown:F3}"), SupportColor));
             }
         }
 
         return values;
+    }
+
+    // The drawing and the causal indicator share exactly one narrowing and the original Pow order.
+    private static decimal? Level(double root, double offset) =>
+        IndicatorCalculationHelper.ToDecimalOrNull(Math.Pow(root + offset, 2));
+
+    private static decimal? Lower(double root, double offset) =>
+        root - offset > 0 ? Level(root, -offset) : null;
+
+    internal static (decimal? Up, decimal? Down) SingleLevel(decimal price, int step)
+    {
+        if (step < 1 || step > Factors.Length) throw new ArgumentOutOfRangeException(nameof(step));
+        if (price < 0m) return default;
+        double root = Math.Sqrt((double)price), offset = Factors[step - 1];
+        return (Level(root, offset), Lower(root, offset));
     }
 
     /// <summary>The colour the support items have always had (Material blue 500).</summary>

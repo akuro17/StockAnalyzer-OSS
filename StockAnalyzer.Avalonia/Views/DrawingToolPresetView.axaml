@@ -30,8 +30,8 @@
             <Setter Property="Background" Value="{DynamicResource Brush.Background.Secondary}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="12,8"/>
         </Style>
     </UserControl.Styles>
 
@@ -69,7 +69,7 @@
                 <!-- Pin Toggle Button -->
                 <ToggleButton Grid.Column="3"
                               Width="26" Height="26"
-                              Padding="3"
+                              Padding="4"
                               CornerRadius="4"
                               IsChecked="{Binding IsPinned, Mode=TwoWay}"
                               ToolTip.Tip="{Binding PinButtonToolTip}"
@@ -101,7 +101,7 @@
                            FontSize="{DynamicResource HelperFontSize}"
                            Foreground="{DynamicResource Brush.Text.Tertiary}"
                            TextWrapping="Wrap"
-                           Margin="4,6"
+                           Margin="4,8"
                            IsVisible="{Binding !HasConfigurableActiveTool}"/>
 
                 <!-- Configurable Tool Property Editors -->
@@ -110,13 +110,13 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
                               IsVisible="{Binding HasConfigurableActiveTool}">
-                    <StackPanel Spacing="10" Margin="0,0,4,0">
+                    <StackPanel Spacing="12" Margin="0,0,4,0">
                         <!-- Section: General Settings -->
                         <TextBlock Text="{l:Localize Objects_ToolPreset_General}"
                                    FontWeight="SemiBold"
                                    FontSize="{DynamicResource DetailFontSize}"
                                    Foreground="{DynamicResource Brush.Text.Secondary}"
-                                   Margin="0,2,0,0"/>
+                                   Margin="0,4,0,0"/>
 
                         <!-- Common Style Controls inside SettingsCard -->
                         <Border Classes="SettingsCard">
@@ -127,13 +127,13 @@
                                            FontSize="{DynamicResource DetailFontSize}"
                                            Foreground="{DynamicResource Brush.Text.Secondary}"
                                            VerticalAlignment="Center"
-                                           Margin="0,0,8,6"/>
+                                           Margin="0,0,8,8"/>
                                 <ColorPicker Grid.Row="0" Grid.Column="1"
                                              Color="{Binding ActiveToolPresetColor, Mode=TwoWay}"
                                              Width="{StaticResource SettingColorWidth}"
                                              Height="{StaticResource SettingColorHeight}"
                                              HorizontalAlignment="Left"
-                                             Margin="0,0,0,6"/>
+                                             Margin="0,0,0,8"/>
 
                                 <!-- Row 1: Line Thickness -->
                                 <TextBlock Grid.Row="1" Grid.Column="0"
@@ -141,11 +141,11 @@
                                            FontSize="{DynamicResource DetailFontSize}"
                                            Foreground="{DynamicResource Brush.Text.Secondary}"
                                            VerticalAlignment="Center"
-                                           Margin="0,0,8,6"
+                                           Margin="0,0,8,8"
                                            IsVisible="{Binding IsActiveToolThicknessSupported}"/>
                                 <Grid Grid.Row="1" Grid.Column="1"
                                       ColumnDefinitions="*,Auto"
-                                      Margin="0,0,0,6"
+                                      Margin="0,0,0,8"
                                       IsVisible="{Binding IsActiveToolThicknessSupported}">
                                     <Slider Grid.Column="0"
                                             Minimum="0.5" Maximum="10.0"
@@ -157,7 +157,7 @@
                                                FontSize="{DynamicResource HelperFontSize}"
                                                Foreground="{DynamicResource Brush.Text.Primary}"
                                                VerticalAlignment="Center"
-                                               Margin="6,0,0,0" Width="36"/>
+                                               Margin="8,0,0,0" Width="36"/>
                                 </Grid>
 
                                 <!-- Row 2: Stroke Style -->
@@ -181,12 +181,12 @@
                         </Border>
 
                         <!-- Section: Specific Settings (Direct in-preset editing for active tool's specific parameters) -->
-                        <StackPanel Spacing="6" IsVisible="{Binding HasActiveToolSpecificSettings}" Margin="0,4,0,0">
+                        <StackPanel Spacing="8" IsVisible="{Binding HasActiveToolSpecificSettings}" Margin="0,4,0,0">
                             <TextBlock Text="{l:Localize Objects_ToolPreset_Specific}"
                                        FontWeight="SemiBold"
                                        FontSize="{DynamicResource DetailFontSize}"
                                        Foreground="{DynamicResource Brush.Text.Secondary}"
-                                       Margin="0,2,0,0"/>
+                                       Margin="0,4,0,0"/>
 
                             <!-- Dynamic Tool-Specific Parameter Controls (Direct in-preset editing) -->
                             <controls:DynamicDrawingSettingsView

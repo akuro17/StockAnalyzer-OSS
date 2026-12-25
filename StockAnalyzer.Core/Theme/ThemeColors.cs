@@ -9,6 +9,36 @@ namespace StockAnalyzer.Core.Theme;
 /// </summary>
 public record ThemeColors
 {
+    /// <summary>Default warning text color on a dark shell (matches the Dark warning semantic color).</summary>
+    public static readonly IndicatorColor DefaultWarningTextDark = IndicatorColor.FromUInt(0xFFFFC107);
+
+    /// <summary>Default warning text color on a light shell (matches the Light warning semantic color, WCAG AA >= 4.5:1 across all light surfaces).</summary>
+    public static readonly IndicatorColor DefaultWarningTextLight = IndicatorColor.FromUInt(0xFF8A5A00);
+
+    // Declared before Light and Dark because C# initializes static readonly fields in textual order.
+    private static readonly IndicatorColor DefaultShellBackgroundSecondaryDark = IndicatorColor.FromUInt(0xFF181A20);
+    private static readonly IndicatorColor DefaultShellBackgroundSecondaryLight = IndicatorColor.FromUInt(0xFFF0F0F0);
+    private static readonly IndicatorColor DefaultShellBackgroundTertiaryDark = IndicatorColor.FromUInt(0xFF181A20);
+    private static readonly IndicatorColor DefaultShellBackgroundTertiaryLight = IndicatorColor.FromUInt(0xFFF0F0F0);
+    private static readonly IndicatorColor DefaultShellBackgroundHoverDark = IndicatorColor.FromUInt(0xFF363A45);
+    private static readonly IndicatorColor DefaultShellBackgroundHoverLight = IndicatorColor.FromUInt(0xFFE0E3EB);
+    private static readonly IndicatorColor DefaultShellTertiaryTextDark = IndicatorColor.FromUInt(0xFFA0A0A0);
+    private static readonly IndicatorColor DefaultShellTertiaryTextLight = IndicatorColor.FromUInt(0xFF5E6771);
+    private static readonly IndicatorColor DefaultShellDisabledTextDark = IndicatorColor.FromUInt(0xFF757982);
+    private static readonly IndicatorColor DefaultShellDisabledTextLight = IndicatorColor.FromUInt(0xFF808892);
+    private static readonly IndicatorColor DefaultShellAccentSecondaryDark = IndicatorColor.FromUInt(0xFF7B9EFF);
+    private static readonly IndicatorColor DefaultShellAccentSecondaryLight = IndicatorColor.FromUInt(0xFF005A9E);
+    private static readonly IndicatorColor DefaultShellAccentHoverDark = IndicatorColor.FromUInt(0xFF8AA8FF);
+    private static readonly IndicatorColor DefaultShellAccentHoverLight = IndicatorColor.FromUInt(0xFF1476B8);
+    private static readonly IndicatorColor DefaultShellBorderFocusDark = IndicatorColor.FromUInt(0xFF648CFF);
+    private static readonly IndicatorColor DefaultShellBorderFocusLight = IndicatorColor.FromUInt(0xFF007ACC);
+    private static readonly IndicatorColor DefaultShellBorderControlDark = IndicatorColor.FromUInt(0xFF737782);
+    private static readonly IndicatorColor DefaultShellBorderControlLight = IndicatorColor.FromUInt(0xFF858B92);
+    private static readonly IndicatorColor DefaultButtonInactiveBackground = IndicatorColor.FromUInt(0xFF5F5F5F);
+    private static readonly IndicatorColor DefaultButtonInactiveHover = IndicatorColor.FromUInt(0xFF707070);
+    private static readonly IndicatorColor DefaultShellInfoDark = IndicatorColor.FromUInt(0xFF299AF3);
+    private static readonly IndicatorColor DefaultShellInfoLight = IndicatorColor.FromUInt(0xFF0969DA);
+
     public static readonly ThemeColors Light = new ThemeColors
     {
         ChartBackground = IndicatorColor.FromUInt(0xFFF0F0F0),
@@ -24,22 +54,35 @@ public record ThemeColors
         BearishWick = IndicatorColor.FromUInt(0xFFC62828),
         VolumeUp = IndicatorColor.FromUInt(0xFF388E3C),
         VolumeDown = IndicatorColor.FromUInt(0xFFC62828),
-        SemanticPlus = IndicatorColor.FromUInt(0xFF388E3C),
+        SemanticPlus = IndicatorColor.FromUInt(0xFF317C35),
         SemanticMinus = IndicatorColor.FromUInt(0xFFC62828),
         SemanticNeutral = IndicatorColor.FromUInt(0xFF1F2328),
 
         // Shell Colors
-        ShellBackground = IndicatorColor.FromUInt(0xFFFFFFFF),
+        ShellBackground = IndicatorColor.FromUInt(0xFFF0F0F0),
+        ShellBackgroundSecondary = DefaultShellBackgroundSecondaryLight,
+        ShellBackgroundTertiary = DefaultShellBackgroundTertiaryLight,
+        ShellBackgroundHover = DefaultShellBackgroundHoverLight,
         ShellText = IndicatorColor.FromUInt(0xFF1F2328),
         ShellSecondaryText = IndicatorColor.FromUInt(0xFF656D76),
-        ShellAccent = IndicatorColor.FromUInt(0xFF007ACC),
+        ShellTertiaryText = DefaultShellTertiaryTextLight,
+        ShellDisabledText = DefaultShellDisabledTextLight,
+        ShellAccent = IndicatorColor.FromUInt(0xFF0070BC),
+        ShellAccentSecondary = DefaultShellAccentSecondaryLight,
+        ShellAccentHover = DefaultShellAccentHoverLight,
         ShellBorder = IndicatorColor.FromUInt(0xFFD0D7DE),
+        ShellBorderFocus = DefaultShellBorderFocusLight,
+        ShellBorderControl = DefaultShellBorderControlLight,
+        ShellWarningText = DefaultWarningTextLight,
+        ShellInfo = DefaultShellInfoLight,
 
         // Button Colors
         ButtonBackground = IndicatorColor.FromUInt(0xFF007ACC),
         ButtonText = IndicatorColor.FromUInt(0xFFFFFFFF),
-        ButtonHover = IndicatorColor.FromUInt(0xFF1C97EA),
+        ButtonHover = IndicatorColor.FromUInt(0xFF177BBF),
         ButtonPressed = IndicatorColor.FromUInt(0xFF005A9E),
+        ButtonInactiveBackground = DefaultButtonInactiveBackground,
+        ButtonInactiveHover = DefaultButtonInactiveHover,
 
         // Control Surface Colors
         ControlBackground = IndicatorColor.FromUInt(0xFFF3F4F6),
@@ -53,7 +96,7 @@ public record ThemeColors
     {
         ChartBackground = IndicatorColor.FromUInt(0xFF181A20),
         GridLine = IndicatorColor.FromUInt(0xFF2A2E39),
-        AxisText = IndicatorColor.FromUInt(0xFF787B86),
+        AxisText = IndicatorColor.FromUInt(0xFF7F828C),
         Crosshair = IndicatorColor.FromUInt(0xFF758696),
         CrosshairLineAlpha = IndicatorColor.FromArgb(0xA0, 0x75, 0x86, 0x96),
         CrosshairText = IndicatorColor.FromRgb(0x75, 0x86, 0x96),
@@ -65,7 +108,7 @@ public record ThemeColors
         VolumeUp = IndicatorColor.FromUInt(0xFF4CAF50),
         VolumeDown = IndicatorColor.FromUInt(0xFFF44336),
         SemanticPlus = IndicatorColor.FromUInt(0xFF4CAF50),
-        SemanticMinus = IndicatorColor.FromUInt(0xFFF44336),
+        SemanticMinus = IndicatorColor.FromUInt(0xFFF6665B),
         SemanticNeutral = IndicatorColor.FromUInt(0xFFE0E0E0),
         HeaderBackground = IndicatorColor.FromArgb(180, 30, 30, 30),
         VolumeProfileBorder = IndicatorColor.FromArgb(100, 200, 200, 200),
@@ -73,16 +116,29 @@ public record ThemeColors
 
         // Shell Colors
         ShellBackground = IndicatorColor.FromUInt(0xFF181A20),
+        ShellBackgroundSecondary = DefaultShellBackgroundSecondaryDark,
+        ShellBackgroundTertiary = DefaultShellBackgroundTertiaryDark,
+        ShellBackgroundHover = DefaultShellBackgroundHoverDark,
         ShellText = IndicatorColor.FromUInt(0xFFE0E0E0),
         ShellSecondaryText = IndicatorColor.FromUInt(0xFFBAC2CE),
-        ShellAccent = IndicatorColor.FromUInt(0xFF648CFF),
+        ShellTertiaryText = DefaultShellTertiaryTextDark,
+        ShellDisabledText = DefaultShellDisabledTextDark,
+        ShellAccent = IndicatorColor.FromUInt(0xFF698FFF),
+        ShellAccentSecondary = DefaultShellAccentSecondaryDark,
+        ShellAccentHover = DefaultShellAccentHoverDark,
         ShellBorder = IndicatorColor.FromUInt(0xFF363A45),
+        ShellBorderFocus = DefaultShellBorderFocusDark,
+        ShellBorderControl = DefaultShellBorderControlDark,
+        ShellWarningText = DefaultWarningTextDark,
+        ShellInfo = DefaultShellInfoDark,
 
         // Button Colors
         ButtonBackground = IndicatorColor.FromUInt(0xFF2D64F0),
         ButtonText = IndicatorColor.FromUInt(0xFFF5F5FF),
-        ButtonHover = IndicatorColor.FromUInt(0xFF5082FF),
+        ButtonHover = IndicatorColor.FromUInt(0xFF426BD3),
         ButtonPressed = IndicatorColor.FromUInt(0xFF234BC8),
+        ButtonInactiveBackground = DefaultButtonInactiveBackground,
+        ButtonInactiveHover = DefaultButtonInactiveHover,
 
         // Control Surface Colors
         ControlBackground = IndicatorColor.FromUInt(0xFF252930),
@@ -162,13 +218,19 @@ public record ThemeColors
     public IndicatorColor ShellText { get; init; } = IndicatorColor.FromUInt(0xFFE0E0E0);
     public IndicatorColor ShellSecondaryText { get; init; } = IndicatorColor.FromUInt(0xFFBAC2CE);
 
-    /// <summary>Default warning text color on a dark shell (matches the Dark warning semantic color).</summary>
-    public static readonly IndicatorColor DefaultWarningTextDark = IndicatorColor.FromUInt(0xFFFFC107);
-
-    /// <summary>Default warning text color on a light shell (matches the Light warning semantic color).</summary>
-    public static readonly IndicatorColor DefaultWarningTextLight = IndicatorColor.FromUInt(0xFF9A6700);
-
     private readonly IndicatorColor? _shellWarningText;
+    private readonly IndicatorColor? _shellBackgroundSecondary;
+    private readonly IndicatorColor? _shellBackgroundTertiary;
+    private readonly IndicatorColor? _shellBackgroundHover;
+    private readonly IndicatorColor? _shellTertiaryText;
+    private readonly IndicatorColor? _shellDisabledText;
+    private readonly IndicatorColor? _shellAccentSecondary;
+    private readonly IndicatorColor? _shellAccentHover;
+    private readonly IndicatorColor? _shellBorderFocus;
+    private readonly IndicatorColor? _shellBorderControl;
+    private readonly IndicatorColor? _buttonInactiveBackground;
+    private readonly IndicatorColor? _buttonInactiveHover;
+    private readonly IndicatorColor? _shellInfo;
 
     /// <summary>
     /// Text color of warning and caution messages. When no value is stored (a theme file written before this item existed)
@@ -178,6 +240,78 @@ public record ThemeColors
     {
         get => _shellWarningText ?? (IsDark ? DefaultWarningTextDark : DefaultWarningTextLight);
         init => _shellWarningText = value;
+    }
+
+    public IndicatorColor ShellBackgroundSecondary
+    {
+        get => _shellBackgroundSecondary ?? (IsDark ? DefaultShellBackgroundSecondaryDark : DefaultShellBackgroundSecondaryLight);
+        init => _shellBackgroundSecondary = value;
+    }
+
+    public IndicatorColor ShellBackgroundTertiary
+    {
+        get => _shellBackgroundTertiary ?? (IsDark ? DefaultShellBackgroundTertiaryDark : DefaultShellBackgroundTertiaryLight);
+        init => _shellBackgroundTertiary = value;
+    }
+
+    public IndicatorColor ShellBackgroundHover
+    {
+        get => _shellBackgroundHover ?? (IsDark ? DefaultShellBackgroundHoverDark : DefaultShellBackgroundHoverLight);
+        init => _shellBackgroundHover = value;
+    }
+
+    public IndicatorColor ShellTertiaryText
+    {
+        get => _shellTertiaryText ?? (IsDark ? DefaultShellTertiaryTextDark : DefaultShellTertiaryTextLight);
+        init => _shellTertiaryText = value;
+    }
+
+    public IndicatorColor ShellDisabledText
+    {
+        get => _shellDisabledText ?? (IsDark ? DefaultShellDisabledTextDark : DefaultShellDisabledTextLight);
+        init => _shellDisabledText = value;
+    }
+
+    public IndicatorColor ShellAccentSecondary
+    {
+        get => _shellAccentSecondary ?? (IsDark ? DefaultShellAccentSecondaryDark : DefaultShellAccentSecondaryLight);
+        init => _shellAccentSecondary = value;
+    }
+
+    public IndicatorColor ShellAccentHover
+    {
+        get => _shellAccentHover ?? (IsDark ? DefaultShellAccentHoverDark : DefaultShellAccentHoverLight);
+        init => _shellAccentHover = value;
+    }
+
+    public IndicatorColor ShellBorderFocus
+    {
+        get => _shellBorderFocus ?? (IsDark ? DefaultShellBorderFocusDark : DefaultShellBorderFocusLight);
+        init => _shellBorderFocus = value;
+    }
+
+    public IndicatorColor ShellBorderControl
+    {
+        get => _shellBorderControl ?? (IsDark ? DefaultShellBorderControlDark : DefaultShellBorderControlLight);
+        init => _shellBorderControl = value;
+    }
+
+    public IndicatorColor ButtonInactiveBackground
+    {
+        get => _buttonInactiveBackground ?? DefaultButtonInactiveBackground;
+        init => _buttonInactiveBackground = value;
+    }
+
+    public IndicatorColor ButtonInactiveHover
+    {
+        get => _buttonInactiveHover ?? DefaultButtonInactiveHover;
+        init => _buttonInactiveHover = value;
+    }
+
+    public IndicatorColor ShellInfo
+    {
+        get => _shellInfo ?? (IsDark ? DefaultShellInfoDark : DefaultShellInfoLight);
+        init => _shellInfo = value;
     }
 
     public IndicatorColor ShellAccent { get; init; } = IndicatorColor.FromUInt(0xFF007ACC);
@@ -243,8 +377,8 @@ public record ThemeColors
 
     public IndicatorColor GetSemanticColor(SemanticRole role) => role switch
     {
-        SemanticRole.Bullish => SemanticPlus,
-        SemanticRole.Bearish => SemanticMinus,
+        SemanticRole.Bullish => Bullish,
+        SemanticRole.Bearish => Bearish,
         SemanticRole.Neutral => SemanticNeutral,
         SemanticRole.Support => GeometricSupportLine,
         SemanticRole.Resistance => GeometricResistanceLine,

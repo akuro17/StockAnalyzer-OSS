@@ -48,8 +48,15 @@ public class PatternFlagHistoryConvergenceTests
                 .Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
             CoreCandleData[] tail = whole.Skip(WholeSeriesBars - LoadedBars).ToArray();
 
-            IIndicatorResult fullResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!.Calculate(whole);
-            IIndicatorResult tailResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!.Calculate(tail);
+            IReadOnlyList<CoreCandleData> wholeInput = IndicatorTimeframePolicy.RequiresCanonicalDaily(type)
+                ? CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(whole, whole, TimeFrame.D1)
+                : whole;
+            IReadOnlyList<CoreCandleData> tailInput = IndicatorTimeframePolicy.RequiresCanonicalDaily(type)
+                ? CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(tail, tail, TimeFrame.D1)
+                : tail;
+
+            IIndicatorResult fullResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!.Calculate(wholeInput);
+            IIndicatorResult tailResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!.Calculate(tailInput);
 
             foreach (string series in new[] { IndicatorResult.MainSeriesName, IndicatorSeriesNames.PatternDirection }.Where(fullResult.HasSeries))
             {
@@ -72,6 +79,29 @@ public class PatternFlagHistoryConvergenceTests
 
             IIndicatorResult fullResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!.Calculate(combined);
             IIndicatorResult tailResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!.Calculate(tail);
+            var expected = fullResult.GetSeries(IndicatorResult.MainSeriesName).Skip(combined.Length - CheckedBars).ToArray();
+            var actual = tailResult.GetSeries(IndicatorResult.MainSeriesName).Skip(LoadedBars - CheckedBars).ToArray();
+            Assert.True(expected.SequenceEqual(actual), $"{type} Main augmented tail: last {CheckedBars} bars differ between {combined.Length} and {LoadedBars} loaded bars");
+            ones += expected.Count(v => v == 1m);
+        }
+
+        if (ones == 0 && type == IndicatorType.SpreadVolume)
+        {
+            CandleData[] prefix = SyntheticBars.SeededRandomWalk(1, WholeSeriesBars - 21, StartPrice).ToArray();
+            var combinedList = prefix.Select((b, idx) => new CoreCandleData(SyntheticBars.Start.AddDays(idx), b.Open, b.High, b.Low, b.Close, b.Volume)).ToList();
+            for (int k = 0; k < 20; k++)
+            {
+                combinedList.Add(new CoreCandleData(SyntheticBars.Start.AddDays(combinedList.Count), 100m, 110m, 90m, 100m, 1000));
+            }
+            combinedList.Add(new CoreCandleData(SyntheticBars.Start.AddDays(combinedList.Count), 99m, 100m, 98m, 99m, 200));
+
+            CoreCandleData[] combined = combinedList.ToArray();
+            CoreCandleData[] tail = combined.Skip(combined.Length - LoadedBars).ToArray();
+
+            IIndicatorResult fullResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!
+                .Calculate(CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(combined, combined, TimeFrame.D1));
+            IIndicatorResult tailResult = factory.Create(type, FormationFixtures.RelaxedParameters(type))!
+                .Calculate(CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(tail, tail, TimeFrame.D1));
             var expected = fullResult.GetSeries(IndicatorResult.MainSeriesName).Skip(combined.Length - CheckedBars).ToArray();
             var actual = tailResult.GetSeries(IndicatorResult.MainSeriesName).Skip(LoadedBars - CheckedBars).ToArray();
             Assert.True(expected.SequenceEqual(actual), $"{type} Main augmented tail: last {CheckedBars} bars differ between {combined.Length} and {LoadedBars} loaded bars");

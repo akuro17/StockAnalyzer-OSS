@@ -19,7 +19,6 @@
             </ResourceDictionary.MergedDictionaries>
             <!-- Base/Title/Detail/Helper/Tooltip font sizes are seeded from Services/FontDefaults.cs in App.Initialize
                  (FontSettingsManager.SeedDefaultResources), then overwritten by FontSettingsManager.LoadAsync. -->
-            <sys:Double x:Key="SmallFontSize">10</sys:Double>
 
             <!-- ButtonSpinner / RepeatButton Theme Resource Overrides (eliminates square frames & borders globally) -->
             <Thickness x:Key="ButtonSpinnerButtonBorderThickness">0</Thickness>
@@ -137,11 +136,18 @@
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
         </Style>
         <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox">
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="CalendarDatePicker /template/ TextBox#PART_TextBox">
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
         <Style Selector="NumericUpDown /template/ TextBox /template/ Border#PART_BorderElement">
             <Setter Property="BorderThickness" Value="0"/>
@@ -190,10 +196,10 @@
 
         <!-- Tag Chip Styles -->
         <Style Selector="Border.TagChip">
-            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Margin" Value="1"/>
-            <Setter Property="Padding" Value="4,0,4,0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="Padding" Value="4,0"/>
             <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
         </Style>
@@ -205,10 +211,10 @@
         
         <!-- Overflow Badge Styles -->
         <Style Selector="Border.TagBadge">
-            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Margin" Value="1"/>
-            <Setter Property="Padding" Value="4,0,4,0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="Padding" Value="4,0"/>
             <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
         </Style>

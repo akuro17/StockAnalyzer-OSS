@@ -15,7 +15,7 @@
         <conv:PriceTypeToLabelConverter x:Key="PriceTypeConverter"/>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
             
             <Border Background="{DynamicResource Brush.Background.Secondary}"
@@ -37,7 +37,7 @@
                                            HorizontalContentAlignment="Left"
                                            VerticalContentAlignment="Center"
                                            VerticalAlignment="Center"
-                                           Padding="6,0"/>
+                                           Padding="8,0"/>
                         </Grid>
 
                         <Separator Background="{DynamicResource Brush.Border.Primary}" Height="1"/>

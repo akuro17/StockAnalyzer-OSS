@@ -7,6 +7,7 @@ using StockAnalyzer.Core.Models.Drawing;
 using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services.Drawing;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using Xunit;
@@ -18,7 +19,8 @@ namespace StockAnalyzer.Avalonia.Tests.Services.Drawing;
 /// revision, a save based on an outdated revision leaves the file untouched and keeps a .conflict backup,
 /// and Load waits for accepted-but-unwritten saves.
 /// </summary>
-public class ChartDrawingRepositoryRevisionTests : IDisposable
+[Collection("ReadOnlyDataRoot")]
+public class ChartDrawingRepositoryRevisionTests : IClassFixture<IsolatedUiDataRootFixture>, IDisposable
 {
     private const string TestTicker = "ZZTEST-CHARTREVISION";
     private static readonly TimeframeType Timeframe = TimeframeType.Daily;

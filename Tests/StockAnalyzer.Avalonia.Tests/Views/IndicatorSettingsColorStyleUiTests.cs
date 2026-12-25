@@ -67,6 +67,92 @@ public sealed class IndicatorSettingsColorStyleUiTests : IDisposable
         return vm;
     }
 
+    [Fact]
+    public void BoundaryBreakoutRestoresOnlyMissingColorsAndHidesOnlyTheDormantShapeRow()
+    {
+        var s=IndicatorFactory.CreateStatic(IndicatorType.BoundaryBreakout).GetDefaultSettings();
+        Assert.Equal(7,s.SeriesColors.Count);
+        Assert.Equal(7,s.SeriesColors.Select(x=>x.Color).Distinct().Count());
+        var existing=s.SeriesColors[2].Duplicate();
+        existing.Color=IndicatorDefaultConstants.Orange; existing.RenderPrimitive=SeriesPrimitiveType.Dot;existing.IsVisible=true;
+        var legacy=new SeriesColorConfig {Name="Shape",DisplayName="Old shape",TargetSeries=["Shape"],Color=IndicatorDefaultConstants.Purple,IsVisible=false};
+        s.SeriesColors=[legacy,existing];
+        var opt=new System.Text.Json.JsonSerializerOptions { TypeInfoResolver=StockAnalyzer.Core.Serialization.WorkspacePolymorphicResolver.CreateResolver() };
+        for(int i=0;i<2;i++)
+        {
+            s=System.Text.Json.JsonSerializer.Deserialize<CoreIndicatorSettings>(System.Text.Json.JsonSerializer.Serialize(s,opt),opt)!;
+            DefaultCoreIndicatorSettings.AutoHeal(s);
+            Assert.Equal(8,s.SeriesColors.Count);
+            Assert.Equal(legacy.Color,Assert.Single(s.SeriesColors,x=>x.Name=="Shape").Color);
+            using var adapter=new SeriesStyleEditorAdapter();adapter.Attach(s);
+            Assert.Equal(7,adapter.SeriesStyleRows.Count);
+            foreach(var row in adapter.SeriesStyleRows)
+            {
+                Assert.NotEqual("Shape",row.Config.Name); Assert.Equal(row.Config.Name,Assert.Single(row.Config.TargetSeries));
+                Assert.Equal(row.Config.Name==existing.Name,row.IsVisible);
+                Assert.Equal(row.Config.Name==existing.Name ? SeriesPrimitiveType.Dot : SeriesPrimitiveType.Histogram,row.EffectivePrimitive);
+            }
+            Assert.Equal(existing.Color,Assert.Single(adapter.SeriesStyleRows,x=>x.Config.Name==existing.Name).Color);
+        }
+    }
+
+    [Fact]
+    public void BoundaryBreakoutCaseInsensitiveSavedSeriesKeepUserSettingsAndDefaultStyle()
+    {
+        var s = IndicatorFactory.CreateStatic(IndicatorType.BoundaryBreakout).GetDefaultSettings();
+        var existing = s.SeriesColors.Single(x => x.Name == "FallingWedge").Duplicate();
+        existing.Name = "fallingwedge";
+        existing.TargetSeries = ["fallingwedge"];
+        existing.Color = IndicatorDefaultConstants.Orange;
+        existing.RenderPrimitive = SeriesPrimitiveType.Dot;
+        existing.IsVisible = false;
+        var legacy = new SeriesColorConfig
+        {
+            Name = "shape", DisplayName = "Old shape", TargetSeries = ["shape"],
+            Color = IndicatorDefaultConstants.Purple, IsVisible = false
+        };
+        s.SeriesColors = [legacy, existing];
+        var opt = new System.Text.Json.JsonSerializerOptions
+        {
+            TypeInfoResolver = StockAnalyzer.Core.Serialization.WorkspacePolymorphicResolver.CreateResolver()
+        };
+        for (int i = 0; i < 2; i++)
+        {
+            s = System.Text.Json.JsonSerializer.Deserialize<CoreIndicatorSettings>(
+                System.Text.Json.JsonSerializer.Serialize(s, opt), opt)!;
+            DefaultCoreIndicatorSettings.AutoHeal(s);
+            Assert.Equal(8, s.SeriesColors.Count);
+            var old = Assert.Single(s.SeriesColors, x => x.Name == "shape");
+            Assert.Equal(legacy.Color, old.Color);
+            Assert.False(old.IsVisible);
+            Assert.All(s.SeriesColors, x => Assert.False(x.IsVisible));
+            var custom = Assert.Single(s.SeriesColors, x => x.Name.Equals("FallingWedge", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal("fallingwedge", custom.Name);
+            Assert.Equal("fallingwedge", Assert.Single(custom.TargetSeries));
+            Assert.Equal(existing.Color, custom.Color);
+            Assert.Same(custom, SeriesRenderStyleCatalog.FindSeriesConfig(s, "FallingWedge"));
+            using var adapter = new SeriesStyleEditorAdapter();
+            adapter.Attach(s);
+            Assert.Equal(7, adapter.SeriesStyleRows.Count);
+            Assert.DoesNotContain(adapter.SeriesStyleRows, x => x.Config.Name.Equals("Shape", StringComparison.OrdinalIgnoreCase));
+            var row = Assert.Single(adapter.SeriesStyleRows, x => ReferenceEquals(x.Config, custom));
+            Assert.False(row.IsVisible);
+            if (i == 0)
+            {
+                Assert.Equal(SeriesPrimitiveType.Dot, row.EffectivePrimitive);
+                row.EffectivePrimitive = SeriesPrimitiveType.Histogram;
+            }
+            Assert.Null(custom.RenderPrimitive);
+            Assert.Equal(SeriesPrimitiveType.Histogram, row.EffectivePrimitive);
+        }
+
+        var unknown = new SeriesColorConfig { Name = "unrelated", TargetSeries = ["unrelated"], IsVisible = true };
+        s.SeriesColors.Add(unknown);
+        DefaultCoreIndicatorSettings.AutoHeal(s);
+        Assert.Equal(9, s.SeriesColors.Count);
+        Assert.Same(unknown, Assert.Single(s.SeriesColors, x => x.Name == "unrelated"));
+    }
+
     private static void PumpLayout()
     {
         AvaloniaHeadlessPlatform.ForceRenderTimerTick();

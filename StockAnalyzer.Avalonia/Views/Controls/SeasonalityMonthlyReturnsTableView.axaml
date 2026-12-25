@@ -98,7 +98,7 @@
                                      Foreground="{Binding CellForeground}"
                                      FontSize="{DynamicResource HelperFontSize}"
                                      HorizontalAlignment="Right" VerticalAlignment="Top"
-                                     Margin="0,0,2,0" IsHitTestVisible="False" />
+                                     Margin="0,0,4,0" IsHitTestVisible="False" />
                           <Border IsVisible="{Binding IsPartial}" Background="Transparent"
                                   ToolTip.Tip="{l:Localize Seasonality_MonthlyReturns_PartialTooltip}" />
                         </Panel>

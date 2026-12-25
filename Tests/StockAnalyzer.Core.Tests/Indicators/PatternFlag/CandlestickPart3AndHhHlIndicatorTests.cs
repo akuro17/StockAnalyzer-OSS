@@ -35,7 +35,15 @@ public class CandlestickPart3AndHhHlIndicatorTests
     [Fact]
     public void CI3_All56FlagIndicators_AreFullSeries_AndAll43CandlesSupported()
     {
-        Assert.Equal(63, PatternFlagIndicatorCatalog.Rows.Count);
+        Assert.Equal(67, PatternFlagIndicatorCatalog.Rows.Count);
+        Assert.Equal(66, PatternFlagIndicatorCatalog.Rows.Count(r => r.Type != IndicatorType.TripleReversal));
+        Assert.Equal(65, PatternFlagIndicatorCatalog.Rows.Count(r => (int)r.Type <= (int)IndicatorType.RsiFailureSwing));
+        Assert.Equal(64, PatternFlagIndicatorCatalog.Rows.Count(r => (int)r.Type <= (int)IndicatorType.WilliamsFractal));
+        Assert.Equal(63, PatternFlagIndicatorCatalog.Rows.Count(r => (int)r.Type <= (int)IndicatorType.SmcInversionFvg));
+        Assert.Equal(IndicatorType.WilliamsFractal, PatternFlagIndicatorCatalog.Rows[63].Type);
+        Assert.Equal(IndicatorType.RsiFailureSwing, PatternFlagIndicatorCatalog.Rows[64].Type);
+        Assert.Equal(IndicatorType.SpreadVolume, PatternFlagIndicatorCatalog.Rows[65].Type);
+        Assert.Equal(IndicatorType.TripleReversal, PatternFlagIndicatorCatalog.Rows[^1].Type);
         Assert.All(PatternFlagIndicatorCatalog.Rows, r => Assert.Equal(PatternFlagEvaluationModel.FullSeries, r.Model));
 
         Assert.Equal(43, CandlePatternFlagTable.Entries.Count);

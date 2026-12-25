@@ -7,6 +7,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Screener;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using Xunit;
 using static StockAnalyzer.Core.Tests.TestHelpers.ScreenerSideFrameFixtures;
@@ -20,6 +21,123 @@ namespace StockAnalyzer.Core.Tests.Services;
 public sealed class ScreenerServiceComparisonCandlesTests
 {
     private const int Days = 300;
+
+    public static IEnumerable<object[]> PairFrames()
+    {
+        foreach (var type in Enum.GetValues<IndicatorType>().Distinct().Where(ScreenerIndicatorEligibility.IsTwoTickerType))
+        {
+            if (!IndicatorFactory.Default.IsRegistered(type) || ScreenerIndicatorEligibility.IsTypeBlocked(type)) continue;
+            yield return new object[] { type, TimeFrame.W1 };
+            yield return new object[] { type, TimeFrame.MN1 };
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(PairFrames))]
+    public async Task GUI_matches_whole_frame_oracle_and_projects_exact_value(IndicatorType type, TimeFrame frame)
+    {
+        // Different first trading days, identical period keys. Each period contains one actual observation.
+        List<CandleData> Series(int seed, int shift)
+        {
+            var random = new Random(seed);
+            decimal price = 100m;
+            return Enumerable.Range(0, Days).Select(i =>
+            {
+                var date = frame == TimeFrame.W1 ? FirstDay.AddDays(7 * i) : FirstDay.AddMonths(i);
+                price += random.Next(-100, 120) / 100m;
+                return new CandleData(date.AddDays(shift), price, price + 1, price - 1, price, 1000 + i);
+            }).ToList();
+        }
+
+        var a = Series(1, 0);
+        var b = Series(2, 1);
+        var data = new RecordingDataService(new Dictionary<string, List<CandleData>> { ["AAA"] = a, ["SPY"] = b });
+        var service = new ScreenerService(data, new PythonIpcTestSettingsBase(), Array.Empty<IMarketDataProvider>());
+        var side = new ScreenerIndicatorSideConfig
+        {
+            IndicatorType = type, TimeFrame = frame,
+            OutputName = new ScreenerCatalogProvider().GetOutputSeriesNames(type, IndicatorFactory.Default).FirstOrDefault() ?? IndicatorResult.MainSeriesName,
+            Parameters = new Dictionary<string, object> { ["ComparisonSymbol"] = "SPY" },
+        };
+        var condition = Tree(side);
+        int limit = ScreenerHistoryRequirements.GetRequiredCandleCount(condition);
+        var target = TimeFrameAggregator.AggregateToPeriodStart(a, frame);
+        if (limit > 0) target = target.TakeLast(limit).ToArray();
+        var comparison = TimeFrameAggregator.AggregateToPeriodStart(b, frame)
+            .Select(c => (CoreCandleData?)new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+        var oracle = new ScreenerSecondaryCandles(new Dictionary<string, IReadOnlyList<CoreCandleData?>> { ["SPY"] = comparison });
+        decimal? expected = ScreenerValueExtractor.Default.ExtractValueNullable(side.WithTimeFrame(TimeFrame.D1), target, default, oracle);
+        Assert.NotNull(expected);
+        var equal = Versus(side, ComparisonOperator.Equal, expected.Value);
+        var result = await service.ScreenWithComparisonFramesAsync(new() { "AAA" }, new ScreenerConditionTreeCondition(
+            Group(LogicalOperator.And, Leaf(equal))), false, null, new Progress<int>(), CancellationToken.None);
+
+        Assert.Equal("AAA", Assert.Single(result.Report.Matched));
+        Assert.Equal(expected, result.Values["AAA"][side]);
+        Assert.Equal(2, data.Requests.Count);
+        Assert.All(data.Requests, r => Assert.Equal((TimeFrame.D1, 0), (r.TimeFrame, r.Count)));
+    }
+
+    [Fact]
+    public async Task Mixed_frames_aliases_and_offsets_share_one_read_per_instrument()
+    {
+        var (service, data) = CreateService(("AAA", 900), ("7203.T", 900));
+        var daily = Correlation("7203.T");
+        var weekly = Correlation("7203-T").WithTimeFrame(TimeFrame.W1);
+        weekly.Offset = 1;
+        var monthly = Correlation("7203.T").WithTimeFrame(TimeFrame.MN1);
+        var condition = new ScreenerConditionTreeCondition(Group(LogicalOperator.And,
+            Leaf(Versus(daily, ComparisonOperator.GreaterThan, 0m)),
+            Leaf(Versus(weekly, ComparisonOperator.Equal, monthly))));
+        var result = await service.ScreenWithComparisonFramesAsync(new() { "AAA" }, condition, true,
+            ScreenerEvaluationContext.Empty, new Progress<int>(), CancellationToken.None);
+        Assert.Equal("AAA", Assert.Single(result.Report.Matched));
+        Assert.Equal(3, result.Values["AAA"].Count);
+        Assert.Single(data.Requests.Where(r => r.Symbol != "AAA"));
+    }
+
+    [Fact]
+    public async Task Different_comparison_symbols_on_opposite_sides_do_not_share_the_last_period()
+    {
+        var (service, data) = CreateService(("AAA", 900), ("SPY", 900), ("QQQ", 1));
+        var weekly = Correlation("SPY").WithTimeFrame(TimeFrame.W1);
+        var monthly = Correlation("QQQ").WithTimeFrame(TimeFrame.MN1);
+        var ignored = Correlation("MISSING").WithTimeFrame(TimeFrame.W1);
+        var condition = new ScreenerConditionTreeCondition(Group(LogicalOperator.Or,
+            Leaf(Versus(weekly, ComparisonOperator.NotEqual, monthly)),
+            Leaf(Versus(weekly, ComparisonOperator.GreaterThan, 0.8m)),
+            Leaf(Versus(ignored, ComparisonOperator.GreaterThan, 0m, enabled: false))));
+        var result = await service.ScreenWithComparisonFramesAsync(new() { "AAA" }, condition, true,
+            null, new Progress<int>(), CancellationToken.None);
+        Assert.Equal(1m, result.Values["AAA"][weekly]);
+        Assert.Null(result.Values["AAA"][monthly]);
+        Assert.Equal(3, data.Requests.Count);
+        Assert.DoesNotContain(data.Requests, r => r.Symbol == "MISSING");
+        Assert.Empty((await service.ScreenWithComparisonFramesAsync(new() { "AAA" },
+            Versus(weekly, ComparisonOperator.NotEqual, monthly), true, null, new Progress<int>(), CancellationToken.None)).Report.Matched);
+    }
+
+    [Fact]
+    public async Task Independent_partial_periods_missing_history_and_cancel_do_not_leak()
+    {
+        var (service, data) = CreateService(("AAA", 281), ("SPY", 278));
+        var condition = Tree(Correlation("SPY").WithTimeFrame(TimeFrame.W1));
+        Task<ScreenerComparisonFrameResult> Scan(bool complete, CancellationToken ct) =>
+            service.ScreenWithComparisonFramesAsync(new() { "AAA" }, condition, complete, null, new Progress<int>(), ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Scan(true, new CancellationToken(true)));
+        Assert.Empty(data.Requests);
+        var complete = await Scan(true, CancellationToken.None);
+        Assert.Empty(complete.Report.Matched);
+        Assert.Equal(1, Assert.Single(complete.Report.Frames).SkippedPartialBarCount);
+        var missing = await Assert.ThrowsAsync<MissingScreenerComparisonsException>(() =>
+            service.ScreenWithComparisonFramesAsync(new() { "AAA" }, Tree(Correlation("NONE").WithTimeFrame(TimeFrame.MN1)),
+                true, null, new Progress<int>(), CancellationToken.None));
+        Assert.Equal("NONE", Assert.Single(missing.Symbols));
+        var previous = Correlation("SPY").WithTimeFrame(TimeFrame.W1);
+        previous.Offset = 1;
+        var retry = await service.ScreenWithComparisonFramesAsync(new() { "AAA" }, Tree(previous), false, null, new Progress<int>(), CancellationToken.None);
+        Assert.Single(retry.Report.Matched);
+    }
 
     private static ScreenerIndicatorSideConfig Correlation(string symbol) => new()
     {

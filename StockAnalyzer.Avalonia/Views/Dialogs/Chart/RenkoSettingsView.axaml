@@ -16,7 +16,7 @@
         <conv:EnumToLocalizedNameConverter x:Key="EnumToLocalizedNameConverter"/>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
             <!-- Appearance Group -->
             <Border Background="{DynamicResource Brush.Background.Secondary}"

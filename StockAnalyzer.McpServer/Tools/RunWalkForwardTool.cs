@@ -319,8 +319,11 @@ internal sealed class RunWalkForwardTool : IMcpTool
 
         BacktestAdvisory.AppendSweepAdvisories(warnings, bound.Settings);
 
+        var periodRows = BacktestComparisonSupport.SumPeriodUnits(inSampleRuns.Chunk(grid.CombinationCount).Select(BacktestComparisonSupport.SweepUnit)
+            .Concat(outOfSampleRuns.Select(r => BacktestComparisonSupport.SweepUnit(new[] { r }))));
+        warnings.AddRange(BacktestComparisonSupport.PeriodWarnings(periodRows));
         return ToolJson.Build(writer => Write(
-            writer, resolved.Symbol, timeFrame, objective, minimize, hasList ? ModeList : mode.ToString(), grid, results, firstDay, lastDay, hasGenerator ? barCount : null, minInSampleTrades, warnings, compactReport));
+            writer, resolved.Symbol, timeFrame, objective, minimize, hasList ? ModeList : mode.ToString(), grid, results, firstDay, lastDay, hasGenerator ? barCount : null, minInSampleTrades, warnings, compactReport, periodRows));
     }
 
     /// <summary>
@@ -467,9 +470,11 @@ internal sealed class RunWalkForwardTool : IMcpTool
         int? barCount,
         int minInSampleTrades,
         IReadOnlyList<string> warnings,
-        bool compactReport)
+        bool compactReport,
+        System.Collections.Immutable.ImmutableArray<BacktestPeriodComparisonCoverage> periodRows)
     {
         writer.WriteStartObject();
+        BacktestComparisonSupport.WritePeriods(writer, periodRows);
         writer.WriteString("symbol", symbol);
         writer.WriteString("timeFrame", timeFrame.ToString());
         writer.WriteString("objective", objective.Name);

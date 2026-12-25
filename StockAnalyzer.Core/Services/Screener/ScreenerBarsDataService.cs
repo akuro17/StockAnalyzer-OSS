@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Core.Services.Screener;
 
@@ -17,6 +18,8 @@ namespace StockAnalyzer.Core.Services.Screener;
 internal sealed class ScreenerBarsDataService : IDataService
 {
     private readonly IDataService _inner;
+    private readonly int? _canonicalDailyLimit;
+    private readonly bool _unselectedPassthrough;
     private readonly ConcurrentDictionary<string, byte> _withoutBars = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateOnly> _evaluatedPartial = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateOnly> _skippedPartial = new(StringComparer.OrdinalIgnoreCase);
@@ -24,9 +27,34 @@ internal sealed class ScreenerBarsDataService : IDataService
     private readonly ConcurrentDictionary<string, byte> _withoutDailyBars = new(StringComparer.OrdinalIgnoreCase);
 
     public ScreenerBarsDataService(IDataService inner, ScreenerBarSelection selection)
+        : this(inner, selection, null, false) { }
+
+    internal ScreenerBarsDataService(IDataService inner, ScreenerBarSelection selection, int? canonicalDailyLimit, bool unselectedPassthrough)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         Selection = selection ?? throw new ArgumentNullException(nameof(selection));
+        _canonicalDailyLimit = canonicalDailyLimit ?? (inner as ScreenerBarsDataService)?._canonicalDailyLimit;
+        _unselectedPassthrough = unselectedPassthrough;
+    }
+
+    internal void VerifyDailyHistoryLimit(string symbol, int count)
+    {
+        if (_canonicalDailyLimit is { } limit && count > limit)
+            throw new CanonicalDailyHistoryLimitException(symbol, count, limit);
+    }
+
+    internal void VerifyDailyHistoryProof(string symbol, IReadOnlyList<CandleData> input)
+    {
+        if (_canonicalDailyLimit.HasValue && input is not CanonicalDailyIndicatorInput<CandleData>)
+            throw new CanonicalDailyHistoryProofException(symbol);
+    }
+
+    internal async Task<IReadOnlyList<CandleData>> LoadCanonicalDailyHistoryAsync(string symbol)
+    {
+        int count = _unselectedPassthrough && _canonicalDailyLimit is { } limit && limit < int.MaxValue ? limit + 1 : 0;
+        var daily = await LoadCandlesAsync(symbol, TimeFrame.D1, count).ConfigureAwait(false);
+        VerifyDailyHistoryLimit(symbol, daily.Count);
+        return daily;
     }
 
     public ScreenerBarSelection Selection { get; }
@@ -58,6 +86,8 @@ internal sealed class ScreenerBarsDataService : IDataService
 
     public async Task<IReadOnlyList<CandleData>> LoadCandlesAsync(string symbol, TimeFrame timeFrame, int count)
     {
+        if (_unselectedPassthrough)
+            return await _inner.LoadCandlesAsync(symbol, timeFrame, count).ConfigureAwait(false);
         // Count 0 asks for the whole stored history, so the oldest days are not truncated before the date is applied.
         IReadOnlyList<CandleData> daily = await _inner.LoadCandlesAsync(symbol, TimeFrame.D1, 0).ConfigureAwait(false);
         IReadOnlyList<CandleData> window = AsOfCandleWindow.Build(daily, Selection.AsOfDate ?? DateOnly.MaxValue, timeFrame, 0);
@@ -79,7 +109,10 @@ internal sealed class ScreenerBarsDataService : IDataService
     /// the latest <paramref name="count"/> bars of every frame are kept (0 = all). The D1 list is cut exactly like the plain daily scan's, so a D1 side has the same value on both paths.
     /// What the call found (no bar in a frame, partial last periods) is remembered per frame for <see cref="ToSideFramesResult"/>.
     /// </summary>
-    public async Task<IScreenerBarSet> LoadBarSetAsync(string symbol, IReadOnlyList<TimeFrame> frames, int count)
+    public Task<IScreenerBarSet> LoadBarSetAsync(string symbol, IReadOnlyList<TimeFrame> frames, int count)
+        => LoadBarSetAsync(symbol, frames, count, false);
+
+    public async Task<IScreenerBarSet> LoadBarSetAsync(string symbol, IReadOnlyList<TimeFrame> frames, int count, bool dailyOnly)
     {
         ArgumentNullException.ThrowIfNull(frames);
         ArgumentOutOfRangeException.ThrowIfNegative(count);
@@ -87,6 +120,7 @@ internal sealed class ScreenerBarsDataService : IDataService
         IReadOnlyList<CandleData> daily = await _inner.LoadCandlesAsync(symbol, TimeFrame.D1, 0).ConfigureAwait(false);
         // Cut once for all frames: each frame is built from the same days, so a date that cuts the history makes one copy per symbol and not one per frame.
         IReadOnlyList<CandleData> dailyUpToDate = AsOfCandleWindow.CutAt(daily, Selection.AsOfDate ?? DateOnly.MaxValue);
+        if (dailyOnly && frames.Contains(TimeFrame.D1)) VerifyDailyHistoryLimit(symbol, dailyUpToDate.Count);
         var byFrame = new Dictionary<TimeFrame, IReadOnlyList<CandleData>>(frames.Count);
         foreach (TimeFrame frame in frames)
         {
@@ -112,7 +146,9 @@ internal sealed class ScreenerBarsDataService : IDataService
                 window = window.Skip(window.Count - count).ToList();
             }
 
-            byFrame[frame] = window;
+            byFrame[frame] = dailyOnly && frame == TimeFrame.D1
+                ? CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(window, dailyUpToDate, frame) : window;
+            if (dailyOnly && frame == TimeFrame.D1) VerifyDailyHistoryProof(symbol, byFrame[frame]);
         }
 
         return new ScreenerBarSet(byFrame);

@@ -12,6 +12,47 @@ namespace StockAnalyzer.McpServer.Tools;
 /// </summary>
 internal static class BacktestComparisonSupport
 {
+    internal static ImmutableArray<BacktestPeriodComparisonCoverage> SumPeriodUnits(IEnumerable<IEnumerable<BacktestPeriodComparisonCoverage>> units)
+    {
+        var totals = new Dictionary<(string, StockAnalyzer.Core.Models.TimeFrame), BacktestPeriodComparisonCoverage>();
+        foreach (var unit in units)
+        foreach (var row in unit)
+        {
+            if (row.MissingPeriods < 0 || row.MissingPeriods > row.EvaluationPeriods)
+                throw new InvalidOperationException("Invalid period coverage.");
+            var key = (row.Symbol, row.Frame);
+            totals[key] = !totals.TryGetValue(key, out var old) ? row : old with
+            {
+                EvaluationPeriods = checked(old.EvaluationPeriods + row.EvaluationPeriods),
+                MissingPeriods = checked(old.MissingPeriods + row.MissingPeriods),
+            };
+        }
+        return totals.Values.OrderBy(r => r.Symbol, StringComparer.Ordinal).ThenBy(r => r.Frame).ToImmutableArray();
+    }
+
+    internal static IEnumerable<BacktestPeriodComparisonCoverage> SweepUnit(IEnumerable<SweepRun> variants)
+        => PeriodComparisonEvidence.Union(variants.Where(r => !r.NoEvaluatedBars && !r.PeriodEvidence.IsDefaultOrEmpty)
+            .SelectMany(r => r.PeriodEvidence)).Select(e => e.Counts);
+
+    internal static IEnumerable<string> PeriodWarnings(IEnumerable<BacktestPeriodComparisonCoverage> rows)
+        => rows.Where(r => r.MissingPeriods > 0).Select(BacktestComparisonRequests.DescribeMissingPeriods);
+
+    internal static void WritePeriods(System.Text.Json.Utf8JsonWriter writer, ImmutableArray<BacktestPeriodComparisonCoverage> rows)
+    {
+        if (rows.IsDefaultOrEmpty) return;
+        writer.WriteStartArray("periodComparisonCoverage");
+        foreach (var row in rows)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("symbol", row.Symbol);
+            writer.WriteString("frame", row.Frame.ToString());
+            writer.WriteNumber("missingPeriods", row.MissingPeriods);
+            writer.WriteNumber("evaluationPeriods", row.EvaluationPeriods);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
     public const string TimingNote =
         "Two-symbol indicators compare same-date bars: a comparison market closing after this market's next open adds look-ahead.";
 

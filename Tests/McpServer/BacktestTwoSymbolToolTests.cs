@@ -1,4 +1,14 @@
 using System.Globalization;
+using System.Collections.Immutable;
+using StockAnalyzer.Avalonia.ViewModels.Backtest;
+using StockAnalyzer.Core.Interfaces;
+using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.Backtest.Engine;
+using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Backtest.Engine;
 using System.IO;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
@@ -165,6 +175,67 @@ public sealed class BacktestTwoSymbolToolTests : IDisposable
         Assert.Equal(ToolErrorCodes.LimitExceeded, error.GetProperty("code").GetString());
     }
 
+    [Theory]
+    [InlineData("COMP")]
+    [InlineData("C2")]
+    public async Task MixedPeriodSignals_KeepDailyWindowWhenComparisonExtendsPastEnd(string periodSymbol)
+    {
+        // The old D1 query reads the latest ComparisonHistoryBars. Its first week drops out,
+        // while the end-cut period query must retain the one day in that week.
+        var comparison = Enumerable.Range(0, StockAnalyzer.McpServer.Limits.McpLimitsContract.ComparisonHistoryBars + 7)
+            .Where(i => i == 0 || i >= 7)
+            .Select(i => (FirstDay.AddDays(i).ToDateTime(TimeOnly.MinValue), i == 0 ? 25m : 50m))
+            .ToArray();
+        foreach (string name in new[] { "COMP", periodSymbol }.Distinct())
+        {
+            File.Delete(Path.Combine(_fixture.DailyDirectory, $"{name}.parquet"));
+            ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(_fixture.DailyDirectory, name, comparison);
+        }
+
+        string Args(string condition) => $$"""{"symbol":"PRIM","timeFrame":"D1","condition":{{condition}},"eventMode":"EveryTrueBar","includeBooleanSeries":true,"compactRows":false}""";
+        string dailyCondition = PairRatio("COMP");
+        string weeklyCondition = Weekly(PairRatio(periodSymbol));
+        string mixedCondition = $$$"""{"operator":"Or","children":[{{{dailyCondition}}},{{{weeklyCondition}}}]}""";
+        JsonElement daily = await OkAsync("sa_extract_signal_events", Args(dailyCondition));
+        JsonElement period = await OkAsync("sa_extract_signal_events", Args(weeklyCondition));
+        JsonElement mixed = await OkAsync("sa_extract_signal_events", Args(mixedCondition));
+
+        string warning = $"{MissingPrefix} COMP has no daily bar on 7 of {Days} evaluation bars.";
+        Assert.Equal(new[] { warning }, MissingSentences(daily));
+        Assert.Equal(new[] { warning }, MissingSentences(mixed));
+        Assert.Equal(daily.GetProperty("booleanSeries").GetRawText(), mixed.GetProperty("booleanSeries").GetRawText());
+        Assert.Equal(period.GetProperty("periodComparisonCoverage").GetRawText(), mixed.GetProperty("periodComparisonCoverage").GetRawText());
+        var coverage = Assert.Single(mixed.GetProperty("periodComparisonCoverage").EnumerateArray());
+        Assert.Equal(0L, coverage.GetProperty("missingPeriods").GetInt64());
+        Assert.Equal(8L, coverage.GetProperty("evaluationPeriods").GetInt64());
+        var dailyValues = daily.GetProperty("events").EnumerateArray().ToArray();
+        var mixedValues = mixed.GetProperty("events").EnumerateArray().ToArray();
+        Assert.Equal(Days - 7, mixedValues.Length);
+        Assert.Equal(dailyValues.Length, mixedValues.Length);
+        for (int i = 0; i < mixedValues.Length; i++)
+        {
+            Assert.Equal(dailyValues[i].GetProperty("barIndex").GetInt32(), mixedValues[i].GetProperty("barIndex").GetInt32());
+            Assert.Equal(dailyValues[i].GetProperty("comparisons")[0].GetProperty("left").GetDecimal(),
+                mixedValues[i].GetProperty("comparisons")[0].GetProperty("left").GetDecimal());
+        }
+        Assert.Equal(7, mixedValues[0].GetProperty("barIndex").GetInt32());
+        Assert.Equal(102.7m / 50m, mixedValues[0].GetProperty("comparisons")[0].GetProperty("left").GetDecimal());
+        Assert.Equal(100.6m / 25m, mixedValues[0].GetProperty("comparisons")[1].GetProperty("left").GetDecimal());
+    }
+
+    [Theory]
+    [InlineData("W1", false)]
+    [InlineData("MN1", false)]
+    [InlineData("MN1", true)]
+    public async Task PeriodPrimaryRefusesTwoSymbolIndicatorRegardlessOfEnd(string frame, bool explicitEnd)
+    {
+        string date = explicitEnd ? $",\"endDate\":\"{Day(29)}\"" : "";
+        JsonElement backtestError = await ErrorAsync("sa_run_backtest", $$"""{"symbol":"PRIM","timeFrame":"{{frame}}","conditions":{{Conditions(PairRatio("COMP"))}}{{date}}}""");
+        Assert.Equal(ToolErrorCodes.UnsupportedTimeFrame, backtestError.GetProperty("code").GetString());
+        JsonElement signalsError = await ErrorAsync("sa_extract_signal_events", $$"""{"symbol":"PRIM","timeFrame":"{{frame}}","condition":{{PairRatio("COMP")}}{{date}}}""");
+        Assert.Equal(ToolErrorCodes.UnsupportedTimeFrame, signalsError.GetProperty("code").GetString());
+    }
+
     [Fact]
     public async Task AWeeklyRunRefusesATwoSymbolIndicator()
     {
@@ -255,6 +326,106 @@ public sealed class BacktestTwoSymbolToolTests : IDisposable
         JsonElement result = await OkAsync("sa_run_portfolio_backtest", $$"""{"symbols":["PRIM","PEER"],"conditions":{{Conditions(PairRatio("COMP"))}},{{Period(20, 29)}}}""");
 
         Assert.Equal(new[] { $"{MissingPrefix} COMP has no daily bar on some evaluation bars of 2 of 2 symbols (max 2 of 10 bars)." }, MissingSentences(result, "notes"));
+    }
+
+    [Fact]
+    public async Task PeriodCondition_GuiEditorAndMcpProduceIdenticalValuesOnAllDates()
+    {
+        SeedWeekly();
+        Seed("COMP", 50m, Enumerable.Range(14, 7).ToArray());
+        var vm = new BacktestIndicatorSelectionViewModel(new ScreenerCatalogProvider(), NullLocalizationService.Instance, IndicatorFactory.Default);
+        vm.SelectedCatalogItem = vm.FilteredItems.First(i => i.IndicatorType == IndicatorType.PairRatio);
+        ((ICrossTickerParameter)vm.LeftConditionSettings!.ParameterObject!).ComparisonSymbol = "COMP";
+        vm.LeftConditionFrame = vm.AvailableConditionFrames.Single(f => f.Value == TimeFrame.W1);
+        vm.ConditionRightNumericValue = 1.8m;
+        vm.AddEntryConditionCommand.Execute(null);
+        var node = vm.ConditionTree.Build().EntryLong;
+        var (requests, map) = ConditionSeriesEvaluator.BuildIndicatorRequests(node);
+        CandleData Bar(int day, decimal close) => new(FirstDay.AddDays(day).ToDateTime(TimeOnly.MinValue,DateTimeKind.Utc),
+            close-0.2m, close+0.5m, close-0.5m, close, 1000);
+        var daily = Enumerable.Range(0, Days).Select(i=>Bar(i,100m+i%2*2m+i*0.1m)).ToImmutableArray();
+        // Use the last D1 close of each week, exactly as the read-only gateway materializes its A input.
+        var weekly = daily.Chunk(7).Select(days => Bar((days[0].Timestamp - daily[0].Timestamp).Days, days[^1].Close)).ToImmutableArray();
+        var comp = Enumerable.Range(0,Days).Where(i=>i<14 || i>=21).Select(i=>Bar(i,50m+i%2*2m+i*0.1m)).ToImmutableArray();
+        var data = new BacktestComparisonData(new Dictionary<string,ImmutableArray<CandleData>>{["COMP"]=comp},30);
+        var series = ConditionSeriesEvaluator.PrepareIndicators(IndicatorFactory.Default,daily,TimeFrame.D1,requests,
+            new Dictionary<TimeFrame,IReadOnlyList<CandleData>>{[TimeFrame.W1]=weekly},comparisonData:data);
+        var expected = ConditionSeriesEvaluator.EvaluateSeries(node,map,series,0,Days);
+        Assert.Contains(true,expected);
+        Assert.Contains(false,expected);
+        var result = await OkAsync("sa_extract_signal_events", Weekly($$"""{"symbol":"PRIM","timeFrame":"D1","condition":{{PairRatio("COMP","1.8")}},"eventMode":"EveryTrueBar","includeBooleanSeries":true,"compactRows":false}"""));
+        Assert.Equal(expected,result.GetProperty("booleanSeries").GetProperty("values").EnumerateArray().Select(x=>x.GetBoolean()));
+        foreach (var ev in result.GetProperty("events").EnumerateArray())
+            Assert.Equal(series.ValueAt(requests[0].Key,ev.GetProperty("barIndex").GetInt32()),
+                ev.GetProperty("comparisons")[0].GetProperty("left").GetDecimal());
+    }
+
+    [Fact]
+    public void SweepUnit_UnionsVariantKeysButDifferentSamplesAddTheirCounts()
+    {
+        static SweepRun Run(params (int Key,bool Missing)[] keys) => new(null,false,5, PeriodEvidence:
+            ImmutableArray.Create(new PeriodComparisonEvidence("SPY",TimeFrame.W1,keys.ToImmutableDictionary(x=>x.Key,x=>x.Missing))));
+        var x = Run((1,true),(2,false));
+        var y = Run((2,false),(3,true));
+        var first = BacktestComparisonSupport.SweepUnit(new[]{x,x,y});
+        var second = BacktestComparisonSupport.SweepUnit(new[]{x});
+        Assert.Equal(new BacktestPeriodComparisonCoverage("SPY",TimeFrame.W1,3,5),Assert.Single(BacktestComparisonSupport.SumPeriodUnits(new[]{first,second})));
+        Assert.Throws<InvalidOperationException>(()=>BacktestComparisonSupport.SweepUnit(new[]{x,Run((1,false))}).ToArray());
+    }
+
+    private void SeedWeekly()
+    {
+        foreach (var symbol in new[] { "PRIM", "PEER" })
+            ParquetFixtureBuilder.SeedDailyOhlcvFromDatedCloses(_fixture.Settings.WeeklyDataPath!, symbol,
+                Enumerable.Range(0, 9).Select(i => (FirstDay.AddDays(7 * i).ToDateTime(TimeOnly.MinValue), 100m + i)).ToArray());
+    }
+
+    private static string Weekly(string json) => json.Replace("\"indicator\":\"PairRatio\"", "\"frame\":\"W1\",\"indicator\":\"PairRatio\"", StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("sa_run_backtest", 1, 1)]
+    [InlineData("sa_extract_signal_events", 1, 1)]
+    [InlineData("sa_run_portfolio_backtest", 2, 2)]
+    [InlineData("sa_optimize_backtest", 2, 4)]
+    [InlineData("sa_run_walk_forward_analysis", 2, 4)]
+    public async Task PeriodCoverage_FivePublicTools_HaveTheSameOrderedWireContract(string tool, long missing, long evaluated)
+    {
+        SeedWeekly();
+        Seed("COMP", 50m, Enumerable.Range(14, 7).ToArray());
+        string conditions = Conditions(PairRatio("COMP"));
+        string compact = ",\"compactReport\":true";
+        string args = tool switch
+        {
+            "sa_run_backtest" => $$"""{"symbol":"PRIM","conditions":{{conditions}},{{Period(21, 25)}},"compactRows":true,"tradesOffset":2}""",
+            "sa_extract_signal_events" => $$"""{"symbol":"PRIM","timeFrame":"D1","condition":{{PairRatio("COMP")}},{{Period(21, 25)}},"compactRows":true,"maxEvents":1}""",
+            "sa_run_portfolio_backtest" => $$"""{"symbols":["PRIM","PEER"],"conditions":{{conditions}},{{Period(21, 25)}},"compactReport":true}""",
+            "sa_optimize_backtest" => OptimizeArgs(",\"minTrades\":0" + compact),
+            _ => $$$"""{"symbol":"PRIM","conditions":{{{Conditions(PairRatio("COMP", """{"$param":"level"}"""))}}},"parameterRanges":{{{LevelRanges}}},"objective":"totalPnL","minInSampleTrades":0,"windows":{"list":[{"inSampleStart":"2024-01-21","inSampleEnd":"2024-01-25","outOfSampleStart":"2024-01-26","outOfSampleEnd":"2024-01-30"}]}}""",
+        };
+        JsonElement result = await OkAsync(tool, Weekly(args));
+        var row = Assert.Single(result.GetProperty("periodComparisonCoverage").EnumerateArray());
+        Assert.Equal(new[] { "symbol", "frame", "missingPeriods", "evaluationPeriods" }, row.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("COMP", row.GetProperty("symbol").GetString());
+        Assert.Equal("W1", row.GetProperty("frame").GetString());
+        Assert.Equal(missing, row.GetProperty("missingPeriods").GetInt64());
+        Assert.Equal(evaluated, row.GetProperty("evaluationPeriods").GetInt64());
+        Assert.Equal(new[] { $"Comparison data missing: COMP (W1) has no comparison bar in {missing} of {evaluated} evaluated periods." },
+            MissingSentences(result));
+    }
+
+    [Theory]
+    [InlineData(0, 4, 0)]
+    [InlineData(7, 11, 1)]
+    public async Task PeriodCoverage_ZeroSelectableAndFullyCoveredAreNotOmitted(int from, int to, long periods)
+    {
+        SeedWeekly();
+        var args = $$"""{"symbol":"PRIM","conditions":{{Conditions(PairRatio("COMP"))}},{{Period(from, to)}}}""";
+        var run = await OkAsync("sa_run_backtest", Weekly(args));
+        var row = Assert.Single(run.GetProperty("periodComparisonCoverage").EnumerateArray());
+        Assert.Equal(periods, row.GetProperty("evaluationPeriods").GetInt64());
+        Assert.Equal(0, row.GetProperty("missingPeriods").GetInt64());
+        var daily = await OkAsync("sa_run_backtest", args);
+        Assert.False(daily.TryGetProperty("periodComparisonCoverage", out _));
     }
 
     // ---- the tools that read conditions without running a backtest ----------------------------------------------------------------------

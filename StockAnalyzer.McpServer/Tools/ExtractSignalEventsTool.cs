@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
@@ -158,6 +159,7 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         }
         var comparisonSymbols = new List<ScreenerComparisonSymbol>();
         IBacktestConditionNode node = _conditions.BindSingleCondition(conditionElement, ConditionArgument, timeFrame, comparisonSymbols);
+        RunBacktestTool.RequireDailyRequest(arguments, timeFrame, ConditionSeriesEvaluator.CollectActiveSides(node));
 
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
@@ -253,24 +255,91 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
         }
 
         IReadOnlyList<BacktestComparisonInstrument> instruments = BacktestComparisonRequests.Validate(requests, timeFrame);
-        BacktestComparisonData? comparisonData = await LoadComparisonDataAsync(instruments, requestedEnd, cancellationToken).ConfigureAwait(false);
+        // Preserve the legacy D1 window when the end is omitted. A period request needs a separate end-cut
+        // window only when the same instrument (possibly another spelling) also has daily requests.
+        var dailySymbols = requests.Where(r => !BacktestComparisonRequests.IsNamedPeriod(r))
+            .Select(BacktestComparisonRequests.SymbolOf).OfType<string>().Select(SymbolHelper.NormalizeSymbol)
+            .ToHashSet(StringComparer.Ordinal);
+        BacktestComparisonData? comparisonData = await LoadComparisonDataAsync(instruments,
+            comparedSymbol => dailySymbols.Contains(SymbolHelper.NormalizeSymbol(comparedSymbol)) ? requestedEnd : effectiveEnd,
+            cancellationToken).ConfigureAwait(false);
+        if (comparisonData is not null && requestedEnd is null)
+        {
+            var sharedPeriodRequests = requests.Where(BacktestComparisonRequests.IsNamedPeriod)
+                .Where(r => dailySymbols.Contains(SymbolHelper.NormalizeSymbol(BacktestComparisonRequests.SymbolOf(r)!))).ToArray();
+            if (sharedPeriodRequests.Length > 0)
+            {
+                var sharedSymbols = sharedPeriodRequests.Select(r => SymbolHelper.NormalizeSymbol(BacktestComparisonRequests.SymbolOf(r)!))
+                    .ToHashSet(StringComparer.Ordinal);
+                var sharedInstruments = instruments.Where(i => sharedSymbols.Contains(SymbolHelper.NormalizeSymbol(i.Symbol))).ToArray();
+                BacktestComparisonData periodData = (await LoadComparisonDataAsync(sharedInstruments, _ => effectiveEnd,
+                    cancellationToken).ConfigureAwait(false))!;
+                var periods = new Dictionary<(string Symbol, TimeFrame Frame), ImmutableArray<CoreCandleData>>();
+                foreach (var request in sharedPeriodRequests)
+                {
+                    string compared = BacktestComparisonRequests.SymbolOf(request)!;
+                    TimeFrame frame = request.Frame!.Value;
+                    periods.TryAdd((SymbolHelper.NormalizeSymbol(compared), frame), periodData.PeriodBars(compared, frame, request.Key));
+                }
+                comparisonData = comparisonData.WithPeriodCache(periods);
+            }
+        }
         if (comparisonData is not null)
         {
             warnings.AddRange(BacktestComparisonSupport.Sentences(BacktestComparisonRequests
-                .MeasureCoverage(loadedBars, comparisonData, instruments.Select(instrument => instrument.Symbol), evaluationStartIndex)
+                .MeasureCoverage(loadedBars, comparisonData, requests.Where(r => !BacktestComparisonRequests.IsNamedPeriod(r)).Select(BacktestComparisonRequests.SymbolOf).OfType<string>(), evaluationStartIndex)
                 .Select(measured => measured.Coverage)
                 .ToImmutableArray()));
         }
 
+        IReadOnlyList<CandleData> indicatorBars = loadedBars;
+        if (requests.Any(r => IndicatorTimeframePolicy.RequiresCanonicalDaily(r.Type)) && timeFrame == TimeFrame.D1)
+        {
+            int limit = _limits.MaxCandlesPerRequest;
+            var full = await _gateway.GetCandlesUpToAsync(symbol, timeFrame, DateOnly.FromDateTime(loadedBars[^1].Timestamp), limit < int.MaxValue ? limit + 1 : limit, cancellationToken).ConfigureAwait(false);
+            if (full.Count > limit || full.Count < loadedBars.Count)
+                throw new ToolException(ToolErrorCodes.LimitExceeded, IndicatorTimeframePolicy.CanonicalDailyRequired, TimeFrameArgument);
+            indicatorBars = CanonicalDailyIndicatorInput<CandleData>.FromLoadedHistory(loadedBars, full, timeFrame);
+        }
+        var verifiedRequests = requests.Where(r => ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Type));
+        if (verifiedRequests.Any())
+        {
+            DateOnly? cutoff = requestedEnd ?? await _loader.GetLatestDailyDateAsync(symbol, cancellationToken).ConfigureAwait(false);
+            if (cutoff is null)
+                throw new ToolException(ToolErrorCodes.InsufficientMarketData, FullHistoryIndicatorInput<CandleData>.RequiredFor(verifiedRequests.First().Type), TimeFrameArgument);
+            foreach (var group in verifiedRequests.GroupBy(r => r.Frame ?? timeFrame))
+            {
+                var frame = group.Key;
+                if (frame == timeFrame)
+                    indicatorBars = await RequireFullHistoryAsync(indicatorBars, frame, cutoff.Value, group.First().Type).ConfigureAwait(false);
+                else
+                    additionalBars![frame] = await RequireFullHistoryAsync(additionalBars[frame], frame, cutoff.Value, group.First().Type).ConfigureAwait(false);
+            }
+
+            async Task<IReadOnlyList<CandleData>> RequireFullHistoryAsync(IReadOnlyList<CandleData> window, TimeFrame frame, DateOnly date, IndicatorType type)
+            {
+                int cap = _limits.MaxCandlesPerRequest;
+                var history = await _loader.LoadUpToAsync(symbol, frame, date, cap < int.MaxValue ? cap + 1 : cap, cancellationToken).ConfigureAwait(false);
+                if (history.Count > cap)
+                    throw new ToolException(ToolErrorCodes.LimitExceeded, FullHistoryIndicatorInput<CandleData>.RequiredFor(type), TimeFrameArgument);
+                var evidence = FullHistoryIndicatorInput<CandleData>.FromLoadedHistory(window, history, _gateway, symbol, frame, date);
+                if (evidence is not FullHistoryIndicatorInput<CandleData>)
+                    throw new ToolException(ToolErrorCodes.InsufficientMarketData, FullHistoryIndicatorInput<CandleData>.RequiredFor(type), TimeFrameArgument);
+                return evidence;
+            }
+        }
         IndicatorSeriesSet indicators = ConditionSeriesEvaluator.PrepareIndicators(
             _indicatorFactory,
-            loadedBars,
+            indicatorBars,
             timeFrame,
             requests,
             additionalBars,
             cancellationToken,
             comparisonData);
 
+        var periodRows = BacktestEngine.MeasurePeriods(loadedBars, evaluationStartIndex, f => additionalBars![f],
+            comparisonData, requests, indicators).Select(e => e.Counts).ToImmutableArray();
+        warnings.AddRange(BacktestComparisonSupport.PeriodWarnings(periodRows));
         bool[] series = ConditionSeriesEvaluator.EvaluateSeries(node, mapping, indicators, 0, loadedBarCount);
 
         // Event scanning
@@ -356,6 +425,7 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
             writer.WriteStartObject();
             writer.WriteString("symbol", symbol);
             writer.WriteString("timeFrame", timeFrame.ToString());
+            BacktestComparisonSupport.WritePeriods(writer, periodRows);
             writer.WriteNumber("loadedBarCount", loadedBarCount);
             writer.WriteNumber("evaluatedBarCount", evaluatedBarCount);
             writer.WriteNumber("eventCount", totalEventCount);
@@ -492,7 +562,7 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
     // that trades on more days than the evaluated one still covers all of its bars. A symbol without any stored bar is an error, while one whose bars
     // all lie after the end date only has no value anywhere.
     private async Task<BacktestComparisonData?> LoadComparisonDataAsync(
-        IReadOnlyList<BacktestComparisonInstrument> instruments, DateOnly? requestedEnd, CancellationToken cancellationToken)
+        IReadOnlyList<BacktestComparisonInstrument> instruments, Func<string, DateOnly?> endForSymbol, CancellationToken cancellationToken)
     {
         try
         {
@@ -500,7 +570,7 @@ internal sealed class ExtractSignalEventsTool : IMcpTool
                 instruments,
                 async symbol =>
                 {
-                    List<CandleData> bars = requestedEnd is { } end
+                    List<CandleData> bars = endForSymbol(symbol) is { } end
                         ? await _loader.LoadUpToAsync(symbol, TimeFrame.D1, end, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false)
                         : (await _loader.LoadAsync(symbol, TimeFrame.D1, McpLimitsContract.ComparisonHistoryBars, cancellationToken).ConfigureAwait(false)).Bars;
                     if (bars.Count == 0

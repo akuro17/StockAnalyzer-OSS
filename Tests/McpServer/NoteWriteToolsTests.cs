@@ -298,7 +298,7 @@ public sealed class NoteWriteToolsTests : IDisposable
                 {
                     // Any text is a legal note text (its own test below); U+0000 is not. Boolean true is valid for boolean flags.
                     if ((argument == "body" && value.StartsWith('"') && !value.Contains("\\u0000", StringComparison.Ordinal))
-                        || ((argument is "onlyPending" or "dryRun" or "allowOverwriteWithoutRevision") && value == "true"))
+                        || ((argument is "onlyPending" or "dryRun" or "allowOverwriteWithoutRevision" or "includeIndexDiagnostics") && value == "true"))
                     {
                         continue;
                     }

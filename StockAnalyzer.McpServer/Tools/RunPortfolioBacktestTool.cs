@@ -212,6 +212,7 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
             settings = settings with { RiskManagement = BacktestSettingsBinder.FromTemplate(saved.RiskManagement) };
         }
 
+        RunBacktestTool.RequireDailyRequest(arguments, timeFrame, BacktestConditionValidator.ActiveSides(conditions.Tree));
         string conditionSource = templateText is null ? ConditionsArgument : TemplateIdArgument;
         await _comparisonSymbols.ResolveAsync(conditions.ComparisonSymbols, conditionSource, allowUnregistered, universeWarnings, cancellationToken).ConfigureAwait(false);
 
@@ -462,9 +463,18 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
         advisoryWarnings.AddRange(BacktestComparisonSupport.SentencesAcross(
             sleeveHolders.Where(h => h.Artifact is not null).Select(h => h.Artifact!.Result.ComparisonCoverage), "symbols"));
 
+        var periodRows = BacktestComparisonSupport.SumPeriodUnits(orderedSleeves.Where(h => h.IsSuccess && h.Artifact is not null && h.Artifact.Metadata.SampleCount > 0)
+            .Select(h => h.Artifact!.Result.PeriodComparisonCoverage.AsEnumerable()));
         return ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
+            BacktestComparisonSupport.WritePeriods(writer, periodRows);
+            if (periodRows.Any(r => r.MissingPeriods > 0))
+            {
+                writer.WriteStartArray("warnings");
+                foreach (var warning in BacktestComparisonSupport.PeriodWarnings(periodRows)) writer.WriteStringValue(warning);
+                writer.WriteEndArray();
+            }
             writer.WriteString("method", "IndependentSleeves");
             writer.WriteString("allocation", "Equal");
             writer.WriteNumber("symbolCount", symbolCount);

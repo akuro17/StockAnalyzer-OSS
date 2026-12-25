@@ -124,8 +124,6 @@ public sealed class PortfolioLedgerInitializerTests : IDisposable
 
     [Theory]
     [InlineData("{\"protocol\":2}")]
-    [InlineData("not json")]
-    [InlineData("")]
     public async Task UnsupportedMarker_IsMarkerUnsupported_AndNotOverwritten(string content)
     {
         File.WriteAllText(MarkerPath, content);
@@ -133,6 +131,19 @@ public sealed class PortfolioLedgerInitializerTests : IDisposable
         var status = await PortfolioLedgerInitializer.InitializeAsync(Location);
 
         Assert.Equal(PortfolioInitializeStatus.MarkerUnsupported, status);
+        Assert.Equal(content, File.ReadAllText(MarkerPath));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("")]
+    public async Task CorruptedOrEmptyMarker_IsUnavailable_AndNotOverwritten(string content)
+    {
+        File.WriteAllText(MarkerPath, content);
+
+        var status = await PortfolioLedgerInitializer.InitializeAsync(Location);
+
+        Assert.Equal(PortfolioInitializeStatus.Unavailable, status);
         Assert.Equal(content, File.ReadAllText(MarkerPath));
     }
 

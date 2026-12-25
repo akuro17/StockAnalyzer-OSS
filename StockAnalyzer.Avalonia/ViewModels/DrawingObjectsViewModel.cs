@@ -798,7 +798,8 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                 {
                     var newVM = new DrawingObjectItemViewModel(model, manager, () => NotifySelectedProperties(), m => OpenSettingsForModelAsync(m), _iconDrawingService, layerService, () => _chartViewModel?.DrawingEditCoordinator,
                         CanLinkAsParent, LinkAsParent, CanUnlink, Unlink, GetLinkRole,
-                        () => _chartViewModel?.CreateDrawingCalculationContext() ?? StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext.Empty);
+                        () => _chartViewModel?.CreateDrawingCalculationContext() ?? StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext.Empty,
+                        clone => _chartViewModel?.OnDrawingFinished(clone));
                     Items.Insert(targetIndex, newVM);
                     itemMap[model.Id] = newVM;
                 }
@@ -1159,11 +1160,21 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
             .ToList());
 
         var context = _chartViewModel?.CreateDrawingCalculationContext() ?? DrawingCalculationContext.Empty;
+        bool hasRelPerfChild = false;
         foreach (var child in children)
         {
             // The anchors were moved onto the parent's anchor point: a fixed-period range drawing is put back on exactly its period (a completed move).
             DrawingRecalculation.SnapRangeAfterEdit(child, context.Candles, StockAnalyzer.Core.Drawing.RangeSnapKind.BodyMove);
             DrawingRecalculation.AfterMoveCompleted(child, context);
+            if (child is Drawing.RelativePerformanceLineObject)
+            {
+                hasRelPerfChild = true;
+            }
+        }
+
+        if (hasRelPerfChild)
+        {
+            _chartViewModel?.RefreshRelativePerformanceLineDrawingsAsync();
         }
     }
 
@@ -1277,6 +1288,10 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
             {
                 Drawing.DeferredComputationRecalculator.TryRecalculate(obj, _chartViewModel.Candles);
             }
+            if (obj is Drawing.RelativePerformanceLineObject)
+            {
+                _chartViewModel?.OnDrawingFinished(obj);
+            }
             ObjectManager?.NotifyObjectChanged(obj.Id);
             if (_chartViewModel?.DrawingEditCoordinator == null)
             {
@@ -1320,6 +1335,10 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                 dtwObj.HasSearchSettingsChanged(dtwSnapshot.Value))
             {
                 _chartViewModel?.OnDrawingFinished(dtwObj);
+            }
+            else if (editTarget is Drawing.RelativePerformanceLineObject)
+            {
+                _chartViewModel?.OnDrawingFinished(editTarget);
             }
 
             ObjectManager?.NotifyObjectChanged(editTarget.Id);

@@ -8,13 +8,12 @@
          It deliberately has no ToolTip: the flyout is the only popup, so a hover never shows a second copy. Only terms, ranges and formats belong here;
          a warning, a disclaimer or a note about an action that cannot be undone stays visible next to the field (HelpTip.axaml.cs). -->
     <Button x:Name="Trigger"
-            Width="{x:Static ui:HelpTipUiLayout.Diameter}"
-            Height="{x:Static ui:HelpTipUiLayout.Diameter}"
+            Width="{x:Static ui:HelpTipUiLayout.HitTargetSize}"
+            Height="{x:Static ui:HelpTipUiLayout.HitTargetSize}"
             MinWidth="0" MinHeight="0"
             Padding="{x:Static ui:HelpTipUiLayout.ButtonPadding}"
             CornerRadius="{x:Static ui:HelpTipUiLayout.ButtonCorner}"
-            BorderThickness="{x:Static ui:HelpTipUiLayout.ButtonBorder}"
-            BorderBrush="{DynamicResource Brush.Border.Primary}"
+            BorderThickness="0"
             Background="Transparent"
             Foreground="{DynamicResource Brush.Text.Secondary}"
             HorizontalContentAlignment="Center"
@@ -23,7 +22,16 @@
             Focusable="True"
             IsTabStop="True"
             AutomationProperties.Name="{l:Localize Common_Help}">
-        <TextBlock Text="{x:Static ui:HelpTipUiLayout.Glyph}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <Border Width="{x:Static ui:HelpTipUiLayout.Diameter}"
+                Height="{x:Static ui:HelpTipUiLayout.Diameter}"
+                CornerRadius="{x:Static ui:HelpTipUiLayout.ButtonCorner}"
+                BorderThickness="{x:Static ui:HelpTipUiLayout.ButtonBorder}"
+                BorderBrush="{DynamicResource Brush.Border.Primary}"
+                Background="Transparent"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center">
+            <TextBlock Text="{x:Static ui:HelpTipUiLayout.Glyph}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Border>
         <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedLeft" ShowMode="Standard">
                 <TextBlock TextWrapping="Wrap"

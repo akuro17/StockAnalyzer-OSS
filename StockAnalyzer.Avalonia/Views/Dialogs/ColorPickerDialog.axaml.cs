@@ -12,6 +12,7 @@ public partial class ColorPickerDialog : Window
     public ColorPickerDialog()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
     }
 
     public ColorPickerDialog(Color initialColor) : this()

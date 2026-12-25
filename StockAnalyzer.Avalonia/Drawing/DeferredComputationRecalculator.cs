@@ -149,6 +149,9 @@ public static class DeferredComputationRecalculator
             case ClassicPivotPointsObject cpp:
                 cpp.Recalculate(candles);
                 return true;
+            case RelativePerformanceLineObject relLine:
+                relLine.Recalculate(candles, context.Symbol);
+                return true;
             case InterpolationCurveObjectBase interpolation:
                 interpolation.Recalculate(candles);
                 return true;

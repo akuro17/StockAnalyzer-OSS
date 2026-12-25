@@ -2,6 +2,7 @@ using StockAnalyzer.Core.Services;
 using System.Collections.Immutable;
 using System.Text.Json;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
@@ -169,6 +170,7 @@ internal sealed class RunBacktestTool : IMcpTool
         }
 
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
+        RequireDailyRequest(arguments, timeFrame, BacktestConditionValidator.ActiveSides(conditions.Tree));
         Core.Services.SymbolLookupSnapshot backtestSnapshot = await _symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         using IDisposable snapshotScope = Core.Services.SymbolLookupSnapshotScope.Enter(backtestSnapshot);
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, SymbolArgument)!, SymbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
@@ -273,6 +275,18 @@ internal sealed class RunBacktestTool : IMcpTool
     }
 
     internal static DateTime ToUtc(DateOnly date) => DateTime.SpecifyKind(date.ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc);
+
+    internal static void RequireDailyRequest(JsonElement arguments, TimeFrame frame, IEnumerable<BacktestConditionSide> sides)
+    {
+        foreach (var side in sides)
+        {
+            if (!IndicatorTimeframePolicy.RequiresCanonicalDaily(side.IndicatorType)) continue;
+            if (!ToolArgs.HasNonNullProperty(arguments, TimeFrameArgument, out _))
+                throw new ToolException(ToolErrorCodes.InvalidArgument, IndicatorTimeframePolicy.ExplicitDailyRequestRequired, TimeFrameArgument);
+            if (frame != TimeFrame.D1 || side.Frame is { } own && own != TimeFrame.D1)
+                throw new ToolException(ToolErrorCodes.UnsupportedTimeFrame, IndicatorTimeframePolicy.CanonicalDailyRequired, TimeFrameArgument);
+        }
+    }
 
     internal static TimeFrame ResolveTimeFrame(JsonElement arguments)
     {
@@ -395,6 +409,8 @@ internal sealed class RunBacktestTool : IMcpTool
             notes.Add("No stored bar lies inside the period: nothing was evaluated, so every metric is undefined.");
         }
         notes.AddRange(advisoryWarnings);
+        BacktestComparisonSupport.WritePeriods(writer, result.PeriodComparisonCoverage);
+        notes.AddRange(BacktestComparisonSupport.PeriodWarnings(result.PeriodComparisonCoverage));
 
         if (notes.Count > 0)
         {

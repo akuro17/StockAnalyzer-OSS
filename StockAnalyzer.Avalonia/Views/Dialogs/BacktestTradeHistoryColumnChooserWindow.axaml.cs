@@ -14,6 +14,7 @@ public partial class BacktestTradeHistoryColumnChooserWindow : Window
     public BacktestTradeHistoryColumnChooserWindow()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
         var listBox = this.FindControl<ListBox>("ColumnsListBox");
         if (listBox != null)
         {

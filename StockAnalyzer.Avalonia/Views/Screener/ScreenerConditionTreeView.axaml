@@ -12,11 +12,11 @@
          drop-indicator styles target. -->
     <UserControl.DataTemplates>
         <TreeDataTemplate DataType="svm:ScreenerConditionGroupViewModel" ItemsSource="{Binding Children}">
-            <Border Classes="ConditionRow" Background="Transparent" Padding="2" ToolTip.ServiceEnabled="{Binding HasHoverText}">
+            <Border Classes="ConditionRow" Background="Transparent" Padding="4" ToolTip.ServiceEnabled="{Binding HasHoverText}">
                 <!-- A list without conditions has no expression to show: HasHoverText switches the tooltip service off for the row (an invisible content would still open an empty popup).
                      ServiceEnabled is inherited, so the context menu below (it carries the disabled-add reason tooltip) switches it back on. -->
                 <ToolTip.Tip>
-                    <StackPanel Spacing="2" AttachedToVisualTree="OnHoverTipAttached">
+                    <StackPanel Spacing="4" AttachedToVisualTree="OnHoverTipAttached">
                         <TextBlock Text="{Binding HoverUpperText}" TextWrapping="NoWrap" IsVisible="{Binding HoverUpperText, Converter={x:Static ObjectConverters.IsNotNull}}"
                                    FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"/>
                         <TextBlock Text="{Binding HoverLowerText}" TextWrapping="NoWrap" IsVisible="{Binding HoverLowerText, Converter={x:Static ObjectConverters.IsNotNull}}"
@@ -50,7 +50,7 @@
         </TreeDataTemplate>
 
         <DataTemplate DataType="svm:ScreenerConditionLeafViewModel">
-            <Border Classes="ConditionRow" Background="Transparent" Padding="2">
+            <Border Classes="ConditionRow" Background="Transparent" Padding="4">
                 <ToolTip.Tip>
                     <TextBlock Text="{Binding HoverLowerText}" TextWrapping="NoWrap" AttachedToVisualTree="OnHoverTipAttached"
                                FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"/>
@@ -61,7 +61,7 @@
                                   Command="{Binding Tree.DeleteNodeCommand}" CommandParameter="{Binding}"/>
                     </ContextMenu>
                 </Border.ContextMenu>
-                <StackPanel Orientation="Horizontal" Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="8">
                     <CheckBox IsChecked="{Binding Entry.IsEnabled}" VerticalAlignment="Center"/>
                     <TextBlock Classes="CellValue" Text="{Binding DisplayText}" VerticalAlignment="Center"/>
                 </StackPanel>
@@ -92,21 +92,21 @@
         <Style Selector="Border.ConditionRow.DropBefore">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
             <Setter Property="BorderThickness" Value="0,1,0,0"/>
-            <Setter Property="Padding" Value="2,1,2,2"/>
+            <Setter Property="Margin" Value="0,-1,0,0"/>
         </Style>
         <Style Selector="Border.ConditionRow.DropAfter">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
             <Setter Property="BorderThickness" Value="0,0,0,1"/>
-            <Setter Property="Padding" Value="2,2,2,1"/>
+            <Setter Property="Margin" Value="0,0,0,-1"/>
         </Style>
         <Style Selector="Border.ConditionRow.DropInside">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="1"/>
+            <Setter Property="Margin" Value="-1"/>
         </Style>
     </UserControl.Styles>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <TreeView Classes="ConditionTree"
                   ItemsSource="{Binding Roots}"
                   Background="Transparent"

@@ -2,6 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using SkiaSharp;
+using StockAnalyzer.Core.Rendering;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,9 +45,9 @@ public sealed class MultiSymbolChartParityTests : IDisposable
         }
     }
 
-    private async Task<McpMessageDispatcher> StartAsync(bool enableChartExport = true)
+    private async Task<McpMessageDispatcher> StartAsync(bool enableChartExport = true, ReadOnlyDataTreeFixture? data = null)
     {
-        Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(_fixture);
+        Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(data ?? _fixture);
         IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         McpServerRuntime runtime = McpServerComposition.Create(
             configuration,
@@ -54,6 +57,84 @@ public sealed class MultiSymbolChartParityTests : IDisposable
         _runtimes.Add(runtime);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         return runtime.Dispatcher;
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(11)]
+    public async Task RenderChartImage_ComparisonLegendDrawsEveryVisibleMember(int visibleCount)
+    {
+        string[] symbols = Enumerable.Range(0, 11).Select(i => $"LEG{i:D2}").ToArray();
+        using var data = ReadOnlyDataTreeFixture.Create(35, symbols);
+        var dispatch = await StartAsync(data: data);
+        string args = JsonSerializer.Serialize(new
+        {
+            symbol = symbols[0], timeFrame = "D1", style = "UserSettings", barCount = 20,
+            comparisonSeries = symbols.Select((s, i) => new { symbol = s, chartType = "Line", visible = i < visibleCount, color = "#FF00FF" }),
+            overlays = new[] { new { id = "ma", type = "SMA", parameters = new { Period = 5 } } },
+        });
+        using var doc = (await McpTestSupport.CallAsync(dispatch, "sa_render_chart_image", args))!;
+        Assert.False(McpTestSupport.IsError(doc), doc.RootElement.ToString());
+        JsonElement result = McpTestSupport.Structured(doc);
+        var legend = result.GetProperty("legend");
+        Assert.Equal(visibleCount + 1, legend.GetArrayLength()); // Includes the overlay in metadata.
+        Assert.Equal(visibleCount, result.GetProperty("legendEntriesInImage").GetInt32());
+
+        using var png = SKBitmap.Decode(McpTestSupport.Result(doc).GetProperty("content")[1].GetProperty("data").GetBytesFromBase64());
+        var axes = result.GetProperty("axes");
+        int top = axes.GetProperty("pricePlotTopPx").GetInt32() + AiChartImageStyle.LegendPaddingPx;
+        for (int i = 0; i < visibleCount; i++)
+        {
+            Assert.StartsWith(symbols[i] + " ", legend[i].GetProperty("id").GetString());
+            int y = top + AiChartImageStyle.LegendPaddingPx / 2 + i * AiChartImageStyle.LegendRowHeightPx
+                + AiChartImageStyle.LegendRowHeightPx / 2;
+            int run = 0, longest = 0;
+            for (int x = png.Width / 2; x < png.Width; x++)
+            {
+                SKColor c = png.GetPixel(x, y);
+                run = c.Red > c.Green + 80 && c.Blue > c.Green + 80 ? run + 1 : 0;
+                longest = Math.Max(longest, run);
+            }
+            Assert.True(longest >= AiChartImageStyle.LegendSwatchWidthPx / 2, $"No legend swatch for {symbols[i]} at y={y} (run={longest})");
+        }
+    }
+
+    [Theory]
+    [InlineData(1200, 320, 7)] // With an oscillator and volume: 134 px price panel; only seven entire rows fit.
+    [InlineData(320, 800, 0)] // The first full legend label is wider than this padded panel.
+    public async Task RenderChartImage_ComparisonLegendStaysInsidePricePanel(int width, int height, int expectedRows)
+    {
+        string[] symbols = Enumerable.Range(0, 11).Select(i => $"LEG{i:D2}").ToArray();
+        using var data = ReadOnlyDataTreeFixture.Create(35, symbols);
+        var dispatch = await StartAsync(data: data);
+        string Args(bool showLegend) => JsonSerializer.Serialize(new
+        {
+            symbol = symbols[0], timeFrame = "D1", style = "UserSettings", barCount = 20,
+            width, height, includeVolume = true,
+            comparisonSeries = symbols.Select(s => new { symbol = s, chartType = "Line", color = "#FF00FF" }),
+            oscillators = new[] { new { id = "rs", type = "RSI", parameters = new { Period = 5 } } },
+            minimal = new { includeLegend = showLegend, paddingPx = width == 320 ? 64 : 0 },
+        });
+        using var on = (await McpTestSupport.CallAsync(dispatch, "sa_render_chart_image", Args(true)))!;
+        using var off = (await McpTestSupport.CallAsync(dispatch, "sa_render_chart_image", Args(false)))!;
+        Assert.False(McpTestSupport.IsError(on), on.RootElement.ToString());
+        Assert.False(McpTestSupport.IsError(off), off.RootElement.ToString());
+        JsonElement result = McpTestSupport.Structured(on), hidden = McpTestSupport.Structured(off);
+        Assert.Equal(12, result.GetProperty("legend").GetArrayLength());
+        Assert.Equal(result.GetProperty("legend").GetRawText(), hidden.GetProperty("legend").GetRawText());
+        Assert.Equal(0, hidden.GetProperty("legendEntriesInImage").GetInt32());
+        Assert.Equal(expectedRows, result.GetProperty("legendEntriesInImage").GetInt32());
+
+        using var drawn = SKBitmap.Decode(McpTestSupport.Result(on).GetProperty("content")[1].GetProperty("data").GetBytesFromBase64());
+        using var baseline = SKBitmap.Decode(McpTestSupport.Result(off).GetProperty("content")[1].GetProperty("data").GetBytesFromBase64());
+        var axes = result.GetProperty("axes");
+        int top = axes.GetProperty("pricePlotTopPx").GetInt32(), bottom = axes.GetProperty("pricePlotBottomPx").GetInt32();
+        byte[] actual = drawn.Bytes, noLegend = baseline.Bytes;
+        Assert.True(actual.AsSpan(bottom * drawn.RowBytes).SequenceEqual(noLegend.AsSpan(bottom * baseline.RowBytes)), "Legend changed pixels below the price panel.");
+        bool pricePanelChanged = !actual.AsSpan(top * drawn.RowBytes, (bottom - top) * drawn.RowBytes)
+            .SequenceEqual(noLegend.AsSpan(top * baseline.RowBytes, (bottom - top) * baseline.RowBytes));
+        Assert.Equal(expectedRows > 0, pricePanelChanged);
     }
 
     [Fact]

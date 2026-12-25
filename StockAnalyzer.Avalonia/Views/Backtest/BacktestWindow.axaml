@@ -38,7 +38,7 @@
     <Window.Styles>
         <Style Selector="TabItem">
             <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
-            <Setter Property="Padding" Value="16,10"/>
+            <Setter Property="Padding" Value="16,8"/>
         </Style>
         <Style Selector="TabControl">
             <Setter Property="Padding" Value="0"/>
@@ -109,22 +109,22 @@
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                         <Button Content="{l:Localize Backtest_Btn_Run}"
                                 AutomationProperties.AutomationId="Backtest_RunButton"
-                                Theme="{StaticResource PrimaryButtonStyle}"
-                                Width="90" Height="36"
+                                Theme="{DynamicResource PrimaryButtonStyle}"
+                                MinWidth="90" MinHeight="36" Padding="12,8" Margin="0"
                                 FontSize="{DynamicResource BaseFontSize}"
                                 Command="{Binding RunBacktestCommand}"/>
                         <Button Content="{l:Localize Btn_Cancel}"
                                 AutomationProperties.AutomationId="Backtest_CancelButton"
-                                Theme="{StaticResource SecondaryButtonStyle}"
-                                Width="90" Height="36"
+                                Theme="{DynamicResource SecondaryButtonStyle}"
+                                MinWidth="90" MinHeight="36" Padding="12,8" Margin="0"
                                 FontSize="{DynamicResource BaseFontSize}"
                                 Command="{Binding CancelBacktestCommand}"/>
                         <!-- Save/Restore Configuration buttons removed at the owner's explicit request; the Restore command itself was
                              removed later. SaveConfigurationCommand is left untouched
                              (BacktestConfigurationRoundTripTests exercises it directly). -->
                         <Button Content="{l:Localize Btn_Reset}"
-                                Theme="{StaticResource SecondaryButtonStyle}"
-                                Width="90" Height="36"
+                                Theme="{DynamicResource SecondaryButtonStyle}"
+                                MinWidth="90" MinHeight="36" Padding="12,8" Margin="0"
                                 FontSize="{DynamicResource BaseFontSize}"
                                 Command="{Binding ResetToDefaultsCommand}"/>
                     </StackPanel>
@@ -137,7 +137,7 @@
             <controls:ToastOverlay Grid.Row="0" Grid.RowSpan="3"
                                    Service="{Binding IndicatorSelection.ToastService}" Icon="✅"
                                    VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                                   Margin="0,0,0,60"
+                                   Margin="0,0,0,32"
                                    ZIndex="1000"/>
         </Grid>
     </Border>

@@ -143,5 +143,8 @@ public enum DrawingTool
     CubicSplineCurve,
     RegularPolygon,
     BootstrapConfidenceBand,
-    RangeRegimeDiagnosticCard
+    RangeRegimeDiagnosticCard,
+
+    // Relative performance vertical line (appended: enum ordinals are persisted/compared, never insert above)
+    RelativePerformanceLine
 }

@@ -32,10 +32,20 @@ public class PatternFlagSeriesSchemaTests
     private static CoreCandleData[] CoreBars(int seed)
         => PatternEngineTestBars.Walk(seed, Bars).Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
 
+    private static IReadOnlyList<CoreCandleData> DailyFixture(IndicatorType type, CoreCandleData[] bars)
+    {
+        if (!IndicatorTimeframePolicy.RequiresCanonicalDaily(type)) return bars;
+        // The original walk has constant volume: it cannot exercise a strict lower-volume event.
+        if (type == IndicatorType.SpreadVolume)
+            for (int i = 0; i < bars.Length; i++)
+                bars[i] = bars[i] with { Volume = 1000 + (i * 53 % 127) };
+        return CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(bars, bars, TimeFrame.D1);
+    }
+
     private static (ICoreIndicator Indicator, IIndicatorResult Result) Calculate(IndicatorType type, int seed = 3)
     {
         ICoreIndicator indicator = Factory.Create(type, FormationFixtures.RelaxedParameters(type))!;
-        IIndicatorResult result = indicator.Calculate(CoreBars(seed));
+        IIndicatorResult result = indicator.Calculate(DailyFixture(type, CoreBars(seed)));
         Assert.True(result.IsSuccessful, result.ErrorMessage);
         return (indicator, result);
     }
@@ -86,6 +96,10 @@ public class PatternFlagSeriesSchemaTests
             [IndicatorType.SmcBreakerBlock] = ("BullishBreaker", "BearishBreaker"),
             [IndicatorType.SmcFairValueGap] = ("BullishFvg", "BearishFvg"),
             [IndicatorType.SmcInversionFvg] = ("BullishIfvg", "BearishIfvg"),
+            [IndicatorType.WilliamsFractal] = ("BullishWilliamsFractal", "BearishWilliamsFractal"),
+            [IndicatorType.RsiFailureSwing] = ("BullishRsiFailureSwing", "BearishRsiFailureSwing"),
+            [IndicatorType.SpreadVolume] = ("BullishSpreadVolume", "BearishSpreadVolume"),
+            [IndicatorType.TripleReversal] = ("BullishTripleReversal", "BearishTripleReversal"),
         };
 
         Assert.Equal(expected.Count, PatternFlagIndicatorCatalog.Rows.Count(r => r.HasDirection));
@@ -424,8 +438,18 @@ public class PatternFlagSeriesSchemaTests
         PatternFlagSpec row = PatternFlagIndicatorCatalog.Get(type);
         int bars = row.MinBars + 5; // far below the 500 bars of the warm-up request
         CoreCandleData[] core = CoreBars(2).Take(bars).ToArray();
+        if (type == IndicatorType.TripleReversal)
+        {
+            // Seven bars are sufficient only if five previous extrema have actually confirmed.
+            decimal[] prices = [100, 94, 102, 93, 101, 93, 92];
+            for (int i = 0; i < core.Length; i++)
+            {
+                decimal p = prices[Math.Min(i, prices.Length - 1)];
+                core[i] = core[i] with { Open = p, High = p, Low = p, Close = p };
+            }
+        }
 
-        IIndicatorResult result = Factory.Create(type)!.Calculate(core);
+        IIndicatorResult result = Factory.Create(type)!.Calculate(DailyFixture(type, core));
 
         Assert.True(result.IsSuccessful, result.ErrorMessage);
         IReadOnlyList<decimal?> main = result.GetSeries(IndicatorResult.MainSeriesName);

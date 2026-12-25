@@ -32,7 +32,7 @@ namespace StockAnalyzer.Core.Tests.Backtest;
 /// when the two calendars differ, and what the run reports about missing comparison bars.
 /// </summary>
 [Trait("Category", "BacktestVerification")]
-public sealed class BacktestTwoSymbolTests
+public sealed class BacktestTwoSymbolTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private const string Primary = "TEST";
     private const string Other = "OTHER";
@@ -181,13 +181,13 @@ public sealed class BacktestTwoSymbolTests
     [Theory]
     [InlineData(TimeFrame.W1)]
     [InlineData(TimeFrame.MN1)]
-    public void Condition_OnAHigherTimeframe_IsRefused(TimeFrame frame)
+    public void Condition_OnAPeriodFrame_KeepsTheDeclaredRequest(TimeFrame frame)
     {
         var side = Side(IndicatorType.PairRatio, Parameters(IndicatorType.PairRatio), frame);
 
-        var ex = Assert.Throws<ArgumentException>(() => new ConditionBasedBacktestStrategy(new[] { Condition(side) }));
-
-        Assert.Contains($"'PairRatio' compares two symbols and runs on daily bars only; Frame '{frame}' is not allowed.", ex.Message);
+        var request = Assert.Single(new ConditionBasedBacktestStrategy(new[] { Condition(side) }).GetRequiredIndicators());
+        Assert.Equal(frame, request.Frame);
+        Assert.Equal(Other, BacktestComparisonRequests.SymbolOf(request));
     }
 
     [Fact]
@@ -221,12 +221,12 @@ public sealed class BacktestTwoSymbolTests
     }
 
     [Fact]
-    public void Request_OnAHigherTimeframe_IsRefused_InsteadOfHavingNoValue()
+    public void Request_OnAnUnsupportedFrame_IsRefused_InsteadOfHavingNoValue()
     {
         var ex = Assert.Throws<InvalidOperationException>(() => BacktestComparisonRequests.Validate(
-            new[] { PairRatioRequest(frame: TimeFrame.W1) }, TimeFrame.D1));
+            new[] { PairRatioRequest(frame: (TimeFrame)int.MaxValue) }, TimeFrame.D1));
 
-        Assert.Contains("daily bars only", ex.Message);
+        Assert.Contains("Use D1, W1 or MN1.", ex.Message);
     }
 
     [Theory]
@@ -357,6 +357,124 @@ public sealed class BacktestTwoSymbolTests
 
         Assert.Equal(new BacktestComparisonCoverage(Other, 10, 10), Assert.Single(result.ComparisonCoverage));
         Assert.Empty(result.Signals);
+    }
+
+    public static IEnumerable<object[]> PeriodIndicators() =>
+        TwoSymbolTypes.SelectMany(type => new[] { new object[] { type, TimeFrame.W1 }, new object[] { type, TimeFrame.MN1 } });
+
+    [Theory]
+    [MemberData(nameof(PeriodIndicators))]
+    public void ForeignIndicator_MatchesIndependentPeriodCandlesAndCausalAlignment(IndicatorType type, TimeFrame frame)
+    {
+        // A and B have no common trading date; known period labels include the 2020 ISO week 53 and leap February.
+        var origin = new DateTime(2019, 1, frame == TimeFrame.W1 ? 7 : 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTime Label(int i) => frame == TimeFrame.W1 ? origin.AddDays(7 * i) : origin.AddMonths(i);
+        static CandleData Bar(DateTime t, decimal value) => new(t, value, value, value, value, 1000);
+        var a = Enumerable.Range(0, 140).Select(i => Bar(Label(i), 50m + 0.3m * i + i % 7)).ToImmutableArray();
+        var b = Enumerable.Range(0, a.Length).Where(i => i % 29 != 17).Select(i => Bar(Label(i), 40m + 0.23m * i + i % 11)).ToImmutableArray();
+        var baseBars = a.Select(c => Bar(c.Timestamp.AddDays(1), c.Close)).ToImmutableArray();
+        var dailyB = b.SelectMany(c => new[] { Bar(c.Timestamp.AddDays(2), c.Close), Bar(c.Timestamp.AddDays(2), 99999m) }).ToImmutableArray();
+        var parameters = Parameters(type);
+        var request = new StrategyIndicatorRequest("k", type, parameters, frame);
+        var native = IndicatorFactory.Default.Create(type, parameters.Clone())!;
+        var reference = CrossTickerCommonDateCalculator.Calculate(native, ConditionSeriesEvaluator.ToCoreCandles(a),
+            ConditionSeriesEvaluator.ToCoreCandles(b), frame, CrossTickerAlignmentSettings.DefaultMaxGapBars);
+        Assert.True(reference.IsSuccessful, reference.ErrorMessage);
+        var expected = TimeframeAlignment.Align(baseBars, a, reference.MainValues.ToImmutableArray());
+        var actual = ConditionSeriesEvaluator.PrepareIndicators(IndicatorFactory.Default, baseBars, TimeFrame.D1, new[] { request },
+            new Dictionary<TimeFrame, IReadOnlyList<CandleData>> { [frame] = a }, comparisonData: Data(dailyB));
+        for (int i = 0; i < a.Length; i++) Assert.Equal(expected[i], actual.ValueAt(request.Key, i));
+        if (type == IndicatorType.PairRatio)
+            output.WriteLine("RATIO_" + frame + "=" + JsonSerializer.Serialize(Enumerable.Range(0, a.Length).Select(i => actual.ValueAt(request.Key, i))));
+        var side = Side(type, parameters, frame);
+        var node = new BacktestConditionLeaf(Condition(side, right: 0.8m));
+        var predicates = ConditionSeriesEvaluator.EvaluateSeries(node,
+            new Dictionary<BacktestConditionSide, string> { [side] = request.Key }, actual, 0, a.Length);
+        Assert.Equal(expected.Select(value => value > 0.8m), predicates);
+    }
+
+    [Fact]
+    public void ForeignPair_TriggersRealNextBarTrade_AndThresholdEqualityDoesNot()
+    {
+        var bars = Enumerable.Range(0, 22).Select(i => Flat(i, 100m)).ToImmutableArray();
+        var weeks = ImmutableArray.Create(Flat(0, 100m), Flat(7, 100m), Flat(14, 40m), Flat(21, 40m));
+        var input = new BacktestInput(bars, Primary, TimeFrame.D1, BacktestInput.CurrentDataVersion,
+            bars[0].Timestamp, bars[^1].Timestamp, 0, 0, new Dictionary<TimeFrame, ImmutableArray<CandleData>> { [TimeFrame.W1] = weeks },
+            Data(ImmutableArray.Create(Flat(1, 50m), Flat(8, 50m), Flat(15, 50m))));
+        BacktestResult Run(decimal threshold) => VerificationHarness.Run(input, VerificationHarness.MakeConfig(),
+            new ConditionBasedBacktestStrategy(new[] {
+                Condition(Side(IndicatorType.PairRatio, Parameters(IndicatorType.PairRatio), TimeFrame.W1), right: threshold),
+                Condition(Side(IndicatorType.Price), ComparisonOperator.GreaterThan, 0m, BacktestConditionRole.ExitOnly) }));
+        var traded = Run(1.9m);
+        Assert.NotEmpty(traded.Trades);
+        Assert.Equal(7, traded.Signals[0].BarIndex);
+        Assert.Equal(8, traded.Fills[0].BarIndex);
+        // Materialize the closed-week predicate independently on D1: true only on bars 7..20.
+        var oracleBars = bars.Select((_, i) => Flat(i, i is >= 7 and <= 20 ? 50m : 100m)).ToImmutableArray();
+        var oracleInput = new BacktestInput(bars, Primary, TimeFrame.D1, BacktestInput.CurrentDataVersion,
+            bars[0].Timestamp, bars[^1].Timestamp, 0, 0, comparisonData: Data(oracleBars));
+        var oracle = VerificationHarness.Run(oracleInput, VerificationHarness.MakeConfig(), new ConditionBasedBacktestStrategy(new[] {
+            Condition(Side(IndicatorType.PairRatio, Parameters(IndicatorType.PairRatio)), right: 1.9m),
+            Condition(Side(IndicatorType.Price), ComparisonOperator.GreaterThan, 0m, BacktestConditionRole.ExitOnly) }));
+        Assert.Equal(oracle.Signals.Select(s => s.BarIndex), traded.Signals.Select(s => s.BarIndex));
+        Assert.Equal(oracle.Fills.ToArray(), traded.Fills.ToArray());
+        Assert.Equal(oracle.Trades.ToArray(), traded.Trades.ToArray());
+        output.WriteLine("SIGNAL_BARS=" + JsonSerializer.Serialize(traded.Signals.Select(s => s.BarIndex)));
+        output.WriteLine("FILL_BARS=" + JsonSerializer.Serialize(traded.Fills.Select(f => f.BarIndex)));
+        Assert.Empty(traded.ComparisonCoverage);
+        Assert.Equal(new BacktestPeriodComparisonCoverage(Other, TimeFrame.W1, 0, 3), Assert.Single(traded.PeriodComparisonCoverage));
+        var negative = Run(2m);
+        Assert.Empty(negative.Signals);
+        Assert.Empty(negative.Fills);
+    }
+
+    [Fact]
+    public void NativePeriodRequests_UnionOffsetsAndAliases_CountPreBaseBarMissingOnlyOnce()
+    {
+        // Mon Jan 5 as day 0. Evaluate the last five weekdays: five references to the same missing week.
+        var daily = Enumerable.Range(0, 19).Select(i => Flat(i, 100m)).ToImmutableArray();
+        var weeks = new[] { Flat(0, 80m), Flat(7, 90m), Flat(14, 100m) }.ToImmutableArray();
+        var secondary = Data(ImmutableArray.Create(Flat(2, 50m), Flat(16, 55m)));
+        var input = new BacktestInput(daily, Primary, TimeFrame.D1, BacktestInput.CurrentDataVersion,
+            daily[14].Timestamp, daily[^1].Timestamp, 0, 14, new Dictionary<TimeFrame, ImmutableArray<CandleData>> { [TimeFrame.W1] = weeks }, secondary);
+        var strict = PairRatioRequest(key: "strict", frame: TimeFrame.W1);
+        var shifted = PairRatioRequest("^OTHER", "shifted", TimeFrame.W1) with
+            { ClosureRule = HigherTimeframeClosureRule.CalendarPeriodEnd, ForeignPeriodOffset = 1 };
+        var result = VerificationHarness.Run(input, VerificationHarness.MakeConfig(), new RequestingStrategy(
+            strict, strict with { Key = "second", Parameters = Parameters(IndicatorType.PairRatio, "^OTHER") }, shifted, PairRatioRequest(key: "daily")));
+        Assert.Equal(new BacktestPeriodComparisonCoverage(Other, TimeFrame.W1, 1, 2), Assert.Single(result.PeriodComparisonCoverage));
+        Assert.Equal(new BacktestComparisonCoverage(Other, 4, 5), Assert.Single(result.ComparisonCoverage));
+        var periodWarnings = result.Warnings.Where(w => w.Code == WarningCode.ComparisonBarsMissing && w.Message.Contains("(W1)")).ToArray();
+        Assert.Equal(2, periodWarnings.Length);
+        Assert.All(periodWarnings, w => { Assert.Equal(14, w.BarIndex); Assert.Equal(daily[14].Timestamp, w.Timestamp); });
+        Assert.Equal("Comparison data missing: OTHER (W1) has no comparison bar in 1 of 1 evaluated periods. strict (PairRatio.Main) has no value on 5 of 5 evaluation bars (warm-up included).", periodWarnings[0].Message);
+        var side = new BacktestConditionSide { IndicatorType = IndicatorType.PairRatio, Parameters = Parameters(IndicatorType.PairRatio),
+            Frame = TimeFrame.W1, Offset = 5 };
+        var lagged = VerificationHarness.Run(input, VerificationHarness.MakeConfig(), new ConditionBasedBacktestStrategy(new[] { Condition(side) }));
+        Assert.Equal(new BacktestPeriodComparisonCoverage(Other, TimeFrame.W1, 1, 1), Assert.Single(lagged.PeriodComparisonCoverage));
+        Assert.NotEmpty(lagged.Signals); // value read from the earlier available week, not from the missing week
+        Assert.Same(secondary, input.WithBars(daily).ComparisonData);
+        Assert.Equal(Preimage(input), Preimage(input.WithBars(daily)));
+    }
+
+    [Fact]
+    public void MonthlySide_UsesSameStrictOrCalendarSelectionForValuesAndEvidence()
+    {
+        static CandleData Bar(int y, int m, int d, decimal price) => new(new DateTime(y,m,d,0,0,0,DateTimeKind.Utc), price, price, price, price, 500);
+        var bars = ImmutableArray.Create(Bar(2024,1,31,100), Bar(2024,2,1,100), Bar(2024,2,29,100));
+        var months = ImmutableArray.Create(Bar(2023,12,1,50), Bar(2024,1,1,100), Bar(2024,2,1,40));
+        var b = Data(ImmutableArray.Create(Bar(2023,12,29,25), Bar(2024,2,28,10)));
+        var strict = PairRatioRequest(key:"s", frame: TimeFrame.MN1);
+        var calendar = strict with { Key="c", ClosureRule=HigherTimeframeClosureRule.CalendarPeriodEnd };
+        var requests = new[] { strict, calendar, calendar with { Key="o", ForeignPeriodOffset=1 }, calendar with { Key="far", ForeignPeriodOffset=50 } };
+        var extra = new Dictionary<TimeFrame, IReadOnlyList<CandleData>> { [TimeFrame.MN1] = months };
+        var set = ConditionSeriesEvaluator.PrepareIndicators(IndicatorFactory.Default, bars, TimeFrame.D1, requests, extra, comparisonData:b);
+        Assert.Equal(new decimal?[] {2m,null,null}, Enumerable.Range(0,3).Select(i=>set.ValueAt("s",i)));
+        Assert.Equal(new decimal?[] {null,null,4m}, Enumerable.Range(0,3).Select(i=>set.ValueAt("c",i)));
+        Assert.Equal(new decimal?[] {2m,2m,null}, Enumerable.Range(0,3).Select(i=>set.ValueAt("o",i)));
+        Assert.All(Enumerable.Range(0,3),i=>Assert.Null(set.ValueAt("far",i)));
+        var rows = BacktestEngine.MeasurePeriods(bars,0,f=>extra[f],b,requests,set);
+        Assert.Equal(new BacktestPeriodComparisonCoverage(Other,TimeFrame.MN1,1,3),Assert.Single(rows).Counts);
     }
 
     // ---- values and warnings ----

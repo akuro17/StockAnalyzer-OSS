@@ -32,6 +32,12 @@ public sealed class FeatureChannelNormalizationDefaultsTests
     [InlineData(IndicatorType.Ichimoku)]
     [InlineData(IndicatorType.Price)]
     [InlineData(IndicatorType.ARIMA)]
+    [InlineData(IndicatorType.SwingChannel)]
+    [InlineData(IndicatorType.FibonacciMap)]
+    [InlineData(IndicatorType.GannMap)]
+    [InlineData(IndicatorType.LiquidityMap)]
+    [InlineData(IndicatorType.RangeImpulse)]
+    [InlineData(IndicatorType.CausalHaar)]
     public void PriceUnitSeries_AreMinMaxScaledLikeThePriceFields(IndicatorType type)
     {
         Assert.Equal(ChannelNormalization.WindowMinMax, FeatureChannelNormalizationDefaults.ForIndicator(type));

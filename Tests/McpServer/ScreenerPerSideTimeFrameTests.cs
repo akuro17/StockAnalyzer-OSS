@@ -287,6 +287,29 @@ public sealed class ScreenerPerSideTimeFrameTests : IDisposable
         Assert.Equal(1, FrameReport(root, "W1").GetProperty("skippedPartialBarCount").GetInt32()); // the condition's weekly side skipped the partial week of the one symbol
     }
 
+    [Theory]
+    [InlineData(TimeFrame.W1, TimeFrame.D1, false)]
+    [InlineData(TimeFrame.MN1, TimeFrame.D1, false)]
+    [InlineData(TimeFrame.D1, TimeFrame.W1, false)]
+    [InlineData(TimeFrame.D1, TimeFrame.D1, true)]
+    public async Task SavedPairTemplateCannotSilentlyLoseComparisonBars(TimeFrame pairFrame, TimeFrame leftFrame, bool sort)
+    {
+        ScreenerTestWorld world = Trend();
+        var entry = PriceEntry(leftFrame, pairFrame);
+        entry.RightHand = new ScreenerIndicatorSideConfig
+        {
+            IndicatorType = IndicatorType.Correlation, TimeFrame = pairFrame, OutputName = IndicatorResult.MainSeriesName,
+            Parameters = new Dictionary<string, object> { ["ComparisonSymbol"] = "DOWN" }
+        };
+        Guid id = world.SaveTemplate(entry);
+        string args = sort
+            ? $$$"""{"templateId":"{{{id}}}","sortBy":{"price":"Close","timeFrame":"W1"}}"""
+            : $$$"""{"templateId":"{{{id}}}"}""";
+        var (code, param) = await ErrorOfAsync(world, args);
+        Assert.Equal(ToolErrorCodes.InvalidArgument, code);
+        Assert.Equal("templateId", param);
+    }
+
     [Fact]
     public async Task ASavedTemplateWithAWeeklySideReadsItsStoredFrames()
     {

@@ -56,15 +56,57 @@ public sealed class WindowWorkingAreaFitTests
 
     [Theory]
     [InlineData(double.NaN, 1.0)]
+    [InlineData(double.PositiveInfinity, 1.0)]
+    [InlineData(double.NegativeInfinity, 1.0)]
     [InlineData(0.0, 1.0)]
     [InlineData(-5.0, 1.0)]
     [InlineData(820.0, 0.0)]
     [InlineData(820.0, double.NaN)]
+    [InlineData(820.0, double.PositiveInfinity)]
     public void Compute_DoesNothing_ForAnUnusableHeightOrScale(double height, double scaling)
     {
         WorkingAreaFitResult result = WindowWorkingAreaFit.Compute(height, 600.0, 33, 0, 500, scaling);
 
         Assert.Equal(new WorkingAreaFitResult(height, 600.0, 33), result);
+    }
+
+    [Fact]
+    public void Compute_DoesNothing_ForNonFiniteMinHeightOrNonPositiveWorkAreaHeight()
+    {
+        Assert.Equal(new WorkingAreaFitResult(820.0, double.NaN, 33),
+            WindowWorkingAreaFit.Compute(820.0, double.NaN, 33, 0, 500, 1.0));
+        Assert.Equal(new WorkingAreaFitResult(820.0, 600.0, 33),
+            WindowWorkingAreaFit.Compute(820.0, 600.0, 33, 0, 0, 1.0));
+    }
+
+    [global::Avalonia.Headless.XUnit.AvaloniaFact]
+    public void ClampHeight_ClampsTallSizeToContentWindow_WhenScreenWorkingAreaIsSmaller()
+    {
+        var window = new global::Avalonia.Controls.Window
+        {
+            Width = 400,
+            SizeToContent = global::Avalonia.Controls.SizeToContent.Height,
+            Content = new global::Avalonia.Controls.Border { Height = 800 }
+        };
+        try
+        {
+            window.Show();
+            global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            // FHD 150% DPI working area (1920x1008 px -> 1280x672 DIP)
+            var workingArea150 = new global::Avalonia.PixelRect(0, 0, 1920, 1008);
+            const double expectedMaxDip = 1008.0 / 1.5;
+
+            WindowWorkingAreaFit.ClampHeight(window, workingArea150, 1.5);
+
+            Assert.True(double.IsFinite(window.Height));
+            Assert.Equal(expectedMaxDip, window.Height, HeightTolerance);
+            Assert.Equal(expectedMaxDip, window.MaxHeight, HeightTolerance);
+            Assert.Equal(global::Avalonia.Controls.SizeToContent.Manual, window.SizeToContent);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     [Fact]

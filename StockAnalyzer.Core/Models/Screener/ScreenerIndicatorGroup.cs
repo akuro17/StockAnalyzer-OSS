@@ -58,7 +58,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.LSMA, IndicatorType.VWMA,
                 IndicatorType.SuperTrend, IndicatorType.Ichimoku,
                 IndicatorType.ParabolicSAR, IndicatorType.Aroon,
-                IndicatorType.ADX, IndicatorType.ADXR,
+                IndicatorType.ADX, IndicatorType.ADXR, IndicatorType.ThrustContinuity, IndicatorType.ConfirmedLegs, IndicatorType.GapRecovery, IndicatorType.BreakoutPersistence, IndicatorType.ResidualChannel, IndicatorType.SwingChannel, IndicatorType.FibonacciMap, IndicatorType.GannMap, IndicatorType.RangeImpulse, IndicatorType.BoundaryBreakout,
                 IndicatorType.DMI, IndicatorType.Vortex,
                 IndicatorType.TRIX, IndicatorType.SchaffTrendCycle,
                 IndicatorType.LRMA, IndicatorType.TMA, IndicatorType.VAMA,
@@ -73,7 +73,7 @@ public class ScreenerIndicatorGroup
 
             new("Oscillator", new[]
             {
-                IndicatorType.RSI, IndicatorType.MACD,
+                IndicatorType.RSI, IndicatorType.MACD, IndicatorType.OscillatorConfirmation,
                 IndicatorType.Stoch, IndicatorType.SMI,
                 IndicatorType.WilliamsR, IndicatorType.CCI,
                 IndicatorType.ROC, IndicatorType.Momentum,
@@ -103,7 +103,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.VolumeROC, IndicatorType.VPT,
                 IndicatorType.PVT, IndicatorType.AnchoredVWAP,
                 IndicatorType.RollingVWAP,
-                IndicatorType.Volume, IndicatorType.AmihudIlliquidity,
+                IndicatorType.Volume, IndicatorType.AmihudIlliquidity, IndicatorType.LiquidityMap,
                 IndicatorType.KylesLambda, IndicatorType.KVO
             }, "Indicator", "ScreenerGroup_Volume"),
 
@@ -135,7 +135,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.Correlation, IndicatorType.CrossCorrelation,
                 IndicatorType.CrossTickerDtw, IndicatorType.PACF, IndicatorType.RankCorrelation,
                 IndicatorType.ZScore, IndicatorType.FourierTransform,
-                IndicatorType.FFTCycle, IndicatorType.HilbertTransform,
+                IndicatorType.FFTCycle, IndicatorType.HilbertTransform, IndicatorType.CausalHaar, IndicatorType.CalendarReturns,
                 IndicatorType.IFFTInstantaneousPhase, IndicatorType.IFFTInstantaneousAmplitude,
                 IndicatorType.IFFTBandPassFilter, IndicatorType.PolarAmplitudeRatio,
                 IndicatorType.PolarPhase, IndicatorType.PolarCycleAngularFrequency,
@@ -149,7 +149,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.GrangerCausality, IndicatorType.JohansenCointegration,
                 IndicatorType.MansfieldRS, IndicatorType.McClellanOscillator, IndicatorType.MarketBreadth,
                 // Statistics of a window of returns (statistical functions plan R3): nearest siblings Hurst, Entropy, PACF, Variance, VaR.
-                IndicatorType.SkewnessKurtosis, IndicatorType.Skewness, IndicatorType.Kurtosis, IndicatorType.JarqueBera, IndicatorType.LjungBoxQ,
+                IndicatorType.SkewnessKurtosis, IndicatorType.Skewness, IndicatorType.Kurtosis, IndicatorType.JarqueBera, IndicatorType.LjungBoxQ, IndicatorType.ReturnHistogram,
                 // Statistical functions plan R5: nearest sibling CointegrationSpread (augmented Dickey-Fuller test).
                 IndicatorType.ADFStationarity,
                 // Statistical functions plan R6: nearest sibling HurstExponent (its VarianceRatio series).

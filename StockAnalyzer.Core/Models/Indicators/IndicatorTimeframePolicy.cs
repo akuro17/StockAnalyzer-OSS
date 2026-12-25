@@ -26,6 +26,24 @@ public enum IndicatorTimeframeSupport
 /// </summary>
 public static class IndicatorTimeframePolicy
 {
+    internal const string CanonicalDailyRequired = "This daily-only indicator requires proven canonical D1 bars on an effective D1 time series.";
+    internal const string ExplicitDailyRequestRequired = "Explicit timeframe: \"D1\" request is required for daily-only indicators.";
+
+    // Future entries remain names only; no enum, registration or implementation is reserved here.
+    private static readonly FrozenSet<string> CanonicalDailyTypeNames = new[]
+    {
+        "GapRecovery", "BreakoutPersistence", "CalendarReturns", "SpreadVolume",
+        "CupHandle", "DailyAmd", "NominalCycles"
+    }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<IndicatorType> CanonicalDailyTypes = Enum.GetValues<IndicatorType>()
+        .Where(type => CanonicalDailyTypeNames.Contains(type.ToString())).ToFrozenSet();
+
+    internal static bool RequiresCanonicalDaily(IndicatorType type) => CanonicalDailyTypes.Contains(type);
+    internal static bool CanCalculateCanonicalDaily(IndicatorType type, bool provenInput, TimeFrame effectiveFrame,
+        IndicatorTimeframe requestedFrame = IndicatorTimeframe.SameAsChart)
+        => !RequiresCanonicalDaily(type) || (provenInput && effectiveFrame == TimeFrame.D1
+            && requestedFrame == IndicatorTimeframe.SameAsChart);
+
     /// <summary>
     /// Indicators of the index-based block charts: they transform the bar series itself (Renko, Kagi, Point and Figure, Three Line Break),
     /// so a calculation on aggregated time bars has no meaning for them.

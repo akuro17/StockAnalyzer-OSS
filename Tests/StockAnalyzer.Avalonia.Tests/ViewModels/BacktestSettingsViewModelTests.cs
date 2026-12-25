@@ -33,11 +33,13 @@ public class BacktestSettingsViewModelTests
         var keys = SettingsConstants.Categories.Select(c => c.Key).ToList();
 
         int backtest = keys.IndexOf(SettingsConstants.Keys.Backtest);
+        int pairResearch = keys.IndexOf(SettingsConstants.Keys.PairResearch);
         int mcpServer = keys.IndexOf(SettingsConstants.Keys.McpServer);
         int trainingWizard = keys.IndexOf(SettingsConstants.Keys.TrainingWizard);
 
         Assert.True(backtest >= 0);
-        Assert.Equal(backtest + 1, mcpServer);
+        Assert.Equal(backtest + 1, pairResearch);
+        Assert.Equal(pairResearch + 1, mcpServer);
         Assert.Equal(mcpServer + 1, trainingWizard);
     }
 

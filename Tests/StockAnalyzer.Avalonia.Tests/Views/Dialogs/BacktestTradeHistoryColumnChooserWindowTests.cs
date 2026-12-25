@@ -39,7 +39,7 @@ public class BacktestTradeHistoryColumnChooserWindowTests
         try
         {
             Assert.True(window.ExtendClientAreaToDecorationsHint);
-            Assert.False(window.CanResize);
+            Assert.True(window.CanResize);
             Assert.Equal(700, window.Width);
             Assert.Equal(520, window.Height);
         }

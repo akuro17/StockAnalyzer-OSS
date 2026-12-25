@@ -159,6 +159,9 @@ public partial class ScreenerIndicatorEntry : ObservableObject, IScreeningCondit
             return (null, false);
         }
 
+        if (secondary is ScreenerComparisonFrames.Target target && ScreenerSideFrames.ReadsBars(side))
+            return (target.Read(side, bars, metadata, symbol, evaluationContext), false);
+
         return ScreenerValueExtractor.Default.ExtractValueOnSideFrameWithLowerBound(side, bars.GetCore(frame), metadata, secondary, symbol, evaluationContext);
     }
 

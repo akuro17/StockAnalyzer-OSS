@@ -65,7 +65,7 @@ namespace StockAnalyzer.Core.Tests.ZeroAllocation
         {
             var t = ThemeColors.Dark;
             Assert.Equal(IndicatorColor.FromUInt(0xFF181A20), t.ChartBackground);
-            Assert.Equal(IndicatorColor.FromUInt(0xFF787B86), t.AxisText);
+            Assert.Equal(IndicatorColor.FromUInt(0xFF7F828C), t.AxisText);
         }
     }
 }

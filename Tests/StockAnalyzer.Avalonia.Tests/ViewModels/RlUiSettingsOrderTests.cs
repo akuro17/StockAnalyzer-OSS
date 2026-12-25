@@ -48,7 +48,7 @@ public sealed partial class RlUiTests
             Assert.All(controls, c => Assert.True(c.IsEffectivelyVisible, AutomationProperties.GetAutomationId(c)));
             // document order = position in the visual tree walk
             Assert.Equal(controls.Select(c => all.IndexOf(c)).OrderBy(i => i), controls.Select(c => all.IndexOf(c)));
-            for (int i = 1; i < controls.Length; i++)
+            for (int i = 1; i < controls.Length - 1; i++)
             {
                 var previous = controls[i - 1].TranslatePoint(new Point(0, 0), window)!.Value;
                 var current = controls[i].TranslatePoint(new Point(0, 0), window)!.Value;
@@ -56,6 +56,11 @@ public sealed partial class RlUiTests
                 bool sameRowToTheRight = Math.Abs(current.Y - previous.Y) <= OrderTolerance && current.X > previous.X;
                 Assert.True(nextRow || sameRowToTheRight, $"{ids[i]} must follow {ids[i - 1]} visually");
             }
+            // Rl_Train sits in the fixed Footer below the scrollable body container (where SmokeOnly resides).
+            var bodyScrollViewer = controls[^2].GetVisualAncestors().OfType<ScrollViewer>().First();
+            var scrollBottom = bodyScrollViewer.TranslatePoint(new Point(0, bodyScrollViewer.Bounds.Height), window)!.Value.Y;
+            var trainTop = controls[^1].TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            Assert.True(trainTop >= scrollBottom - OrderTolerance, $"{ids[^1]} must sit below the body ScrollViewer");
             // the three group headers use the shared style and sit where the sequence changes group: Basic above Symbol, Advanced above Continuous, Results below the training card
             TrainingGroupHeaderTests.AssertSharedHeaderValues(window, "Basic Settings", "Advanced Settings", "Results and management");
             var headers = all.OfType<TextBlock>().Where(t => t.Classes.Contains("groupHeader")).ToArray();

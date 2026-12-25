@@ -5,8 +5,11 @@ namespace StockAnalyzer.Avalonia.Common;
 /// <summary>Layout tokens of the "?" help button (Views/Controls/HelpTip), in device independent pixels.</summary>
 public static class HelpTipUiLayout
 {
-    /// <summary>Diameter of the round button, the gap between a label and its button, and the border width.</summary>
+    /// <summary>Diameter of the visual round badge, the gap between a label and its button, and the border width.</summary>
     public const double Diameter = 16, LabelGap = 4, BorderWidth = 1;
+
+    /// <summary>WCAG 2.2 AA minimum interactive hit-target size in device independent pixels.</summary>
+    public const double HitTargetSize = 24;
 
     /// <summary>The symbol on the button. It is the same in every language, so it is not a localized string.</summary>
     public const string Glyph = "?";

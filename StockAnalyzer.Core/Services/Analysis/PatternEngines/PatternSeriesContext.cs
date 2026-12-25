@@ -17,6 +17,7 @@ namespace StockAnalyzer.Core.Services.Analysis.PatternEngines;
 public sealed class PatternSeriesContext
 {
     private readonly IReadOnlyList<CandleData> _bars;
+    private readonly ValidSegment? _segment;
     private readonly bool[] _valid;
     private readonly int[] _invalidPrefix;
     private decimal?[]? _closesOrNull;
@@ -38,7 +39,7 @@ public sealed class PatternSeriesContext
         }
 
         _bars = bars;
-        Count = count;
+        _count = count;
         _valid = new bool[count];
         _invalidPrefix = new int[count + 1];
         for (int i = 0; i < count; i++)
@@ -49,8 +50,21 @@ public sealed class PatternSeriesContext
         }
     }
 
+    // P21 alone advances this view. Every visible bar is valid and every index is local to the last reset.
+    internal PatternSeriesContext(IReadOnlyList<CandleData> bars, int atrPeriod, int rightBars)
+    {
+        _segment = new ValidSegment(bars, checked(atrPeriod + Math.Max(2, rightBars + 1) + 1));
+        _bars = _segment;
+        _valid = Array.Empty<bool>();
+        _invalidPrefix = Array.Empty<int>();
+    }
+
+    internal void ResetValidSegment(int start) => _segment!.Reset(start);
+    internal void AppendValidBar() => _segment!.Append();
+    private readonly int _count;
+
     /// <summary>Number of bars of the series.</summary>
-    public int Count { get; }
+    public int Count => _segment?.Count ?? _count;
 
     /// <summary>The bars (read only indices below <see cref="Count"/>).</summary>
     public IReadOnlyList<CandleData> Bars => _bars;
@@ -59,7 +73,7 @@ public sealed class PatternSeriesContext
     public CandleData this[int index] => _bars[index];
 
     /// <summary>True when bar <paramref name="index"/> exists and is OHLC-consistent.</summary>
-    public bool IsValid(int index) => (uint)index < (uint)Count && _valid[index];
+    public bool IsValid(int index) => (uint)index < (uint)Count && (_segment is not null || _valid[index]);
 
     /// <summary>True when every bar of <c>[from, to]</c> exists and is OHLC-consistent (an empty or out-of-range window is false).</summary>
     public bool AllValid(int from, int to)
@@ -69,7 +83,7 @@ public sealed class PatternSeriesContext
             return false;
         }
 
-        return _invalidPrefix[to + 1] - _invalidPrefix[from] == 0;
+        return _segment is not null || _invalidPrefix[to + 1] - _invalidPrefix[from] == 0;
     }
 
     /// <summary>EMA of the closes (seeded with the SMA, alpha = 2/(period+1)) at <paramref name="index"/>; null while not defined or when the bar itself is inconsistent.</summary>
@@ -113,6 +127,7 @@ public sealed class PatternSeriesContext
     /// </summary>
     internal bool TryGetContextStats(int contextEnd, int period, out decimal avgBody, out decimal atr)
     {
+        if (_segment is not null) return _segment.TryStats(contextEnd, period, out avgBody, out atr);
         avgBody = 0m;
         atr = 0m;
         if (!_contextPrefixComputed)
@@ -134,13 +149,7 @@ public sealed class PatternSeriesContext
     private void BuildContextPrefixSums()
     {
         _contextPrefixComputed = true;
-        // Guard cumulative decimal sums against overflow when bars combine high decimal scale (up to 18) with long series lengths.
-        const decimal MaxSafeBarValue = 1_000_000m;
-        const int MaxSafeDecimalScale = 18;
-        const decimal MaxSafeScaledCumulativeSum = 70_000_000_000m;
-        decimal maxSafePerBar = Count > 0
-            ? Math.Min(MaxSafeBarValue, MaxSafeScaledCumulativeSum / Count)
-            : MaxSafeBarValue;
+        decimal maxSafePerBar = MaxSafePerBar(Count);
 
         var bodyPrefix = new decimal[Count + 1];
         var trPrefix = new decimal[Count + 1];
@@ -152,27 +161,13 @@ public sealed class PatternSeriesContext
             if (_valid[i])
             {
                 CandleData bar = _bars[i];
-                if (bar.High > maxSafePerBar
-                    || bar.Open.Scale > MaxSafeDecimalScale
-                    || bar.High.Scale > MaxSafeDecimalScale
-                    || bar.Low.Scale > MaxSafeDecimalScale
-                    || bar.Close.Scale > MaxSafeDecimalScale)
+                if (bar.High > maxSafePerBar || HasExcessScale(bar))
                 {
                     _contextPrefixAvailable = false;
                     return;
                 }
 
-                bSum += Math.Abs(bar.Open - bar.Close);
-                decimal tr = bar.High - bar.Low;
-                if (i > 0 && _valid[i - 1])
-                {
-                    decimal prevClose = _bars[i - 1].Close;
-                    tr = Math.Max(tr, Math.Max(
-                        Math.Abs(bar.High - prevClose),
-                        Math.Abs(bar.Low - prevClose)));
-                }
-
-                tSum += tr;
+                AddContextBar(bar, i > 0 && _valid[i - 1] ? _bars[i - 1].Close : null, ref bSum, ref tSum);
             }
 
             bodyPrefix[i + 1] = bSum;
@@ -182,6 +177,72 @@ public sealed class PatternSeriesContext
         _bodyPrefix = bodyPrefix;
         _trueRangePrefix = trPrefix;
         _contextPrefixAvailable = true;
+    }
+
+    private static decimal MaxSafePerBar(int count) =>
+        count > 0 ? Math.Min(1_000_000m, 70_000_000_000m / count) : 1_000_000m;
+
+    private static bool HasExcessScale(in CandleData bar) =>
+        bar.Open.Scale > 18 || bar.High.Scale > 18 || bar.Low.Scale > 18 || bar.Close.Scale > 18;
+
+    private static void AddContextBar(in CandleData bar, decimal? previousClose, ref decimal body, ref decimal range)
+    {
+        body += Math.Abs(bar.Open - bar.Close);
+        decimal tr = bar.High - bar.Low;
+        if (previousClose is decimal prevClose)
+            tr = Math.Max(tr, Math.Max(Math.Abs(bar.High - prevClose), Math.Abs(bar.Low - prevClose)));
+        range += tr;
+    }
+
+    private sealed class ValidSegment(IReadOnlyList<CandleData> source, int capacity) : IReadOnlyList<CandleData>
+    {
+        private readonly decimal[] _body = new decimal[capacity], _range = new decimal[capacity];
+        private int _start;
+        private decimal _maxHigh;
+        private bool _available = true;
+        public int Count { get; private set; }
+        public CandleData this[int index] => (uint)index < (uint)Count
+            ? source[_start + index] : throw new ArgumentOutOfRangeException(nameof(index));
+
+        internal void Reset(int start)
+        {
+            _start = start;
+            Count = 0;
+            _maxHigh = _body[0] = _range[0] = 0m;
+            _available = true;
+        }
+
+        internal void Append()
+        {
+            int local = Count++;
+            var bar = this[local];
+            _maxHigh = Math.Max(_maxHigh, bar.High);
+            _available = _available && !HasExcessScale(bar) && _maxHigh <= MaxSafePerBar(Count);
+            if (!_available) return;
+            int old = local % capacity, next = Count % capacity;
+            decimal body = _body[old], range = _range[old];
+            AddContextBar(bar, local > 0 ? this[local - 1].Close : null, ref body, ref range);
+            _body[next] = body;
+            _range[next] = range;
+        }
+
+        internal bool TryStats(int end, int period, out decimal body, out decimal atr)
+        {
+            body = atr = 0m;
+            if (!_available) return false; // Keep PatternMath's exact direct-window fallback.
+            int first = end - period + 1, last = end + 1;
+            if (first < 0 || last > Count || Count - first >= capacity)
+                throw new ArgumentOutOfRangeException(nameof(end));
+            body = (_body[last % capacity] - _body[first % capacity]) / period;
+            atr = (_range[last % capacity] - _range[first % capacity]) / period;
+            return true;
+        }
+
+        public IEnumerator<CandleData> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private decimal?[] ClosesOrNull()

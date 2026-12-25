@@ -11,6 +11,7 @@ public partial class EditTransactionDialog : Window
     public EditTransactionDialog()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
 
         var datePicker = this.FindControl<CalendarDatePicker>("ExecutedAtDatePicker");
         if (datePicker != null)

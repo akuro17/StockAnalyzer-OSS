@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Drawing.Serialization;
 using StockAnalyzer.Avalonia.Services.Drawing;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Drawing;
@@ -12,7 +13,8 @@ using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.Services.Drawing;
 
-public class DrawingDocumentRepositoryTests : IDisposable
+[Collection("ReadOnlyDataRoot")]
+public class DrawingDocumentRepositoryTests : IClassFixture<IsolatedUiDataRootFixture>, IDisposable
 {
     private const string TestTicker = "ZZTEST-V2DOCREPO";
     private readonly List<string> _createdFiles = new();

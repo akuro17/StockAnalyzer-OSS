@@ -6,12 +6,14 @@
         xmlns:settings="clr-namespace:StockAnalyzer.Core.Models.Settings;assembly=StockAnalyzer.Core"
         xmlns:behaviors="using:StockAnalyzer.Avalonia.Behaviors"
         xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
+        xmlns:c="using:StockAnalyzer.Avalonia.Common"
+        xmlns:drawvals="clr-namespace:StockAnalyzer.Core.Drawing.Values;assembly=StockAnalyzer.Core"
         mc:Ignorable="d" d:DesignWidth="680" d:DesignHeight="520"
         x:Class="StockAnalyzer.Avalonia.Views.Dialogs.DrawingSettingsDialog"
         Title="Drawing Settings"
         MinWidth="640" MinHeight="480" Width="680" Height="520"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
         TransparencyLevelHint="AcrylicBlur"
         ExtendClientAreaToDecorationsHint="True">
@@ -41,8 +43,8 @@
             <Setter Property="Padding" Value="8,8"/>
         </Style>
         <Style Selector="ListBox#CategoryListBox ListBoxItem">
-            <Setter Property="Padding" Value="12,10"/>
-            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="MinHeight" Value="36"/>
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
         </Style>
@@ -83,6 +85,16 @@
         <Style Selector="Button.FooterBtn:pressed /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
         </Style>
+        <Style Selector="Button.RelPerfActionBtn">
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Background}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Button.Text}"/>
+        </Style>
+        <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
+        </Style>
+        <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
+        </Style>
     </Window.Styles>
 
     <Grid ColumnDefinitions="200, *" RowDefinitions="56, *, 64">
@@ -98,7 +110,7 @@
                         BorderThickness="0,0,0,1"
                         PointerPressed="OnHeaderPointerPressed"
                         Background="Transparent">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0" Spacing="10">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0" Spacing="12">
                         <PathIcon Data="{StaticResource SettingsIconData}" Width="18" Height="18" Foreground="{DynamicResource Brush.Accent.Primary}"/>
                         <TextBlock x:Name="SidebarTitleText" Text="Drawing Settings"
                                    FontSize="{DynamicResource BaseFontSize}"
@@ -132,7 +144,7 @@
                 PointerPressed="OnHeaderPointerPressed">
             <Grid ColumnDefinitions="*, Auto" Margin="24,0">
                 <TextBlock x:Name="HeaderTitleText" Text="Drawing Settings"
-                           FontSize="14"
+                           FontSize="{DynamicResource BaseFontSize}"
                            FontWeight="Heavy"
                            LetterSpacing="1.5"
                            TextTrimming="CharacterEllipsis"
@@ -148,7 +160,7 @@
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled"
                       behaviors:WheelScrollRedirectBehavior.IsEnabled="True">
-            <StackPanel x:Name="SettingsContentPanel" Spacing="12" Margin="24,15">
+            <StackPanel x:Name="SettingsContentPanel" Spacing="12" Margin="24,16">
                 
                 <!-- === GENERAL SETTINGS SECTION === -->
                 <StackPanel x:Name="GeneralSettingsSection" Spacing="12" IsVisible="True">
@@ -239,7 +251,7 @@
                 <!-- DTW Projection Settings (Unmatched Line Color) -->
                 <StackPanel x:Name="DtwProjectionPanel" Spacing="4" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <TextBlock Text="{l:Localize Setting_Dtw_UnmatchedColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
                     <ColorPicker x:Name="DtwUnmatchedColorPicker" Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -249,7 +261,7 @@
                 <!-- Kalman Filter Projection Settings (Q, R) -->
                 <StackPanel x:Name="KalmanFilterProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Kalman_Q}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="KalmanQSpin" Minimum="0.0001" Maximum="1.0" Increment="0.001" Value="0.01" FormatString="0.0000" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -265,7 +277,7 @@
                 <!-- Clothoid Curve Projection Settings (CurvatureRate, Price Type) -->
                 <StackPanel x:Name="ClothoidCurveProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
                             <CheckBox x:Name="ClothoidAutoPolarityCheck" Content="{l:Localize Setting_Clothoid_AutoPolarity}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Setting_Clothoid_CurvatureRate}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -282,7 +294,7 @@
                 <!-- ARIMA Projection Settings (Auto-Order, P, D, Q, Price Type) -->
                 <StackPanel x:Name="ArimaProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
                     <CheckBox x:Name="ArimaAutoOrderCheck" IsChecked="False" Content="{l:Localize Setting_Arima_AutoOrderSelection}" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32" IsVisible="{Binding #ArimaAutoOrderCheck.IsChecked}">
                         <TextBlock Text="{l:Localize Setting_Arima_MaxAutoP}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -315,7 +327,7 @@
                 <!-- FFT Projection Settings (Harmonics, Detrend, Periods, Price Type) -->
                 <StackPanel x:Name="FftProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Fft_HarmonicCount}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="FftHarmonicCountSpin" Minimum="1" Maximum="10" Increment="1" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -356,7 +368,7 @@
                 <!-- HMM Projection Settings (States, MaxIterations, Tolerance, Price Type) -->
                 <StackPanel x:Name="HmmProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Hmm_States}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="HmmStatesSpin" Minimum="2" Maximum="3" Increment="1" Value="2" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -396,7 +408,7 @@
                 <!-- Pearson Projection Settings (Unmatched Color, Min Correlation, TopK, Price Type, Show Match Highlight) -->
                 <StackPanel x:Name="PearsonProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Dtw_UnmatchedColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="PearsonUnmatchedColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -439,7 +451,7 @@
                 <!-- Fréchet Projection Settings (Unmatched Color, Price Type, Show Match Highlight) -->
                 <StackPanel x:Name="FrechetProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Dtw_UnmatchedColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="FrechetUnmatchedColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -476,7 +488,7 @@
                 <!-- SSA Projection Settings (Embedding Dimension, Num Components, Price Type, Apply Detrend) -->
                 <StackPanel x:Name="SsaProjectionPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="SsaEmbeddingDimensionSpin" Minimum="{x:Static settings:ChartSettingsConstants.SsaMinEmbeddingDimensionDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.SsaMaxEmbeddingDimensionDecimal}" Increment="1" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -537,7 +549,7 @@
                 <!-- Auto Time Cycle Settings (Price Type, Detrend, Periods, Alignment, Sub-bin Interpolation) -->
                 <StackPanel x:Name="AutoTimeCyclePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_PriceType}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ComboBox x:Name="AutoTimeCyclePriceFieldCombo" SelectedIndex="4" Width="150" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -583,7 +595,7 @@
                 <!-- SSA Multi-Component Settings -->
                 <StackPanel x:Name="SsaMultiComponentPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="SsaMultiEmbeddingDimensionSpin" Minimum="{x:Static settings:ChartSettingsConstants.SsaMinEmbeddingDimensionDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.SsaMaxEmbeddingDimensionDecimal}" Increment="1" Value="20" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -655,7 +667,7 @@
                 <!-- SSA Support & Resistance Settings (Legacy / General) -->
                 <StackPanel x:Name="SsaSupportResistancePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <!-- Mode Selector -->
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_Mode}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -767,7 +779,7 @@
                 <!-- SSA Structural Pivots Settings -->
                 <StackPanel x:Name="SsaStructuralPivotsPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="SsaPivotsEmbeddingDimensionSpin" Minimum="2" Maximum="100" Increment="1" Value="15" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -827,7 +839,7 @@
                 <!-- SSA Dynamic Envelopes Settings -->
                 <StackPanel x:Name="SsaDynamicEnvelopesPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="SsaEnvelopesEmbeddingDimensionSpin" Minimum="2" Maximum="100" Increment="1" Value="15" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -886,7 +898,7 @@
                 <!-- SSA Projected Targets Settings -->
                 <StackPanel x:Name="SsaProjectedTargetsPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="SsaTargetsEmbeddingDimensionSpin" Minimum="2" Maximum="100" Increment="1" Value="15" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -949,7 +961,7 @@
                 <!-- SSA Anomaly Highlight Settings -->
                 <StackPanel x:Name="SsaAnomalyHighlightPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ssa_EmbeddingDimension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="SsaAnomalyEmbeddingDimensionSpin" Minimum="2" Maximum="100" Increment="1" Value="15" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1023,7 +1035,7 @@
                 <!-- Time at Price Settings -->
                 <StackPanel x:Name="TimeAtPricePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_PriceType}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ComboBox x:Name="TapPriceSourceCombo" Width="150" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1074,9 +1086,9 @@
                 </StackPanel>
 
                 <!-- Cyclic Lines Settings Panel (Custom Intervals / Range) -->
-                <StackPanel x:Name="CyclicLinesPanel" Spacing="6" IsVisible="False">
+                <StackPanel x:Name="CyclicLinesPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <TextBlock Text="{l:Localize Setting_CyclicLines_CustomRange}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
                     <Grid ColumnDefinitions="Auto, *">
                         <CheckBox x:Name="CyclicLinesCustomRangeCheck" IsChecked="False" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -1093,7 +1105,7 @@
                 <!-- Ichimoku Time Lines Settings Panel -->
                 <StackPanel x:Name="IchimokuTimeLinesPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <CheckBox x:Name="IchimokuShowLabelsCheck" Content="{l:Localize Setting_Ichimoku_ShowLabels}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
                         </StackPanel>
                     </Border>
@@ -1102,7 +1114,7 @@
                 <!-- Fibonacci Retracement Settings -->
                 <StackPanel x:Name="FibonacciRetracementPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_FibRetracement_ExtendMode}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ComboBox x:Name="FibRetracementExtendModeCombo" Width="150" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1115,7 +1127,7 @@
                 <!-- Information Tool Settings (Fill Color, Fill Opacity, Font Color, Font Size) -->
                 <StackPanel x:Name="InformationPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="InformationFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1139,7 +1151,7 @@
                 <!-- Icon Tool Settings (Font Color, Font Size, Font Opacity) -->
                 <StackPanel x:Name="IconSettingsPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Icon_FontColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="IconFontColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1159,7 +1171,7 @@
                 <!-- DTW Projection extra settings: Fill Color, Fill Opacity, Projection Length, DBA Ensemble -->
                 <StackPanel x:Name="DtwExtraSettingsPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="DtwFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1184,7 +1196,7 @@
                 <!-- Kalman Filter Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="KalmanFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="KalmanFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1209,7 +1221,7 @@
                 <!-- Clothoid Curve Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="ClothoidFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                 <ColorPicker x:Name="ClothoidFillColorPicker" Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1234,7 +1246,7 @@
                 <!-- ARIMA Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="ArimaFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="ArimaFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1259,7 +1271,7 @@
                 <!-- FFT Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="FftFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="FftFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1284,7 +1296,7 @@
                 <!-- HMM Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="HmmFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="HmmFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1309,7 +1321,7 @@
                 <!-- Pearson Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="PearsonFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="PearsonFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1334,7 +1346,7 @@
                 <!-- Fréchet Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="FrechetFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="FrechetFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1359,7 +1371,7 @@
                 <!-- SSA Projection Fill Color/Opacity/Steps & Confidence Band -->
                 <StackPanel x:Name="SsaFillOpacityPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="SsaFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1384,7 +1396,7 @@
                 <!-- Auto Time Cycle Fill Color/Opacity/CycleCount & Label -->
                 <StackPanel x:Name="AutoTimeCycleFillPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="AutoTimeCycleFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1405,7 +1417,7 @@
                 <!-- TrendLine Settings -->
                 <StackPanel x:Name="TrendLinePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <CheckBox x:Name="ShowProjectionCheck" Content="{l:Localize Setting_Trend_ShowProjection}" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Trend_ProjectionColumns}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -1418,7 +1430,7 @@
                 <!-- Catenary Curve Settings -->
                 <StackPanel x:Name="CatenaryCurvePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Catenary_P0Price}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="CatenaryP0PriceSpin" Increment="0.01" FormatString="0.00" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1446,7 +1458,7 @@
                 <!-- Hough Auto Lines Settings -->
                 <StackPanel x:Name="HoughAutoLinesPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Hough_PivotWindow}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="HoughAutoLinesPivotSpin" Minimum="1" Maximum="15" Increment="1" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1482,7 +1494,7 @@
                 <!-- Hough Parabolic Curve Settings -->
                 <StackPanel x:Name="HoughParabolicCurvePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Hough_PivotWindow}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="HoughParabolicCurvePivotSpin" Minimum="1" Maximum="15" Increment="1" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1511,7 +1523,7 @@
                 <!-- Hough Key Levels Settings -->
                 <StackPanel x:Name="HoughKeyLevelsPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Hough_PivotWindow}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="HoughKeyLevelsPivotSpin" Minimum="1" Maximum="15" Increment="1" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1540,7 +1552,7 @@
                 <!-- Hough Resonant Fan Settings -->
                 <StackPanel x:Name="HoughResonantFanPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Hough_PivotWindow}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="HoughResonantFanPivotSpin" Minimum="1" Maximum="15" Increment="1" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1566,7 +1578,7 @@
                 <!-- Hough Magnetic Line Settings -->
                 <StackPanel x:Name="HoughMagneticLinePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Hough_PivotWindow}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="HoughMagneticLinePivotSpin" Minimum="1" Maximum="15" Increment="1" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1584,7 +1596,7 @@
                 <!-- NURBS Trend Curve Settings -->
                 <StackPanel x:Name="NurbsTrendCurvePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Nurbs_Degree}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="NurbsDegreeSpin" Minimum="1" Maximum="5" Value="3" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1596,7 +1608,7 @@
                 <!-- Ellipse Settings (Circle toggle + Arc-enable toggle + independent Radius Lines/Chord line toggles) -->
                 <StackPanel x:Name="EllipsePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Ellipse_ControlPointColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="EllipseControlPointColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1623,7 +1635,7 @@
                 <!-- Ellipse Annulus Settings (Circle toggle + inner-radius fine-tuning) -->
                 <StackPanel x:Name="EllipseAnnulusPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <CheckBox x:Name="EllipseAnnulusCircularCheck" Content="{l:Localize Setting_Ellipse_IsCircular}" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_EllipseAnnulus_InnerRadiusRatio}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -1636,7 +1648,7 @@
                 <!-- NURBS Conic / Ellipse Settings -->
                 <StackPanel x:Name="NurbsConicPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <CheckBox x:Name="NurbsConicFilledCheck" Content="{l:Localize Setting_Nurbs_IsFilled}" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32" IsVisible="{Binding #NurbsConicFilledCheck.IsChecked}">
                         <TextBlock Text="{l:Localize Setting_Nurbs_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -1650,7 +1662,7 @@
                      are set dynamically in NurbsWeightedCurveSettingsPanelDefinition.Populate) -->
                 <StackPanel x:Name="NurbsWeightedCurvePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock x:Name="NurbsWeightedCurveWeightLabel" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="NurbsWeightedCurveWeightSpin" Minimum="0" Maximum="1" Increment="0.1" Value="0" FormatString="0.0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1662,7 +1674,7 @@
                 <!-- Elliott Wave / Polyline Specific Settings -->
                 <StackPanel x:Name="ElliottPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <CheckBox x:Name="PolylineSmoothCheck" Content="{l:Localize Setting_Polyline_IsSmooth}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32" IsVisible="{Binding #PolylineSmoothCheck.IsChecked}">
                         <TextBlock Text="{l:Localize Setting_Polyline_Tension}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -1691,7 +1703,7 @@
                 <!-- Range Spline Settings -->
                 <StackPanel x:Name="RangeSplinePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <CheckBox x:Name="RangeSplineShowResistanceCheck" Content="{l:Localize Setting_RangeSpline_ShowResistance}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
                     <CheckBox x:Name="RangeSplineShowSupportCheck" Content="{l:Localize Setting_RangeSpline_ShowSupport}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
@@ -1735,7 +1747,7 @@
                 <!-- Auto Elliott Wave Settings -->
                 <StackPanel x:Name="AutoElliottPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="AutoElliottFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1745,7 +1757,7 @@
                         <NumericUpDown x:Name="AutoElliottFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock Text="{l:Localize Setting_Geom_Threshold}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
-                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
                         <CheckBox x:Name="AutoElliottAutoZigZagCheck" Content="{l:Localize Setting_Geom_Auto}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
                         <NumericUpDown x:Name="AutoElliottZigZagThresholdSpin" Minimum="0.5" Maximum="20.0" Increment="0.5" Value="2.0" FormatString="0.0" IsEnabled="{Binding !#AutoElliottAutoZigZagCheck.IsChecked}"/>
                     </StackPanel>
@@ -1757,7 +1769,7 @@
                 <!-- Horizontal Line Settings -->
                 <StackPanel x:Name="HorizontalLinePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="Price" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="PriceSpin" Increment="0.01" FormatString="0.00" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1769,7 +1781,7 @@
                 <!-- Price Label Settings -->
                 <StackPanel x:Name="PriceLabelPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="Font Size" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="PriceFontSizeSpin" Minimum="8" Maximum="72" Value="12" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1781,7 +1793,7 @@
                 <!-- Text Settings -->
                 <StackPanel x:Name="TextPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <StackPanel Spacing="4">
                         <TextBlock Text="Content" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
                         <TextBox x:Name="TextContentBox" Height="60" AcceptsReturn="True" TextWrapping="Wrap" />
@@ -1832,7 +1844,7 @@
                 <StackPanel x:Name="LineTextPanel" Spacing="12" IsVisible="False">
                     <!-- Top Text Card -->
                     <Border Classes="SettingsCard">
-                        <StackPanel x:Name="LineTextTopColumnPanel" Spacing="10">
+                        <StackPanel x:Name="LineTextTopColumnPanel" Spacing="12">
                             <TextBlock Text="Top Text Annotation" FontWeight="SemiBold" FontSize="{DynamicResource BaseFontSize}" Foreground="{DynamicResource Brush.Text.Primary}" Margin="0,0,0,4"/>
                             <StackPanel Spacing="4">
                                 <TextBlock Text="Text" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
@@ -1887,7 +1899,7 @@
 
                     <!-- Bottom Text Card -->
                     <Border Classes="SettingsCard">
-                        <StackPanel x:Name="LineTextBottomColumnPanel" Spacing="10">
+                        <StackPanel x:Name="LineTextBottomColumnPanel" Spacing="12">
                             <TextBlock Text="Bottom Text Annotation" FontWeight="SemiBold" FontSize="{DynamicResource BaseFontSize}" Foreground="{DynamicResource Brush.Text.Primary}" Margin="0,0,0,4"/>
                             <StackPanel Spacing="4">
                                 <TextBlock Text="Text" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
@@ -1944,7 +1956,7 @@
                 <!-- Volume Profile Settings -->
                 <StackPanel x:Name="VolumeProfilePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="Value Area Color" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="ValueAreaColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1998,7 +2010,7 @@
                 <!-- Anchored VWAP Settings (Price Type) -->
                 <StackPanel x:Name="AnchoredVwapPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_PriceType}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ComboBox x:Name="AnchoredVwapPriceFieldCombo" SelectedIndex="6" Width="150" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -2026,7 +2038,7 @@
                 <!-- FFT Spectrum Settings -->
                 <StackPanel x:Name="FftSpectrumPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Setting_Fft_PeakColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="FftPeakColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -2077,7 +2089,7 @@
                 <!-- Bar Pattern Settings -->
                 <StackPanel x:Name="BarPatternPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="Up Color" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="BarUpColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -2099,7 +2111,7 @@
                 <!-- Long/Short Position Settings -->
                 <StackPanel x:Name="LongShortPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="Entry Price" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="LsEntryPriceSpin" Increment="0.01" FormatString="0.00" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -2136,14 +2148,14 @@
                 <!-- Geometric Pattern Settings -->
                 <StackPanel x:Name="GeometricPatternPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <TextBlock Text="{l:Localize Setting_Geom_Threshold}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
-                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
                         <CheckBox x:Name="AutoZigZagCheck" Content="{l:Localize Setting_Geom_Auto}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
                         <NumericUpDown x:Name="ZigZagThresholdSpin" Minimum="0.5" Maximum="20.0" Increment="0.5" Value="2.0" FormatString="0.0" IsEnabled="{Binding !#AutoZigZagCheck.IsChecked}"/>
                     </StackPanel>
 
-                    <TextBlock Text="{l:Localize Setting_Geom_DisplayedPatterns}" Foreground="{DynamicResource Brush.Dialog.LabelText}" Margin="0,5,0,0"/>
+                    <TextBlock Text="{l:Localize Setting_Geom_DisplayedPatterns}" Foreground="{DynamicResource Brush.Dialog.LabelText}" Margin="0,4,0,0"/>
                     <CheckBox x:Name="ShowChannelsCheck" Content="{l:Localize Setting_Geom_Channels}" Foreground="{DynamicResource Brush.Text.Primary}" />
                     <CheckBox x:Name="ShowWedgesCheck" Content="{l:Localize Setting_Geom_Wedges}" Foreground="{DynamicResource Brush.Text.Primary}" />
                     <CheckBox x:Name="ShowTrianglesCheck" Content="{l:Localize Setting_Geom_Triangles}" Foreground="{DynamicResource Brush.Text.Primary}" />
@@ -2156,7 +2168,7 @@
                 <!-- Harmonic Pattern Settings -->
                 <StackPanel x:Name="HarmonicPatternPanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                         <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <ColorPicker x:Name="HarmonicFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -2166,7 +2178,7 @@
                         <NumericUpDown x:Name="HarmonicFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock Text="{l:Localize Setting_Geom_Threshold}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
-                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
                         <CheckBox x:Name="HarmonicAutoZigZagCheck" Content="{l:Localize Setting_Geom_Auto}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
                         <NumericUpDown x:Name="HarmonicZigZagThresholdSpin" Minimum="0.5" Maximum="20.0" Increment="0.5" Value="2.0" FormatString="0.0" IsEnabled="{Binding !#HarmonicAutoZigZagCheck.IsChecked}"/>
                     </StackPanel>
@@ -2178,7 +2190,7 @@
                 <!-- Distribution Range Settings -->
                 <StackPanel x:Name="DistributionRangePanel" Spacing="8" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="12">
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Param_DataMode}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="DistDataModeCombo" SelectedIndex="0" Width="165" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -2221,7 +2233,7 @@
                             <TextBlock x:Name="DistDisplayStyleHintText"
                                        Text="{l:Localize Setting_Dist_HorizontalRequiresPrice}"
                                        Foreground="#E69F00"
-                                       FontSize="11"
+                                       FontSize="{DynamicResource HelperFontSize}"
                                        TextWrapping="Wrap"
                                        IsVisible="False"/>
 
@@ -2322,6 +2334,94 @@
                                 <NumericUpDown x:Name="DistRangeBarsSpin" Minimum="{x:Static settings:ChartSettingsConstants.MinDrawingRangeBarsDecimal}" Maximum="{x:Static settings:ChartSettingsConstants.MaxDrawingRangeBarsDecimal}" Value="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
                         </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- Relative Performance Line Settings -->
+                <StackPanel x:Name="RelativePerformanceLinePanel" Spacing="12" IsVisible="False">
+                    <!-- Display & Period Settings -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="{l:Localize Param_Rpl_Section_DisplayAndPeriods}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Param_DisplayMode}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="RplDisplayModeCombo" SelectedIndex="0" Width="210" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ComboBoxItem Content="{l:Localize Enum_RelativePerformanceDisplayMode_Line}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RelativePerformanceDisplayMode_Bar}"/>
+                                </ComboBox>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <CheckBox x:Name="RplShowPreLineCheck" Content="{l:Localize Param_ShowPreLine}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="RplPreLinePeriodSpin" Grid.Column="1" Minimum="{x:Static drawvals:RelativePerformanceLineDefaults.MinPeriodBarsDecimal}" Maximum="{x:Static drawvals:RelativePerformanceLineDefaults.MaxPeriodBarsDecimal}" Value="{x:Static drawvals:RelativePerformanceLineDefaults.DefaultPreLinePeriodBarsDecimal}" Increment="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <CheckBox x:Name="RplShowPostLineCheck" Content="{l:Localize Param_ShowPostLine}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="RplPostLinePeriodSpin" Grid.Column="1" Minimum="{x:Static drawvals:RelativePerformanceLineDefaults.MinPeriodBarsDecimal}" Maximum="{x:Static drawvals:RelativePerformanceLineDefaults.MaxPeriodBarsDecimal}" Value="{x:Static drawvals:RelativePerformanceLineDefaults.DefaultPostLinePeriodBarsDecimal}" Increment="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{l:Localize Param_SelfLookbackPeriodBars}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="RplSelfLookbackHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Param_Rpl_SelfLookbackHint}"/>
+                                </StackPanel>
+                                <NumericUpDown x:Name="RplSelfLookbackSpin" Grid.Column="1" Minimum="{x:Static drawvals:RelativePerformanceLineDefaults.MinSelfLookbackPeriodBarsDecimal}" Maximum="{x:Static drawvals:RelativePerformanceLineDefaults.MaxSelfLookbackPeriodBarsDecimal}" Value="{x:Static drawvals:RelativePerformanceLineDefaults.DefaultSelfLookbackPeriodBarsDecimal}" Increment="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Param_RateOfChangePeriodBars}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="RplBarPeriodSpin" Grid.Column="1" Minimum="{x:Static drawvals:RelativePerformanceLineDefaults.MinRateOfChangePeriodBarsDecimal}" Maximum="{x:Static drawvals:RelativePerformanceLineDefaults.MaxRateOfChangePeriodBarsDecimal}" Value="{x:Static drawvals:RelativePerformanceLineDefaults.DefaultRateOfChangePeriodBarsDecimal}" Increment="1" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Param_BarDirection}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="RplBarDirectionCombo" SelectedIndex="0" Width="210" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ComboBoxItem Content="{l:Localize Enum_RelativePerformanceBarDirection_Forward}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RelativePerformanceBarDirection_Backward}"/>
+                                </ComboBox>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Comparison Symbols & Shared Preset Catalog (2 Columns) -->
+                    <Border Classes="SettingsCard">
+                        <Grid ColumnDefinitions="*, *">
+                            <!-- Left: Per-Drawing Comparison Symbols -->
+                            <StackPanel Grid.Column="0" Spacing="8" Margin="0,0,10,0">
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <TextBlock Text="{l:Localize Param_Rpl_Section_ComparisonSymbols}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RplSymbolCountText" Grid.Column="1" Text="" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid ColumnDefinitions="*, Auto, Auto">
+                                    <TextBox x:Name="RplNewSymbolTextBox" Watermark="{l:Localize AddTicker_Placeholder}" Margin="0,0,6,0"/>
+                                    <Button x:Name="RplAddSymbolButton" Grid.Column="1" Classes="RelPerfActionBtn" Padding="6" Margin="0,0,4,0" ToolTip.Tip="{l:Localize Tooltip_AddSymbol}">
+                                        <PathIcon Data="{x:Static c:SharedIconGeometries.Add}" Width="14" Height="14" Foreground="{DynamicResource Brush.Button.Text}"/>
+                                    </Button>
+                                    <Button x:Name="RplImportActiveButton" Grid.Column="2" Classes="RelPerfActionBtn" Content="{l:Localize Param_Rpl_ImportActiveTargets}" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                                </Grid>
+
+                                <ListBox x:Name="RplSuggestionsListBox" MaxHeight="90" IsVisible="False" Background="Transparent" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1"/>
+
+                                <ListBox x:Name="RplSymbolListBox" Height="150" Background="Transparent" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1"/>
+                            </StackPanel>
+
+                            <!-- Right: Global Relative Performance Preset Catalog -->
+                            <StackPanel Grid.Column="1" Spacing="8" Margin="10,0,0,0">
+                                <TextBlock Text="{l:Localize Param_Rpl_Section_SharedPresets}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <TextBox x:Name="RplNewPresetNameTextBox" Watermark="{l:Localize Settings_Chart_RelativePerformance_PresetNamePlaceholder}" Margin="0,0,6,0"/>
+                                    <Button x:Name="RplSavePresetButton" Grid.Column="1" Classes="RelPerfActionBtn" Padding="6" ToolTip.Tip="{l:Localize Tooltip_SavePreset}">
+                                        <PathIcon Data="{x:Static c:SharedIconGeometries.Save}" Width="14" Height="14" Foreground="{DynamicResource Brush.Button.Text}"/>
+                                    </Button>
+                                </Grid>
+
+                                <ListBox x:Name="RplSavedPresetsListBox" Height="150" Background="Transparent" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1"/>
+                            </StackPanel>
+                        </Grid>
                     </Border>
                 </StackPanel>
 

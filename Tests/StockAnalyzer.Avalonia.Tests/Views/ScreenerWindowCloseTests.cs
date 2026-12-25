@@ -147,9 +147,9 @@ public sealed class ScreenerWindowCloseTests
         finally { window.Close(); }
     }
 
-    // The footer Cancel button is bound to $parent[Window].Close. A command that stays null would make it a dead button (the same defect as the Escape KeyBinding).
+    // The footer Cancel button triggers OnCloseClick in code-behind (replacing $parent[Window].Close per ParentWindowClose ratchet).
     [AvaloniaFact]
-    public void CancelButton_Command_IsResolved_AndClosesWindow()
+    public void CancelButton_Click_ClosesWindow()
     {
         var window = new ScreenerWindow { DataContext = new ScreenerViewModel() };
         try
@@ -158,8 +158,7 @@ public sealed class ScreenerWindowCloseTests
             string cancelText = LocalizationManager.Instance["Btn_Cancel"];
             var cancel = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, cancelText));
 
-            Assert.NotNull(cancel.Command);
-            cancel.Command!.Execute(null);
+            cancel.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
             Assert.False(window.IsVisible);
         }

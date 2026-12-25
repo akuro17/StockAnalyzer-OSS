@@ -178,6 +178,12 @@ public class ScreenerDefaultParameterCacheParityTests
     //     all 5 variants: 102.301633333456 -> 102.78403858853
     //   Old -> new hash: 70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26 -> B49C01C579A20BC38E0823BDF476BA349706BF655AE4D8FACB0968D07A4B11F1.
     //   Permanent proof: OnlyTheLinesOfMesaMovedSinceTheTwentySixthPin; every earlier proof now starts from BuildReportAtTwentySixthPin(), which puts the 5 lines back.
+    // P15, 2026-12-24 (OHLCV B/C Part 1, additive): ReturnHistogram adds 5 lines (1545 -> 1550).
+    //   Old -> new full report: 2A2EB00F18C6D7226316E50B3987A0AD1D93AFA788F950FF57D561BAFDDACE95 -> A19BDDE0FC3102054A9A7E433809213F3C3102D661F7AE4889B8C6713011B18C.
+    //   BeforeReturnHistogram preserves the prior full pin; every added row matches the standalone Count=18. The original historical pin below remains unchanged.
+    // OHLCV B/C Part 2, 2026-12-25 (P16-P25, additive): CausalHaar, CalendarReturns, SwingChannel, FibonacciMap, GannMap, RangeImpulse, SpreadVolume, TripleReversal, BoundaryBreakout, LiquidityMap add 50 lines (1560 -> 1610).
+    //   Old -> new full report: 241CD2DD467608C638637584EFABDD9431348F7898A851172E08DDB37D66D03E -> 6EB3AB67E01675FD243F13C46F08CBBCC04174D9070BDB2E0E24CE8920D4F0C3.
+    //   BeforeCausalHaar preserves the prior pin; ValuesOfEveryIndicatorTypeAreUnchanged verifies the additive chain and the added values. The original historical pin below remains unchanged.
     private const string PinnedFingerprint = "B49C01C579A20BC38E0823BDF476BA349706BF655AE4D8FACB0968D07A4B11F1";
     /// <summary>The twenty-sixth pin before MesaMath fixed the Burg backward-recursion loop order.</summary>
     private const string FingerprintBeforeMesaBurgRecursionFix = "70D0B9E423A43D6F281BE5738AFB84A7494E92914D461CE465530422F7E0BE26";
@@ -293,7 +299,7 @@ public class ScreenerDefaultParameterCacheParityTests
     /// <summary>The current report with the 5 MESA lines put back to their pre-fix values from before the twenty-seventh re-pin: it hashes to <see cref="FingerprintBeforeMesaBurgRecursionFix"/>.</summary>
     private static string BuildReportAtTwentySixthPin()
     {
-        var lines = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        var lines = BeforeThrustContinuity(BuildReport()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
         {
             string[] parts = line.Split('|');
             return parts[0] == "MESA" && TwentySixthPinMesaOldValues.TryGetValue(parts[1], out string? oldValue)
@@ -496,6 +502,83 @@ public class ScreenerDefaultParameterCacheParityTests
         return sb.ToString();
     }
 
+    // Historical pins predate precisely these additive types; the live report still includes them.
+    private static string BeforeLiquidityMap(string report) =>
+        string.Join("\n", report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.LiquidityMap) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeBoundaryBreakout(string report) =>
+        string.Join("\n", BeforeLiquidityMap(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.BoundaryBreakout) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeTripleReversal(string report) =>
+        string.Join("\n", BeforeBoundaryBreakout(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.TripleReversal) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeSpreadVolume(string report) =>
+        string.Join("\n", BeforeTripleReversal(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.SpreadVolume) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeRangeImpulse(string report) =>
+        string.Join("\n", BeforeSpreadVolume(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.RangeImpulse) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeGannMap(string report) =>
+        string.Join("\n", BeforeRangeImpulse(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.GannMap) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeFibonacciMap(string report) =>
+        string.Join("\n", BeforeGannMap(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.FibonacciMap) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeSwingChannel(string report) =>
+        string.Join("\n", BeforeFibonacciMap(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.SwingChannel) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeCalendarReturns(string report) =>
+        string.Join("\n", BeforeSwingChannel(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.CalendarReturns) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeCausalHaar(string report) =>
+        string.Join("\n", BeforeCalendarReturns(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.CausalHaar) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeResidualChannel(string report) =>
+        string.Join("\n", BeforeCausalHaar(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.ResidualChannel) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeBreakoutPersistence(string report) =>
+        string.Join("\n", BeforeResidualChannel(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.BreakoutPersistence) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeReturnHistogram(string report) =>
+        string.Join("\n", BeforeBreakoutPersistence(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.ReturnHistogram) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeGapRecovery(string report) =>
+        string.Join("\n", BeforeReturnHistogram(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.GapRecovery) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeOscillatorConfirmation(string report) =>
+        string.Join("\n", BeforeGapRecovery(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.OscillatorConfirmation) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeConfirmedLegs(string report) =>
+        string.Join("\n", BeforeOscillatorConfirmation(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.ConfirmedLegs) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeRsiFailureSwing(string report) =>
+        string.Join("\n", BeforeConfirmedLegs(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.RsiFailureSwing) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeWilliamsFractal(string report) =>
+        string.Join("\n", BeforeRsiFailureSwing(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.WilliamsFractal) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeThrustContinuity(string report) =>
+        string.Join("\n", BeforeWilliamsFractal(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.ThrustContinuity) + "|", StringComparison.Ordinal))) + "\n";
+
     private static string Fingerprint(string report) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(report)));
 
     [Fact]
@@ -506,7 +589,153 @@ public class ScreenerDefaultParameterCacheParityTests
         _output.WriteLine("FINGERPRINT " + fingerprint);
         _output.WriteLine("LINES " + report.Count(c => c == '\n'));
 
-        Assert.Equal(PinnedFingerprint, fingerprint);
+        string old = BeforeLiquidityMap(report);
+        Assert.Equal(1605, old.Count(c => c == '\n'));
+        Assert.Equal("86C809104DF7518079085300FDEC894F6A08DA6D03A4A077916D70B1187A6334", Fingerprint(old));
+        var liquidity = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.LiquidityMap)!.Calculate(Candles(300));
+        Assert.True(liquidity.IsSuccessful, liquidity.ErrorMessage);
+        string buy = liquidity.GetSeries("BuyLevel")[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.LiquidityMap)}|{v}|{buy}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.LiquidityMap) + "|", StringComparison.Ordinal)));
+        Assert.Equal("78EA1DC2E29BA2E238B63787743F9B59C00205CC563E8A3311C22979B2A3E08A", Fingerprint(BeforeBoundaryBreakout(report)));
+        // Final pivots: highs 112.66 -> 112.64, lows 89 -> 89. Both rails are flat within 1%.
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.BoundaryBreakout)}|{v}|1"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.BoundaryBreakout) + "|", StringComparison.Ordinal)));
+        Assert.Equal("B34B4113F92195A9EDC5950EF744745620E784BE8E233E2A3998ECFA5D665AFA", Fingerprint(BeforeTripleReversal(report)));
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            // Final close 111.61 stays below the confirmed bottom neckline 112.66.
+            .Select(v => $"{nameof(IndicatorType.TripleReversal)}|{v}|0"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.TripleReversal) + "|", StringComparison.Ordinal)));
+        Assert.Equal("E562D77192D93C530D0213DF1F421E1B0B402C1706EE29A1F83BE576E1EA9443", Fingerprint(BeforeSpreadVolume(report)));
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.SpreadVolume)}|{v}|{NoValueText}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.SpreadVolume) + "|", StringComparison.Ordinal)));
+        Assert.Equal("D100BF98D9D9F031BD8AC0D78F26BA9E606BDCE89A32182D9DE1D230B7D3455C", Fingerprint(BeforeRangeImpulse(report)));
+        Assert.Equal("37A2E8EBD382B1B99EB7E70682733362D609862B9214D06552D347050558A3F8", Fingerprint(BeforeGannMap(report)));
+        Assert.Equal("3EF198F42597BBB45BAFD0662E6A8F103CB81758CBA97E01667F55BE3092A6B0", Fingerprint(BeforeFibonacciMap(report)));
+        Assert.Equal("9E2818C9B2E3CCBEC0BDA63C56015F98A9EA09219B64AF396D494BE007A5B5A9", Fingerprint(BeforeSwingChannel(report)));
+        var swingChannel = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.SwingChannel)!.Calculate(Candles(300));
+        Assert.True(swingChannel.IsSuccessful, swingChannel.ErrorMessage);
+        string swingValue = swingChannel.MainValues[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.SwingChannel)}|{v}|{swingValue}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.SwingChannel) + "|", StringComparison.Ordinal)));
+
+        Assert.Equal("B189C7CAE06A9E0B437C6CB0ABF05C791577F0BFF06436F4F7E71B3205EED4C1", Fingerprint(BeforeCalendarReturns(report)));
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.CalendarReturns)}|{v}|{NoValueText}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.CalendarReturns) + "|", StringComparison.Ordinal)));
+
+        Assert.Equal("241CD2DD467608C638637584EFABDD9431348F7898A851172E08DDB37D66D03E", Fingerprint(BeforeCausalHaar(report)));
+        var haarBars = Candles(300);
+        decimal NewestHalf(int offset) => (haarBars[haarBars.Count - offset - 1].Close + haarBars[haarBars.Count - offset - 2].Close) / 2m;
+        string haarValue = ((NewestHalf(0) + NewestHalf(2)) / 2m).ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.CausalHaar)}|{v}|{haarValue}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.CausalHaar) + "|", StringComparison.Ordinal)));
+
+        // P14 (2026-12-24): old 1555 rows are byte-identical; only the fixed 20-close fit was added.
+        Assert.Equal("EC031A0D3F462AB9D9FC8FC78661890A6554A4B24BD602BC5F636BD489418066", Fingerprint(BeforeResidualChannel(report)));
+        var channel = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.ResidualChannel)!.Calculate(Candles(300));
+        Assert.True(channel.IsSuccessful, channel.ErrorMessage);
+        string fitValue = channel.MainValues[^1]!.Value.ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.ResidualChannel)}|{v}|{fitValue}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.ResidualChannel) + "|", StringComparison.Ordinal)));
+
+        // The five new proofless occurrences must not produce a value; all prior rows keep the full P15 pin.
+        Assert.Equal("A19BDDE0FC3102054A9A7E433809213F3C3102D661F7AE4889B8C6713011B18C", Fingerprint(BeforeBreakoutPersistence(report)));
+        var breakout = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.BreakoutPersistence) + "|", StringComparison.Ordinal));
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.BreakoutPersistence)}|{name}|{NoValueText}"), breakout);
+
+        // P15 adds only five rows. Every pre-existing row (including P10) keeps the exact pin.
+        Assert.Equal("2A2EB00F18C6D7226316E50B3987A0AD1D93AFA788F950FF57D561BAFDDACE95", Fingerprint(BeforeReturnHistogram(report)));
+        var histogram = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.ReturnHistogram)!.Calculate(Candles(300));
+        Assert.True(histogram.IsSuccessful, histogram.ErrorMessage);
+        Assert.NotNull(histogram.MainValues[^1]);
+        string histogramValue = histogram.MainValues[^1]!.Value.ToString(CultureInfo.InvariantCulture);
+        var histogramRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.ReturnHistogram) + "|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.ReturnHistogram)}|{name}|{histogramValue}"), histogramRows);
+        _output.WriteLine("P15 standalone Count=" + histogramValue);
+
+        // The full text of every older row continues to match the original, unmodified SHA.
+        Assert.Equal("FDC1F9EB0204FB91072D948853179D33D22AC9DAEE3D48D89C6A256B3FBF82B9", Fingerprint(BeforeGapRecovery(report)));
+        var gap = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.GapRecovery) + "|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.GapRecovery)}|{name}|{NoValueText}"), gap); // A direct history without verified D1 cannot return a value.
+        Assert.Equal("27AC162626812AE9EA6BD48276720177B16AC8466B39CA0A349779199151A29C", Fingerprint(BeforeOscillatorConfirmation(report)));
+        Assert.Equal("1958BE419B02F220B0B93A6C0CE39C8315CEBE77481A11B40DB0BE6EF6C24EF8", Fingerprint(BeforeConfirmedLegs(report)));
+        Assert.Equal("2171A8B885FD8C1EA45E6BB9A65B4EA22DEDE50C65201F8E59F72844E4F6D2F1", Fingerprint(BeforeRsiFailureSwing(report)));
+        Assert.Equal("BC8D2FA5EEDF72B2BD9388D49C9A6EFA3A775ED63324DA307F652F43A3EAFD66", Fingerprint(BeforeWilliamsFractal(report)));
+        Assert.Equal(PinnedFingerprint, Fingerprint(BeforeThrustContinuity(report)));
+        var added = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.ThrustContinuity) + "|", StringComparison.Ordinal)).ToArray();
+        var bars = Candles(300);
+        int run = 0;
+        for (int i = bars.Count - 1; i > 0 && bars[i].Close > bars[i - 1].High; i--) run++;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.ThrustContinuity)}|{name}|{run}"), added);
+
+        int center = bars.Count - 3;
+        bool hi = true, lo = true;
+        for (int j = center - 2; j <= center + 2; j++)
+        {
+            if (j == center) continue;
+            hi &= bars[center].High > bars[j].High;
+            lo &= bars[center].Low < bars[j].Low;
+        }
+        var fractal = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.WilliamsFractal) + "|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.WilliamsFractal)}|{name}|{(hi || lo ? 1 : 0)}"), fractal);
+
+        // At the final bar the captured RSI is rising from 31.446462 to 68.378804
+        // without a qualifying top-break or bottom-break. The fixed period is not an input knob.
+        var swing = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.RsiFailureSwing) + "|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.RsiFailureSwing)}|{name}|0"), swing);
+
+        var source = bars.Select(b => new CandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
+        var pivots = StockAnalyzer.Core.Services.Analysis.PatternEngines.CausalZigZag.Extract(
+            new StockAnalyzer.Core.Services.Analysis.PatternEngines.PatternSeriesContext(source, source.Length),
+            new StockAnalyzer.Core.Services.Analysis.PatternEngines.CausalZigZagOptions(5m, 0m, 0));
+        var previous = pivots.Where(p => p.ConfirmedAtIndex < source.Length - 1).TakeLast(2).ToArray();
+        decimal slope = (previous[1].Price - previous[0].Price) / (previous[1].Index - previous[0].Index);
+        var priorRange = source.Skip(source.Length - 21).Take(20).ToArray();
+        decimal midpoint = (priorRange.Max(c => c.High) + priorRange.Min(c => c.Low)) / 2m;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.RangeImpulse)}|{name}|{midpoint.ToString(CultureInfo.InvariantCulture)}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.RangeImpulse) + "|", StringComparison.Ordinal)));
+        decimal ray = previous[1].Price + slope * (source.Length - 1 - previous[1].Index);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.GannMap)}|{name}|{ray.ToString(CultureInfo.InvariantCulture)}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.GannMap) + "|", StringComparison.Ordinal)));
+        decimal retrace = pivots[^2].Price - StockAnalyzer.Core.Models.Parameters.CoreFibonacciMapParameter.DefaultRetracement * (pivots[^2].Price - pivots[^3].Price);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.FibonacciMap)}|{name}|{retrace.ToString(CultureInfo.InvariantCulture)}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.FibonacciMap) + "|", StringComparison.Ordinal)));
+        string expected = pivots[^1].ConfirmedAtIndex == source.Length - 1
+            ? pivots[^1].Price.ToString(CultureInfo.InvariantCulture) : NoValueText;
+        var legs = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.ConfirmedLegs) + "|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.ConfirmedLegs)}|{name}|{expected}"), legs);
+
+        // The same actual owner confirms no new pivot on the final bar:
+        // convergence is missing (not zero) regardless of RSI or its parameters.
+        Assert.NotEqual(source.Length - 1, pivots[^1].ConfirmedAtIndex);
+        var oscillator = report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith(nameof(IndicatorType.OscillatorConfirmation) + "|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(name => $"{nameof(IndicatorType.OscillatorConfirmation)}|{name}|{NoValueText}"), oscillator);
     }
 
     [Fact]
@@ -1042,7 +1271,7 @@ public class ScreenerDefaultParameterCacheParityTests
     {
         Assert.Equal(
             StockAnalyzer.Core.Models.Indicators.PatternFlags.PatternFlagIndicatorCatalog.Rows.Select(r => r.Type.ToString()).OrderBy(n => n, StringComparer.Ordinal),
-            ChartPatternFlagTypes.Concat(SmcFlagTypes).OrderBy(n => n, StringComparer.Ordinal));
+            ChartPatternFlagTypes.Concat(SmcFlagTypes).Append(nameof(IndicatorType.WilliamsFractal)).Append(nameof(IndicatorType.RsiFailureSwing)).Append(nameof(IndicatorType.SpreadVolume)).Append(nameof(IndicatorType.TripleReversal)).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -1177,7 +1406,7 @@ public class ScreenerDefaultParameterCacheParityTests
     [Fact]
     public void OnlyTheLinesOfMesaMovedSinceTheTwentySixthPin()
     {
-        string[] current = BuildReport().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] current = BeforeThrustContinuity(BuildReport()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         string[] before = BuildReportAtTwentySixthPin().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(before.Length, current.Length);
 

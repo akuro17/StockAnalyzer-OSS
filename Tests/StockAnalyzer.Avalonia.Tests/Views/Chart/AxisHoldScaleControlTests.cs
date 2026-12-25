@@ -4,6 +4,7 @@ using System.Linq;
 using Avalonia.VisualTree;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Services.Export;
+using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Core.Models.Export;
 using Avalonia;
 using Avalonia.Controls;
@@ -632,17 +633,17 @@ public class AxisHoldHintHostTests : IDisposable
             void TryDigit(Window w, TextBox e)
             {
                 e.Focus();
-                w.KeyPressQwerty(PhysicalKey.AltLeft, RawInputModifiers.Alt);
-                w.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
+                w.KeyPressQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.Alt);
+                w.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
                 Assert.Equal(string.Empty, chart.AxisHoldHint);
-                w.KeyReleaseQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt);
-                w.KeyReleaseQwerty(PhysicalKey.AltLeft, RawInputModifiers.None);
+                w.KeyReleaseQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt);
+                w.KeyReleaseQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.None);
             }
             TryDigit(other, otherEditor);
             first.Activate(); TryDigit(first, editor);
             Assert.True(chart.Focus());
-            first.KeyPressQwerty(PhysicalKey.AltLeft, RawInputModifiers.Alt);
-            first.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
+            first.KeyPressQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.Alt);
+            first.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
             Assert.NotEmpty(chart.AxisHoldHint);
             root.Children.Remove(chart); Pump();
             Assert.Empty(chart.AxisHoldHint);
@@ -684,7 +685,7 @@ public class AxisHoldHintHostTests : IDisposable
             var oldPlot = chart.CurrentLayout!.Value.ChartArea;
             Assert.True(oldPlot.Width > 0);
             Assert.True(chart.Focus());
-            window.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Control); Pump();
+            window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Control); Pump();
             Assert.False(overlay.IsVisible);
             // Setting Symbol would start an asynchronous load in the design-time MockDataService. Keep the
             // default symbol so the explicit OHLC input is the only source throughout this pixel comparison.
@@ -696,8 +697,8 @@ public class AxisHoldHintHostTests : IDisposable
             Assert.Equal(100m, vm.Candles[0].Open);
             _out.WriteLine($"before: index={beforeSnapshot.StartIndex}, count={beforeSnapshot.VisibleCandleCount}, min={beforeSnapshot.MinPrice}, max={beforeSnapshot.MaxPrice}");
             var pngBefore = Export(chart);
-            window.KeyPressQwerty(PhysicalKey.AltLeft, RawInputModifiers.Alt);
-            window.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
+            window.KeyPressQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.Alt);
+            window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
             var label = overlay.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "AxisHoldHintText");
             void Check(string key)
             {
@@ -727,17 +728,17 @@ public class AxisHoldHintHostTests : IDisposable
             for (int i = 0; i < oldPixels.Length; i++) if (oldPixels[i] != newPixels[i]) { if (delta++ == 0) firstDiff = i; }
             Assert.True(delta == 0, $"Pixel differences={delta}; first index={firstDiff}, width={first.Width}.");
             Assert.True(first.Pixels.Any(p => p != first.GetPixel(0, 0)));
-            window.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintX");
-            window.KeyPressQwerty(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
+            window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintX");
+            window.KeyPressQwertySettled(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
             loc.Initialize(lang == "ja" ? "en" : "ja"); Pump(); Check("AxisHold_HintY");
-            window.KeyPressQwerty(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            window.KeyPressQwertySettled(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
             // Real chart pointer goes through the visible overlay; no delta changes the view in this display-only test.
             var pos = chart.TranslatePoint(new Point(oldPlot.Center.X, oldPlot.Center.Y), window)!.Value;
-            window.MouseDown(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
-            window.MouseUp(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
-            window.KeyReleaseQwerty(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump();
+            window.MouseDownSettled(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            window.MouseUpSettled(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            window.KeyReleaseQwertySettled(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump();
             Assert.False(overlay.IsVisible);
-            window.KeyPressQwerty(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
+            window.KeyPressQwertySettled(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
             vm.PriceScale = PriceScaleType.Log; Pump();
             Assert.False(overlay.IsVisible);
             chart.OnAxisHoldWindowDeactivated(window, EventArgs.Empty);

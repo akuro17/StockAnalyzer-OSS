@@ -12,7 +12,7 @@
         Title="{l:Localize Window_BacktestTradeHistoryColumnChooser_Title}"
         Width="700" Height="520"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
         Foreground="{DynamicResource Brush.Text.Primary}"
         TransparencyLevelHint="AcrylicBlur"
@@ -51,7 +51,7 @@
                      FontSize="{DynamicResource BaseFontSize}"
                      HorizontalAlignment="Stretch">
                 <TextBox.InnerLeftContent>
-                    <PathIcon Data="{x:Static c:SharedIconGeometries.Search}" Width="14" Height="14" Margin="10,0,0,0" Foreground="{DynamicResource Brush.Text.Tertiary}"/>
+                    <PathIcon Data="{x:Static c:SharedIconGeometries.Search}" Width="14" Height="14" Margin="12,0,0,0" Foreground="{DynamicResource Brush.Text.Tertiary}"/>
                 </TextBox.InnerLeftContent>
             </TextBox>
         </Border>
@@ -64,7 +64,7 @@
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1"
                     CornerRadius="4"
-                    Margin="0,10,10,10"
+                    Margin="0,12,12,12"
                     Padding="4">
                 <ListBox SelectionChanged="OnCategorySelectionChanged" 
                          SelectedIndex="0"
@@ -76,8 +76,8 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListBox.Styles>
                         <Style Selector="ListBoxItem">
-                            <Setter Property="Padding" Value="12,10"/>
-                            <Setter Property="Margin" Value="0,2"/>
+                            <Setter Property="Padding" Value="12,8"/>
+                            <Setter Property="Margin" Value="0"/>
                             <Setter Property="CornerRadius" Value="4"/>
                             <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
                         </Style>
@@ -96,8 +96,8 @@
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1"
                     CornerRadius="4"
-                    Margin="0,10,10,10"
-                    Padding="10">
+                    Margin="0,12,12,12"
+                    Padding="12">
                 <ListBox Name="ColumnsListBox"
                          ItemsSource="{Binding FilteredItems}" 
                          SelectedItem="{Binding SelectedColumn}"
@@ -114,7 +114,7 @@
                     <ListBox.Styles>
                         <Style Selector="ListBoxItem">
                             <Setter Property="Padding" Value="4"/>
-                            <Setter Property="Margin" Value="0,1"/>
+                            <Setter Property="Margin" Value="0"/>
                             <Setter Property="DragDrop.AllowDrop" Value="True"/>
                         </Style>
                         <Style Selector="ListBoxItem:selected TextBlock">
@@ -126,7 +126,7 @@
                     </ListBox.Styles>
                     <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:BacktestTradeColumnItemViewModel">
-                            <Grid ColumnDefinitions="Auto, Auto, *" Margin="4,2" Background="Transparent">
+                            <Grid ColumnDefinitions="Auto, Auto, *" Margin="4" Background="Transparent">
                                 <!-- Grip Handle: Visible ONLY when SelectedCategory is Active -->
                                 <PathIcon Grid.Column="0" 
                                           Data="{StaticResource GripIconData}" 
@@ -163,9 +163,9 @@
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1"
                     CornerRadius="4"
-                    Margin="0,10,0,10"
+                    Margin="0,12,0,12"
                     Padding="16">
-                <ScrollViewer ScrollViewer.AllowAutoHide="False"
+                <ScrollViewer AllowAutoHide="False"
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                               Padding="{DynamicResource ListScrollGutter}">
@@ -204,7 +204,6 @@
                             Click="OnCancelClick"
                             IsCancel="True"
                             Theme="{DynamicResource SecondaryButtonStyle}"
-                            Foreground="{DynamicResource Brush.Button.Text}"
                             HorizontalContentAlignment="Center"
                             VerticalContentAlignment="Center"
                             Width="100"/>

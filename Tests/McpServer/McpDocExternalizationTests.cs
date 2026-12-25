@@ -13,7 +13,7 @@ namespace StockAnalyzer.Tests.McpServer;
 /// </summary>
 public sealed class McpDocExternalizationTests
 {
-    private static async Task<(string ResponseJson, JsonElement Tools)> ListToolsAsync(bool enableExecution, bool enableDiscussion, bool enableNotesWrite = false, bool enablePortfolioWrite = false, bool enableChartExport = false, bool enableDrawingsWrite = false)
+    private static async Task<(string ResponseJson, JsonElement Tools)> ListToolsAsync(bool enableExecution, bool enableDiscussion, bool enableNotesWrite = false, bool enablePortfolioWrite = false, bool enableChartExport = false, bool enableDrawingsWrite = false, bool enableWatchlistWrite = false)
     {
         string emptyRoot = Path.Combine(Path.GetTempPath(), "sa_doc_ext_" + Guid.NewGuid().ToString("N"));
         using var runtime = McpServerComposition.Create(
@@ -24,7 +24,7 @@ public sealed class McpDocExternalizationTests
             enableNotesWrite: enableNotesWrite,
             enablePortfolioWrite: enablePortfolioWrite,
             enableChartExport: enableChartExport,
-            enableDrawingsWrite: enableDrawingsWrite);
+            enableDrawingsWrite: enableDrawingsWrite, enableWatchlistWrite: enableWatchlistWrite);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string json = (await runtime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!;
         using JsonDocument doc = JsonDocument.Parse(json);
@@ -34,7 +34,7 @@ public sealed class McpDocExternalizationTests
     [Fact]
     public async Task EveryToolHasNonEmptyExternalDocInRepositoryAndBuildOutputAndIsListedInReadme()
     {
-        (_, JsonElement tools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true, enablePortfolioWrite: true, enableChartExport: true, enableDrawingsWrite: true);
+        (_, JsonElement tools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true, enablePortfolioWrite: true, enableChartExport: true, enableDrawingsWrite: true, enableWatchlistWrite: true);
         string repoMcpDir = Path.Combine(TestRepositoryRoot.Find(), "docs", "MCP");
         string outputMcpDir = Path.Combine(AppContext.BaseDirectory, "docs", "MCP");
 
@@ -73,7 +73,7 @@ public sealed class McpDocExternalizationTests
         (string defaultJson, JsonElement defaultTools) = await ListToolsAsync(enableExecution: false, enableDiscussion: false);
         McpTestSupport.AssertDirectCatalogWithinBudget(defaultJson, defaultTools, "read-only direct catalog");
 
-        (string allJson, JsonElement allTools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true, enablePortfolioWrite: true, enableChartExport: true, enableDrawingsWrite: true);
+        (string allJson, JsonElement allTools) = await ListToolsAsync(enableExecution: true, enableDiscussion: true, enableNotesWrite: true, enablePortfolioWrite: true, enableChartExport: true, enableDrawingsWrite: true, enableWatchlistWrite: true);
         McpTestSupport.AssertDirectCatalogWithinBudget(allJson, allTools, "unrestricted direct catalog");
         foreach (JsonElement tool in allTools.EnumerateArray())
         {

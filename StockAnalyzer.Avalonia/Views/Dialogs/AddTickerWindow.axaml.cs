@@ -15,6 +15,7 @@ public partial class AddTickerWindow : Window
     public AddTickerWindow()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
     }
 
     private void InitializeComponent()

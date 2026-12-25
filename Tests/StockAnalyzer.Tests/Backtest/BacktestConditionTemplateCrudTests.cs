@@ -206,8 +206,8 @@ public class BacktestConditionTemplateCrudTests
     [Theory]
     [InlineData(false, "", null, "Backtest_Condition_TwoTickerNeedsSymbol")]
     [InlineData(true, "", null, "Backtest_Condition_TwoTickerNeedsSymbol")]
-    [InlineData(false, "SPY", TimeFrame.W1, "Backtest_Condition_TwoTickerOnlyDaily")]
-    [InlineData(true, "SPY", TimeFrame.MN1, "Backtest_Condition_TwoTickerOnlyDaily")]
+    [InlineData(false, "SPY", TimeFrame.H1, "Backtest_Condition_TwoTickerSideFrame")]
+    [InlineData(true, "SPY", TimeFrame.H4, "Backtest_Condition_TwoTickerSideFrame")]
     public async Task ATemplateWithATwoSymbolSideTheEditorWouldNotAdd_IsNotApplied_AndSaysWhy(bool append, string symbol, TimeFrame? frame, string reasonKey)
     {
         var toast = new FakeToastNotificationService();

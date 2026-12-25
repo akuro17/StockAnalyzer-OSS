@@ -78,7 +78,7 @@ public sealed class ScreenerFiledColumnsTests
 
         var mcpFiled = mcpScreener.Where(i => i.CategoryType == ScreenerItemCategoryType.Column && ScreenerFiledColumns.TryFind(i.ShortName, out _)).ToList();
         Assert.Equal(ScreenerFiledColumns.All.Count, mcpFiled.Count);
-        Assert.Equal(guiScreener.Count + ScreenerFiledColumns.All.Count, mcpScreener.Count);
+        Assert.Equal(guiScreener.Count + ScreenerFiledColumns.All.Count + ScreenerCrossSectionalColumns.Filed.Count, mcpScreener.Count);
     }
 
     [Fact]

@@ -11,6 +11,7 @@ public partial class FilterTemplatePickerDialog : Window
     public FilterTemplatePickerDialog()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
 #if DEBUG
         this.AttachDevTools();
 #endif

@@ -27,7 +27,7 @@
 
     <UserControl.Styles>
         <Style Selector="Border.PremiumCard">
-            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Padding" Value="12,8"/>
         </Style>
         <Style Selector="Button.NavButton">
             <Setter Property="Background" Value="Transparent"/>
@@ -71,7 +71,7 @@
     <Grid RowDefinitions="Auto,Auto,*">
         
         <!-- Top Navigation Bar: Previous, Category Dropdown, Next inside a Premium Card -->
-        <Border Grid.Row="0" Classes="PremiumCard" Margin="0,0,0,8" Padding="6,4">
+        <Border Grid.Row="0" Classes="PremiumCard" Margin="0,0,0,8" Padding="8,4">
             <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
                 <!-- Previous Button (Rotate Left) -->
                 <Button Grid.Column="0" Classes="NavButton"
@@ -132,7 +132,7 @@
         <Grid Grid.Row="2">
             <!-- 1. Market Data Panel -->
             <Border Classes="PremiumCard" Margin="0,0,0,0" IsVisible="{Binding IsMarketDataSelected}">
-                <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled">
                     <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="{l:Localize Col_Open}" Foreground="{DynamicResource Brush.Foreground.Secondary}" Margin="0,0,8,4" IsVisible="{Binding IsOpenVisible}"/>
                         <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding OpenText}" Foreground="{DynamicResource Brush.Foreground.Primary}" HorizontalAlignment="Right" Margin="0,0,8,4" IsVisible="{Binding IsOpenVisible}"/>
@@ -237,12 +237,12 @@
 
             <!-- 2. Technical Indicators Panel -->
             <Border Classes="PremiumCard" Margin="0,0,0,0" IsVisible="{Binding IsIndicatorsSelected}">
-                <ScrollViewer HorizontalScrollBarVisibility="Disabled" Padding="0,0,18,0">
+                <ScrollViewer AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled" Padding="0,0,16,0">
                     <ItemsControl ItemsSource="{Binding IndicatorItems}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:DataWindowItemViewModel">
                                 <StackPanel Margin="0,0,0,8">
-                                    <Grid ColumnDefinitions="24,12,*" Background="Transparent">
+                                    <Grid ColumnDefinitions="24,24,*" Background="Transparent">
                                         <Grid.ContextMenu>
                                             <ContextMenu x:DataType="vm:DataWindowItemViewModel">
                                                 <MenuItem Header="{l:Localize DataWindow_Menu_ShowAllInGroup}" 
@@ -264,10 +264,14 @@
                                                        IsChecked="{Binding IsExpanded}" 
                                                        IsVisible="{Binding HasChildren}"
                                                        Padding="0" Margin="0"
-                                                       Width="10" Height="10"
+                                                       MinWidth="24" MinHeight="24"
+                                                       Width="24" Height="24"
+                                                       HorizontalContentAlignment="Center"
+                                                       VerticalContentAlignment="Center"
                                                        Background="Transparent" BorderThickness="0"
                                                        VerticalAlignment="Center">
-                                            <Path HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            <Path Width="10" Height="10" Stretch="None"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"
                                                   Fill="{DynamicResource Brush.Foreground.Secondary}">
                                                 <Path.Data>
                                                     <Binding Path="IsExpanded">
@@ -338,7 +342,7 @@
                                                         <ItemsControl ItemsSource="{Binding Children}" IsVisible="{Binding HasChildren}">
                                                             <ItemsControl.ItemTemplate>
                                                                 <DataTemplate x:DataType="vm:DataWindowItemViewModel">
-                                                                    <DockPanel Margin="0,2">
+                                                                    <DockPanel Margin="0,4">
                                                                         <TextBlock Text="{Binding Value}" DockPanel.Dock="Right" FontSize="{DynamicResource DetailFontSize}" Margin="12,0,0,0">
                                                                             <TextBlock.Foreground>
                                                                                 <MultiBinding Converter="{StaticResource ConditionalColorToBrushConverter}">
@@ -370,7 +374,7 @@
                                     <!-- Nested Items for multi-value indicators -->
                                     <ItemsControl ItemsSource="{Binding Children}" 
                                                    IsVisible="{Binding IsExpanded}"
-                                                   Margin="18,4,0,0">
+                                                   Margin="16,4,0,0">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:DataWindowItemViewModel">
                                                 <Grid ColumnDefinitions="24,4,*" Margin="0,0,0,4" Background="Transparent">
@@ -432,20 +436,24 @@
 
             <!-- 3. Drawing Tools Panel -->
             <Border Classes="PremiumCard" Margin="0,0,0,0" IsVisible="{Binding IsDrawingToolsSelected}">
-                <ScrollViewer HorizontalScrollBarVisibility="Disabled" Padding="0,0,18,0">
+                <ScrollViewer AllowAutoHide="False" HorizontalScrollBarVisibility="Disabled" Padding="0,0,16,0">
                     <ItemsControl ItemsSource="{Binding DrawingItems}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:DataWindowItemViewModel">
-                                <StackPanel Margin="0,0,0,6">
-                                    <Grid ColumnDefinitions="12,*" Background="Transparent">
+                                <StackPanel Margin="0,0,0,8">
+                                    <Grid ColumnDefinitions="24,*" Background="Transparent">
                                         <ToggleButton Grid.Column="0" 
                                                        IsChecked="{Binding IsExpanded}" 
                                                        IsVisible="{Binding HasChildren}"
                                                        Padding="0" Margin="0"
-                                                       Width="10" Height="10"
+                                                       MinWidth="24" MinHeight="24"
+                                                       Width="24" Height="24"
+                                                       HorizontalContentAlignment="Center"
+                                                       VerticalContentAlignment="Center"
                                                        Background="Transparent" BorderThickness="0"
                                                        VerticalAlignment="Center">
-                                            <Path HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            <Path Width="10" Height="10" Stretch="None"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"
                                                   Fill="{DynamicResource Brush.Foreground.Secondary}">
                                                 <Path.Data>
                                                     <Binding Path="IsExpanded">
@@ -492,10 +500,10 @@
                                     <!-- Nested Items for multi-value drawing objects -->
                                     <ItemsControl ItemsSource="{Binding Children}" 
                                                    IsVisible="{Binding IsExpanded}"
-                                                   Margin="16,2,0,0">
+                                                   Margin="16,4,0,0">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:DataWindowItemViewModel">
-                                                <DockPanel Margin="0,2">
+                                                <DockPanel Margin="0,4">
                                                     <TextBlock DockPanel.Dock="Right" 
                                                                Text="{Binding Value}" 
                                                                FontWeight="SemiBold" 

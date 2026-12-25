@@ -559,7 +559,7 @@ internal sealed class BacktestConditionBinder
     }
 
     /// <summary>
-    /// The rules of a side whose indicator compares two symbols: the run and the side read daily bars, and a comparison symbol is given unless the
+    /// The rules of a side whose indicator compares two symbols: the run reads daily bars, the side may read weekly or monthly bars, and a comparison symbol is given unless the
     /// indicator can do without one (<see cref="ScreenerComparisonSymbols.IsComparisonSymbolOptional"/>: the correlations, which then compare Price with Volume).
     /// </summary>
     private static void BindTwoSymbolSide(IndicatorType type, CoreIndicatorParameterBase? parameters, TimeFrame? frame, string path, State state)
@@ -571,9 +571,9 @@ internal sealed class BacktestConditionBinder
             case BacktestComparisonRule.DailyFrameOnly:
                 throw new ToolException(
                     ToolErrorCodes.InvalidArgument,
-                    BacktestComparisonRequests.DailyFrameOnlyMessage(type, frame!.Value),
+                    BacktestComparisonRequests.UnsupportedSideFrameMessage(type, frame!.Value),
                     $"{path}.{FrameKey}",
-                    "Use frame D1 (or none) on this side.");
+                    "Use D1, W1, MN1 or omit the side frame.");
             case BacktestComparisonRule.SymbolRequired:
                 throw new ToolException(
                     ToolErrorCodes.InvalidArgument,

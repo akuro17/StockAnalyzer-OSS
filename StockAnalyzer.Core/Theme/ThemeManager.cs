@@ -28,21 +28,27 @@ public class ThemeManager : IThemeManager
 
     private readonly IThemeVariantDispatcher? _dispatcher;
     private readonly string _themeFilePath;
+    private readonly Action<string, Exception>? _onPersistenceError;
     private readonly object _stateLock = new();
     private AppThemeMode _currentMode = AppThemeMode.Dark;
     private ThemeColors _currentTheme = ThemeColors.Dark;
     private FrozenDictionary<ThemeColorKey, IndicatorColor> _colorsCache = FrozenDictionary<ThemeColorKey, IndicatorColor>.Empty;
+    private Task _lastSaveTask = Task.CompletedTask;
 
-    public ThemeManager(IThemeVariantDispatcher? dispatcher = null)
-        : this(dispatcher, DefaultThemeFilePath)
+    /// <summary>Most recently scheduled persistence task; used by shutdown flush and tests without widening IThemeManager.</summary>
+    internal Task LastSaveTask => Volatile.Read(ref _lastSaveTask);
+
+    public ThemeManager(IThemeVariantDispatcher? dispatcher = null, Action<string, Exception>? onPersistenceError = null)
+        : this(dispatcher, DefaultThemeFilePath, onPersistenceError)
     {
     }
 
     /// <summary>Test seam: lets tests persist/load the theme file in an isolated location.</summary>
-    internal ThemeManager(IThemeVariantDispatcher? dispatcher, string themeFilePath)
+    internal ThemeManager(IThemeVariantDispatcher? dispatcher, string themeFilePath, Action<string, Exception>? onPersistenceError = null)
     {
         _dispatcher = dispatcher;
         _themeFilePath = themeFilePath;
+        _onPersistenceError = onPersistenceError;
         Volatile.Write(ref _colorsCache, BuildColorsCache(_currentTheme));
     }
 
@@ -217,31 +223,39 @@ public class ThemeManager : IThemeManager
         _dispatcher?.ApplyTheme(mode);
 
         // Persist Settings
-        _ = SaveAsync();
+        var saveTask = SaveAsync();
+        Volatile.Write(ref _lastSaveTask, saveTask);
     }
 
-    public async Task SaveAsync()
+    public Task SaveAsync()
+    {
+        var task = SaveAsyncCore();
+        Volatile.Write(ref _lastSaveTask, task);
+        return task;
+    }
+
+    private async Task SaveAsyncCore()
     {
         try
         {
-            ThemePersistenceData data;
-            lock (_stateLock)
-            {
-                data = new ThemePersistenceData
-                {
-                    Mode = _currentMode,
-                    Colors = _currentTheme
-                };
-            }
-
             using (await SerializedPathGate.AcquireAsync(_themeFilePath).ConfigureAwait(false))
             {
-                await AtomicJsonFile.SaveAsync(_themeFilePath, data, JsonOptions);
+                ThemePersistenceData data;
+                lock (_stateLock)
+                {
+                    data = new ThemePersistenceData
+                    {
+                        Mode = _currentMode,
+                        Colors = _currentTheme
+                    };
+                }
+
+                await AtomicJsonFile.SaveAsync(_themeFilePath, data, JsonOptions).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Failed to save theme atomically: {ex.Message}");
+            ReportPersistenceError($"Failed to save theme atomically: {ex.Message}", ex);
         }
     }
 
@@ -249,14 +263,25 @@ public class ThemeManager : IThemeManager
     {
         try
         {
-            if (!File.Exists(_themeFilePath))
+            bool fileExists;
+            ThemePersistenceData? data = null;
+
+            using (await SerializedPathGate.AcquireAsync(_themeFilePath).ConfigureAwait(false))
             {
-                // Set default if no file
+                fileExists = File.Exists(_themeFilePath);
+                if (fileExists)
+                {
+                    data = await AtomicJsonFile.LoadAsync<ThemePersistenceData>(_themeFilePath, JsonOptions).ConfigureAwait(false);
+                }
+            }
+
+            if (!fileExists)
+            {
+                // Release the path gate before ApplyThemeMode triggers initial SaveAsync (non-reentrant gate).
                 ApplyThemeMode(AppThemeMode.Dark, forceApply: true);
                 return;
             }
 
-            var data = await AtomicJsonFile.LoadAsync<ThemePersistenceData>(_themeFilePath, JsonOptions);
             if (data != null)
             {
                 CurrentMode = data.Mode;
@@ -268,11 +293,22 @@ public class ThemeManager : IThemeManager
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Failed to load theme: {ex.Message}");
+            ReportPersistenceError($"Failed to load theme: {ex.Message}", ex);
             // Keep the UI variant consistent with the in-memory mode, but never persist here: the
             // unreadable user_theme.json must not be overwritten by defaults.
             _dispatcher?.ApplyTheme(CurrentMode);
         }
+    }
+
+    private void ReportPersistenceError(string message, Exception exception)
+    {
+        if (_onPersistenceError != null)
+        {
+            _onPersistenceError(message, exception);
+            return;
+        }
+
+        Console.WriteLine(message);
     }
 
     private class ThemePersistenceData

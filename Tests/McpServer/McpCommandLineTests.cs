@@ -405,6 +405,8 @@ public sealed class McpCommandLineTests : IDisposable
             "sa_evaluate_pair_risks.lotSizeYOverride",
             "sa_evaluate_pair_risks.lotSizeXOverride",
             "sa_query_company_master.fiscalMonth",
+            // executionContractsSchemaVersion has a conditional default: explicit 1 or 2 requires includeExecutionContracts=true, and only an opted-in omission means v1.
+            $"sa_get_capabilities.{McpExecutionContractSnapshot.VersionArgument}",
         };
         foreach (RegisteredTool registered in runtime.Tools.Tools)
         {

@@ -32,7 +32,7 @@ public class ScreenerViewModelTests
     {
         LocalizationManager.Instance.Initialize("ja");
     }
-    private class DummyMarketDataProvider : IMarketDataProvider
+    private class DummyMarketDataProvider : IMarketDataProvider, IDataService
     {
         private readonly List<string> _tickers;
         private readonly Dictionary<string, (string Name, string Sector, string Industry, string Tag)> _meta;
@@ -72,6 +72,9 @@ public class ScreenerViewModelTests
 
         /// <summary>The daily bars served per symbol (the result list reads its fixed price columns from them); none by default.</summary>
         public Dictionary<string, IReadOnlyList<CandleData>> Candles { get; } = new();
+
+        public Task<IReadOnlyList<CandleData>> LoadCandlesAsync(string symbol, TimeFrame timeFrame, int count = 100)
+            => GetTickersDataAsync(symbol, timeFrame);
 
         public Task<IReadOnlyList<CandleData>> GetTickersDataAsync(string symbol, TimeFrame timeFrame)
             => Task.FromResult(Candles.TryGetValue(symbol, out var bars) ? bars : Array.Empty<CandleData>());
@@ -905,37 +908,33 @@ public class ScreenerViewModelTests
     [InlineData(TimeFrame.W1, "SPY")]
     [InlineData(TimeFrame.MN1, "SPY")]
     [InlineData(TimeFrame.W1, null)]
-    public async Task ATwoSymbolSideOnWeeklyOrMonthlyBarsIsRefusedBeforeAnythingIsReadAndThePreviousResultStays(TimeFrame frame, string? symbol)
+    [InlineData(TimeFrame.D1, "SPY")]
+    public async Task ComparisonFrameScanPublishesActualValuesAndRetainsThemOnMissingData(TimeFrame frame, string? symbol)
     {
-        (ScreenerViewModel vm, ComparisonScreenerService service, _) = await TwoSymbolScreenerAsync(Entry(PriceSide("Close", TimeFrame.D1)));
-        await vm.ScanCommand.ExecuteAsync(null);
-        Assert.Equal(new[] { "AAA" }, vm.Results.ToArray());
-        Replace(vm, Entry(CorrelationSide(symbol, frame)));
+        var market = new DummyMarketDataProvider(new List<string> { "AAA" });
+        market.Candles["AAA"] = Enumerable.Range(0, 900).Select(i =>
+            new CandleData(new DateTime(2022, 1, 1).AddDays(i), 100 + i, 101 + i, 99 + i, 100 + i, 1000 + i)).ToArray();
+        market.Candles["SPY"] = market.Candles["AAA"];
+        var service = new ScreenerService(market, new MockStockAnalyzerSettings(), new[] { market });
+        using var vm = new ScreenerViewModel(service, null, market, null);
+        await vm.LoadTargetSourcesAsync();
+        await vm.UpdateTargetSymbolsAsync(vm.SelectedTargetSource);
+        var condition = Entry(CorrelationSide(symbol, frame));
+        condition.RightNumericValue = 0.8m;
+        Replace(vm, condition, Entry(PriceSide("Close", TimeFrame.W1)));
 
         await vm.ScanCommand.ExecuteAsync(null);
 
-        Assert.Equal(Text("Screener_Status_TwoTickerOnlyDaily", "Correlation"), vm.StatusMessage);
-        Assert.Equal(new[] { "AAA" }, vm.Results.ToArray());
-        Assert.Single(service.PlainScans); // only the first scan
-        Assert.Empty(service.Loads);
-        Assert.Empty(service.SecondaryScans);
-        Assert.False(vm.IsScanning);
-    }
-
-    [Fact]
-    public async Task ANamedComparisonSymbolTogetherWithAWeeklySideIsRefusedBeforeAnythingIsRead()
-    {
-        (ScreenerViewModel vm, ComparisonScreenerService service, _) = await TwoSymbolScreenerAsync(
-            Entry(CorrelationSide("SPY")),
-            Entry(PriceSide("Close", TimeFrame.W1)));
-
+        Assert.Equal("AAA", Assert.Single(vm.Results));
+        var item = Assert.Single(vm.ResultItems);
+        var value = Assert.Single(item.DynamicIndicatorValues.Where(p => p.Key.StartsWith("Indicator_0_", StringComparison.Ordinal)));
+        Assert.Equal(1m, Assert.IsType<decimal>(value.Value));
+        if (frame != TimeFrame.D1) Assert.Contains($"[{frame}]", value.Key);
+        market.Candles.Remove("SPY");
+        Replace(vm, Entry(CorrelationSide("SPY", TimeFrame.W1)));
         await vm.ScanCommand.ExecuteAsync(null);
-
-        Assert.Equal(Text("Screener_Status_TwoTickerWithOtherFrames"), vm.StatusMessage);
-        Assert.Empty(service.Loads);
-        Assert.Empty(service.PlainScans);
-        Assert.Empty(service.SecondaryScans);
-        Assert.Empty(vm.Results);
+        Assert.Equal(Text("Screener_Status_ComparisonSymbolMissing", "SPY"), vm.StatusMessage);
+        Assert.Same(item, Assert.Single(vm.ResultItems));
         Assert.False(vm.IsScanning);
     }
 
@@ -1015,12 +1014,12 @@ public class ScreenerViewModelTests
     }
 
     [Fact]
-    public async Task TheDailyQuestionComesFirst_ThenTheMissingSymbol_ThenTheOtherFrames()
+    public async Task RequiredSymbolIsValidatedForBothWeeklyAndMixedFrames()
     {
-        // A required side without a symbol on weekly bars: the frame is the first fault.
+        // The frame is supported, but the comparison symbol is still mandatory.
         (ScreenerViewModel vm, ComparisonScreenerService service, _) = await TwoSymbolScreenerAsync(Entry(RequiredTypeSide(null, TimeFrame.W1)));
         await vm.ScanCommand.ExecuteAsync(null);
-        Assert.Equal(Text("Screener_Status_TwoTickerOnlyDaily", RequiredTypeSide(null).DisplayName), vm.StatusMessage);
+        Assert.Equal(Text("Screener_Status_TwoTickerNeedsSymbol", RequiredTypeSide(null, TimeFrame.W1).DisplayName), vm.StatusMessage);
 
         // Daily and without a symbol, next to a weekly side: the missing symbol is named before the frame mix is judged.
         Replace(vm, Entry(RequiredTypeSide(null)), Entry(PriceSide("Close", TimeFrame.W1)), Entry(CorrelationSide("SPY")));

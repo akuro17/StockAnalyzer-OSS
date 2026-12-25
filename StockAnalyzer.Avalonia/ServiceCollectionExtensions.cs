@@ -52,7 +52,16 @@ public static class ServiceCollectionExtensions
         // Register custom settings
         services.AddSingleton<Core.Services.IStockAnalyzerSettings, Core.Services.StockAnalyzerSettings>();
         services.AddSingleton<Core.Interfaces.IWorkspaceSerializationService, Core.Services.WorkspaceSerializationService>();
-        services.AddSingleton<Core.Theme.IThemeManager, Core.Theme.ThemeManager>();
+        services.AddSingleton<Core.Theme.IThemeManager>(sp =>
+        {
+            var dispatcher = sp.GetService<Core.Theme.IThemeVariantDispatcher>();
+            var logger = sp.GetService<ILogger<Core.Theme.ThemeManager>>();
+            return new Core.Theme.ThemeManager(
+                dispatcher,
+                onPersistenceError: logger is null
+                    ? null
+                    : (msg, ex) => Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "{Message}", msg));
+        });
         services.AddSingleton<IFontSettingsManager, FontSettingsManager>();
         services.AddSingleton<PythonSettingsManager>();
         services.AddSingleton<IPythonSettingsManager>(sp => sp.GetRequiredService<PythonSettingsManager>());
@@ -255,6 +264,11 @@ public static class ServiceCollectionExtensions
             registry.Register(new FibonacciRetracementSettingsPanelDefinition());
             registry.Register(new CyclicLinesSettingsPanelDefinition());
             registry.Register(new IchimokuTimeLinesSettingsPanelDefinition());
+            registry.Register(new RelativePerformanceLineSettingsPanelDefinition(
+                sp.GetService<Core.Services.IChartSettingsManager>(),
+                sp.GetService<Core.Services.IMarketDataProvider>(),
+                sp.GetService<Core.Services.IDispatcherService>(),
+                sp.GetService<ILogger<RelativePerformanceLineSettingsPanelDefinition>>()));
             return registry;
         });
         services.AddTransient<Services.IToastNotificationService, Services.ToastNotificationService>();

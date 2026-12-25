@@ -570,7 +570,8 @@ public partial class ChartBaseControl : Control, ICustomHitTest
                 || obj is StockAnalyzer.Avalonia.Drawing.Objects.HoughParabolicCurveObject
                 || obj is StockAnalyzer.Avalonia.Drawing.Objects.HoughKeyLevelsObject
                 || obj is StockAnalyzer.Avalonia.Drawing.Objects.HoughResonantFanObject
-                || obj is StockAnalyzer.Avalonia.Drawing.Objects.HoughMagneticLineObject))
+                || obj is StockAnalyzer.Avalonia.Drawing.Objects.HoughMagneticLineObject
+                || obj is StockAnalyzer.Avalonia.Drawing.RelativePerformanceLineObject))
             {
                 // Re-trigger search/detection upon drop
                 ViewModel.OnDrawingFinished(obj);

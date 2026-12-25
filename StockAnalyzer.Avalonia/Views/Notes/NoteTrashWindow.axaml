@@ -12,7 +12,7 @@
         Title="{l:Localize NoteTrash_Title}"
         Width="600" Height="700"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         Background="{DynamicResource Brush.Background.Primary}"
         TransparencyLevelHint="AcrylicBlur"
         ExtendClientAreaToDecorationsHint="True">
@@ -37,7 +37,9 @@
             </Grid>
         </Border>
 
-        <views:NoteTrashView Grid.Row="1" Margin="12" ToolTip.Tip="{Binding StorageStatusToolTip}"/>
+        <ScrollViewer Grid.Row="1" AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <views:NoteTrashView Margin="12" ToolTip.Tip="{Binding StorageStatusToolTip}"/>
+        </ScrollViewer>
 
         <Border Grid.Row="2"
                 Background="{DynamicResource Brush.Background.Tertiary}"

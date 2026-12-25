@@ -635,7 +635,7 @@ public sealed class RunScreenerToolTests : IDisposable
             string leaf = column.IsText
                 ? $$"""{"left":{"column":"{{column.Name}}"},"comparison":"Contains","right":"x"}"""
                 : $$"""{"left":{"column":"{{column.Name}}"},"comparison":"GreaterThan","right":0}""";
-            Assert.Single(binder.Bind(JsonDocument.Parse(leaf).RootElement, "t").Leaves);
+            Assert.Single(binder.BindForRunScreener(JsonDocument.Parse(leaf).RootElement, "t").Leaves);
         }
 
         foreach (ScreenerCatalogName criteria in screenerCatalog.Criteria)

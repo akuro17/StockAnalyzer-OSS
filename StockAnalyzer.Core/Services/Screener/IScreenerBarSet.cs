@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Screener;
 
 namespace StockAnalyzer.Core.Services.Screener;
@@ -47,7 +48,14 @@ public sealed class ScreenerBarSet : IScreenerBarSet
             }
 
             _bars[pair.Key] = bars;
-            _coreBars[pair.Key] = core;
+            if (bars is CanonicalDailyIndicatorInput<CandleData> proof && pair.Key == TimeFrame.D1)
+            {
+                var whole = new List<CoreCandleData>(proof.History.Count);
+                foreach (var candle in proof.History)
+                    whole.Add(new CoreCandleData(candle.Timestamp, candle.Open, candle.High, candle.Low, candle.Close, candle.Volume));
+                _coreBars[pair.Key] = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(core, whole, pair.Key);
+            }
+            else _coreBars[pair.Key] = core;
         }
     }
 

@@ -37,4 +37,34 @@ public sealed class SubWindowEscapeTests
     [AvaloniaFact] public void TheRlPlaybackWindowClosesOnEscape() => AssertEscapeCloses(new RlPlaybackWindow());
     [AvaloniaFact] public void ThePredictionModelsWindowClosesOnEscape() => AssertEscapeCloses(new PredictionModelsWindow());
     [AvaloniaFact] public void ThePythonSyncGuidanceWindowClosesOnEscape() => AssertEscapeCloses(new PythonSyncGuidanceWindow());
+
+    [AvaloniaFact]
+    public void TheCloseButtonsOfTrainingWizardAndScreenerCloseTheirWindows()
+    {
+        var wizard = new TrainingWizardWindow();
+        try
+        {
+            wizard.Show();
+            var closeButton = global::Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(wizard)
+                .OfType<Button>()
+                .Single(b => global::Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "TrainingWizard_Btn_Close");
+            Assert.Null(closeButton.Command);
+            closeButton.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.False(wizard.IsVisible);
+        }
+        finally { wizard.Close(); }
+
+        var screener = new ScreenerWindow();
+        try
+        {
+            screener.Show();
+            var cancelButton = global::Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(screener)
+                .OfType<Button>()
+                .Single(b => global::Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "Screener_Btn_Cancel");
+            Assert.Null(cancelButton.Command);
+            cancelButton.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.False(screener.IsVisible);
+        }
+        finally { screener.Close(); }
+    }
 }

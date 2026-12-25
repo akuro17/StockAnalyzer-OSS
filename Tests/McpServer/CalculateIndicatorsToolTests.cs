@@ -99,6 +99,277 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
 
     private static CoreIndicatorSettings Default(IndicatorType type) => CatalogProvider.GetDefaultSettings(type, Factory)!;
 
+    internal static void SeedResidualChannel(ReadOnlyDataTreeFixture fixture, IReadOnlyList<decimal> closes)
+    {
+        // The G05 repro uses exact O=H=L=C, not the usual synthetic spread.
+        string path = Path.Combine(fixture.DailyDirectory, "MSFT.parquet").Replace("\\", "/");
+        string values = string.Join(",", closes.Select((c, i) =>
+            FormattableString.Invariant($"(DATE '{new DateTime(2024,1,1).AddDays(i):yyyy-MM-dd}', {c}, {c}, {c}, {c}, 1000)")));
+        using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"COPY (SELECT * FROM (VALUES {values}) AS t(date,open,high,low,close,volume)) TO '{path}' (FORMAT PARQUET)";
+        command.ExecuteNonQuery();
+    }
+
+    [Theory]
+    [InlineData(IndicatorType.ThrustContinuity, 180, 40, "UpRun", 179)]
+    [InlineData(IndicatorType.RsiFailureSwing, 145, 40, "Direction", -1)]
+    [InlineData(IndicatorType.ConfirmedLegs, 41, 20, "RecoveryBars", 17)]
+    [InlineData(IndicatorType.OscillatorConfirmation, 77, 40, "Reentry", 0)]
+    [InlineData(IndicatorType.ReturnHistogram, 104, 101, "Count", -1)]
+    public async Task G05FollowupSameCutoffKeepsEverySeries(IndicatorType type, int full, int window, string witness, int expected)
+    {
+        int[] legs = [10,11,12,13,14,15,16,17,18,19,20,19,19,19,18,18,18,17,17,17,16,16,16,15,15,15,16,16,17,17,17,18,18,18,19,19,19,19,19,19,20];
+        (int Count, int Step)[] phases = [(14,3),(9,-2),(7,1),(8,-3),(12,4),(8,-5),(17,3),(8,-2),(10,3),(12,-4),(12,5),(13,-3),(8,2),(12,-3),(15,3),(15,-2)];
+        var levels = new List<decimal> { 100m };
+        foreach (var phase in phases)
+            for (int j = 0; j < phase.Count; j++) levels.Add(levels[^1] + phase.Step);
+
+        var bars = Enumerable.Range(0,full).Select(i =>
+        {
+            decimal c = type switch {
+                IndicatorType.ThrustContinuity => 100+i,
+                IndicatorType.ConfirmedLegs => legs[i],
+                IndicatorType.ReturnHistogram => i is 0 or 2 ? 2m : i == 1 ? 24000000000000000000000000000m : 26000000000000000000000000000m,
+                _ => levels[i]
+            };
+            bool shaped = type is IndicatorType.RsiFailureSwing or IndicatorType.OscillatorConfirmation;
+            decimal o = shaped ? c + i%7 - 3 : c;
+            return new CandleData(new DateTime(2024,1,1).AddDays(i), o, shaped ? Math.Max(c,o)+i%4 : c,
+                shaped ? Math.Min(c,o)-i%5 : c,c, 1000+(shaped || type == IndicatorType.ThrustContinuity ? (i*13)%197 : 0));
+        }).ToArray();
+        string path = Path.Combine(_fixture.DailyDirectory, "MSFT.parquet").Replace("\\", "/");
+        string rows = string.Join(",",bars.Select(b => FormattableString.Invariant($"(DATE '{b.Timestamp:yyyy-MM-dd}',{b.Open},{b.High},{b.Low},{b.Close},{b.Volume})")));
+        using (var conn = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:"))
+        {
+            conn.Open();
+            using var cmd=conn.CreateCommand();
+            cmd.CommandText=$"COPY (SELECT date,open::DECIMAL(29,0) AS open,high::DECIMAL(29,0) AS high,low::DECIMAL(29,0) AS low,close::DECIMAL(29,0) AS close,volume FROM (VALUES {rows}) t(date,open,high,low,close,volume)) TO '{path}' (FORMAT PARQUET)";
+            cmd.ExecuteNonQuery();
+        }
+
+        var reference = Factory.Create(type)!.Calculate(bars.Select(b=>new CoreCandleData(b.Timestamp,b.Open,b.High,b.Low,b.Close,b.Volume)).ToArray());
+        Assert.True(reference.IsSuccessful, reference.ErrorMessage);
+        var dispatcher=await StartAsync();
+        foreach (int count in new[] {full,window})
+        {
+            using var response=await CallAsync(dispatcher, Args($$"""[{"id":"x","type":"{{type}}"}]""",
+                extra:$",\"endDate\":\"{bars[^1].Timestamp:yyyy-MM-dd}\",\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
+            Assert.False(McpTestSupport.IsError(response),response.RootElement.ToString());
+            var r=Result(response,"x");
+            if (type == IndicatorType.ReturnHistogram)
+            {
+                Assert.All(reference.SeriesNamesList, n => Assert.Null(reference.GetSeries(n)[^1]));
+                Assert.False(r.GetProperty("isSuccessful").GetBoolean(),r.ToString());
+                Assert.Contains("every value is null", r.GetProperty("errorMessage").GetString());
+                continue;
+            }
+            Assert.True(r.GetProperty("isSuccessful").GetBoolean(),r.ToString());
+            var series=r.GetProperty("series");
+            Assert.Equal((decimal?)expected,Values(series.GetProperty(witness)).Single());
+            var names = IndicatorOutputSeriesResolver.GetDisplayNames(type, Factory);
+            Assert.Equal(names,series.EnumerateObject().Select(p=>p.Name));
+            foreach (var name in names)
+            {
+                Assert.True(IndicatorOutputSeriesResolver.TryResolveSeries(reference,type,name,Default(type).PriceSource,out var values));
+                Assert.Equal(values[^1],Values(series.GetProperty(name)).Single());
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ResidualChannelSameCutoffNeverRestartsAtShorterOutputWindow()
+    {
+        SeedResidualChannel(_fixture, Enumerable.Repeat(1m, 21).Select((v,i) => i == 0 ? 1000000000000000m : v).ToArray());
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"p14","type":"ResidualChannel"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""";
+        foreach (int count in new[] {21,20})
+        {
+            using var response = await CallAsync(dispatcher, Args(indicators, extra: $",\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
+            Assert.False(McpTestSupport.IsError(response));
+            Assert.False(Result(response,"p14").GetProperty("isSuccessful").GetBoolean(), response.RootElement.ToString());
+            Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+        }
+    }
+
+    [Theory]
+    [InlineData(39,true)]
+    [InlineData(40,true)]
+    [InlineData(41,false)]
+    public async Task ResidualChannelExistingCapBoundary(int stored, bool allowed)
+    {
+        SeedResidualChannel(_fixture, Enumerable.Repeat(1m, stored).ToArray());
+        var dispatcher = await StartAsync(("MaxCandlesPerRequest","40"),("DefaultCandleCount","20"),("MaxOutputTailBars","40"),("DefaultOutputTailBars","1"));
+        using var response = await CallAsync(dispatcher, Args("""[{"id":"p14","type":"ResidualChannel"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""", extra: ""","lookbackBars":20,"outputTailCount":1,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response));
+        Assert.Equal(allowed,Result(response,"p14").GetProperty("isSuccessful").GetBoolean());
+        Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+        if (allowed)
+            foreach(string name in new[]{"Fit","Upper","Lower"})
+                Assert.Equal(new decimal?[]{1m},Values(Result(response,"p14").GetProperty("series").GetProperty(name)));
+        else
+            Assert.Contains("full history",Result(response,"p14").GetProperty("errorMessage").GetString()!);
+    }
+
+    [Theory]
+    [InlineData("W1", "2024-05-22", false)]
+    [InlineData("W1", "2024-05-22", true)]
+    [InlineData("MN1", "2025-09-15", false)]
+    [InlineData("MN1", "2025-09-15", true)]
+    public async Task ResidualChannelPeriodCutoffMatchesFullCoreWithoutLaterDailyRows(string frameName, string cutoff, bool complete)
+    {
+        var closes = Enumerable.Range(0, 800).Select(i=> 100m + (i % 29) + i/10m).ToArray();
+        SeedResidualChannel(_fixture,closes);
+        var frame=Enum.Parse<TimeFrame>(frameName);
+        var date=DateTime.Parse(cutoff);
+        var source=closes.Select((c,i)=>new CandleData(new DateTime(2024,1,1).AddDays(i),c,c,c,c,1000))
+            .Where(b=>b.Timestamp <= date).ToArray();
+        var aggregated=TimeFrameAggregator.AggregateToPeriodStart(source,frame).ToList();
+        if(complete && TimeFrameAggregator.IsPartialPeriod(aggregated[^1].Timestamp,frame,date))
+            aggregated.RemoveAt(aggregated.Count-1);
+        var expected=Factory.Create(IndicatorType.ResidualChannel)!.Calculate(aggregated.Select(b=>new CoreCandleData(b.Timestamp,b.Open,b.High,b.Low,b.Close,b.Volume)).ToArray());
+        var dispatcher=await StartAsync();
+        foreach(int count in new[]{21,20})
+        {
+            using var response=await CallAsync(dispatcher,Args("""[{"id":"p14","type":"ResidualChannel"}]""",timeFrame:frameName,
+                extra:$",\"endDate\":\"{cutoff}\",\"completeBarsOnly\":{complete.ToString().ToLowerInvariant()},\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
+            Assert.False(McpTestSupport.IsError(response));
+            var result=Result(response,"p14");
+            Assert.True(result.GetProperty("isSuccessful").GetBoolean(),response.RootElement.ToString());
+            foreach(string name in new[]{"Fit","Upper","Lower"})
+                Assert.Equal(new[]{expected.GetSeries(name)![^1]},Values(result.GetProperty("series").GetProperty(name)));
+        }
+    }
+
+    [Theory]
+    [InlineData("W1", "2024-07-15")]
+    [InlineData("MN1", "2026-01-15")]
+    public async Task ResidualChannelOwnPeriodUsesFullHistoryAndClosedPeriodAlignment(string frameName, string cutoff)
+    {
+        SeedResidualChannel(_fixture,Enumerable.Repeat(1m,800).ToArray());
+        var dispatcher=await StartAsync();
+        var indicators=$$$"""[{"id":"p14","type":"ResidualChannel","timeFrame":"{{{frameName}}}"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""";
+        using var response=await CallAsync(dispatcher,Args(indicators,
+            extra:$",\"endDate\":\"{cutoff}\",\"lookbackBars\":20,\"outputTailCount\":1,\"includeSeries\":true"));
+        Assert.False(McpTestSupport.IsError(response));
+        Assert.True(Result(response,"p14").GetProperty("isSuccessful").GetBoolean(),response.RootElement.ToString());
+        foreach(string name in new[]{"Fit","Upper","Lower"})
+            Assert.Equal(new decimal?[]{1m},Values(Result(response,"p14").GetProperty("series").GetProperty(name)));
+        Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("W1","2024-07-17",false)]
+    [InlineData("W1","2024-07-17",true)]
+    [InlineData("MN1","2025-09-15",false)]
+    [InlineData("MN1","2025-09-15",true)]
+    public async Task G05FollowupPeriodCutoffAndOwnFrame(string frameName,string cutoff,bool complete)
+    {
+        var date=DateTime.ParseExact(cutoff,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        var start=new DateTime(2024,1,1);
+        var closes=Enumerable.Range(0,800).Select(i=>start.AddDays(i)<=date ? 100m+i : 1m).ToArray();
+        SeedResidualChannel(_fixture,closes);
+        var source=closes.Select((c,i)=>new CandleData(start.AddDays(i),c,c,c,c,1000)).Where(b=>b.Timestamp<=date).ToArray();
+        var frame=Enum.Parse<TimeFrame>(frameName);
+        var full=TimeFrameAggregator.AggregateToPeriodStart(source,frame).ToList();
+        var dispatcher=await StartAsync();
+        foreach(bool own in new[]{false,true})
+        {
+            string ind=own ? $$"""[{"id":"x","type":"ThrustContinuity","timeFrame":"{{frameName}}"}]""" : """[{"id":"x","type":"ThrustContinuity"}]""";
+            using var response=await CallAsync(dispatcher,Args(ind,timeFrame:own ? "D1":frameName,
+                extra:$",\"endDate\":\"{cutoff}\",\"completeBarsOnly\":{complete.ToString().ToLowerInvariant()},\"lookbackBars\":5,\"outputTailCount\":1,\"includeSeries\":true"));
+            Assert.False(McpTestSupport.IsError(response),response.RootElement.ToString());
+            var item=Result(response,"x");
+            Assert.True(item.GetProperty("isSuccessful").GetBoolean(),item.ToString());
+            int last=full.Count-1;
+            if(own || (complete && TimeFrameAggregator.IsPartialPeriod(full[^1].Timestamp,frame,date))) last--;
+            // Every completed period makes a strictly higher close than the preceding high.
+            Assert.Equal((decimal?)last,Values(item.GetProperty("series").GetProperty("UpRun")).Single());
+        }
+    }
+
+    [Theory]
+    [InlineData(39,true)]
+    [InlineData(40,true)]
+    [InlineData(41,false)]
+    public async Task G05FollowupCapRejectsOnlyDependentIndicator(int count,bool permitted)
+    {
+        SeedResidualChannel(_fixture,Enumerable.Range(0,count).Select(i=>100m+i).ToArray());
+        var dispatcher=await StartAsync(("MaxCandlesPerRequest","40"),("DefaultCandleCount","20"),("MaxOutputTailBars","40"),("DefaultOutputTailBars","1"));
+        using var response=await CallAsync(dispatcher, Args("""[{"id":"x","type":"ThrustContinuity"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""",
+            extra:""","lookbackBars":20,"outputTailCount":1,"includeSeries":true"""));
+        Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+        var item=Result(response,"x");
+        Assert.Equal(permitted,item.GetProperty("isSuccessful").GetBoolean());
+        if(permitted) Assert.Equal((decimal?)count-1,Values(item.GetProperty("series").GetProperty("UpRun")).Single());
+        else
+        {
+            string error=item.GetProperty("errorMessage").GetString()!;
+            Assert.Contains("full history",error);
+            Assert.DoesNotContain("Residual Channel",error);
+        }
+    }
+
+    [Theory]
+    [InlineData(400, true)]
+    [InlineData(20, false)]
+    public async Task G05FollowupOwnFrameChainUsesProvenUpstreamOrRefusesDependents(int cap, bool permitted)
+    {
+        SeedResidualChannel(_fixture, Enumerable.Range(0,180).Select(i => 100m+i).ToArray());
+        var dispatcher = await StartAsync(("MaxCandlesPerRequest",cap.ToString()),("DefaultCandleCount","20"),
+            ("MaxOutputTailBars",Math.Min(cap,40).ToString()),("DefaultOutputTailBars","1"));
+        const string indicators = """
+            [{"id":"grand","type":"SMA","timeFrame":"W1","parameters":{"Period":2},"sourceIndicatorId":"child"},
+             {"id":"child","type":"SMA","timeFrame":"W1","parameters":{"Period":3},"sourceIndicatorId":"up","sourceOutputSeriesName":"UpRun"},
+             {"id":"up","type":"ThrustContinuity","timeFrame":"W1"},
+             {"id":"plain","type":"SMA","timeFrame":"W1","parameters":{"Period":3}},
+             {"id":"plainD1","type":"SMA","parameters":{"Period":3}}]
+            """;
+        using var response = await CallAsync(dispatcher, Args(indicators, extra:
+            $",\"lookbackBars\":{Math.Min(cap,40)},\"outputTailCount\":1,\"includeSeries\":true,\"endDate\":\"2024-06-28\""));
+        Assert.False(McpTestSupport.IsError(response),response.RootElement.ToString());
+        foreach (var id in new[] {"up","child","grand"})
+        {
+            var result = Result(response,id);
+            Assert.Equal(permitted,result.GetProperty("isSuccessful").GetBoolean());
+            if (!permitted) Assert.Contains("full history",result.GetProperty("errorMessage").GetString());
+        }
+        if (permitted)
+        {
+            Assert.Equal(24m,Values(Result(response,"up").GetProperty("series").GetProperty("UpRun")).Single());
+            Assert.Equal(23m,Values(Result(response,"child").GetProperty("series").EnumerateObject().Single().Value).Single());
+            Assert.Equal(22.5m,Values(Result(response,"grand").GetProperty("series").EnumerateObject().Single().Value).Single());
+        }
+        Assert.Equal(267m,Values(Result(response,"plain").GetProperty("series").EnumerateObject().Single().Value).Single());
+        Assert.Equal(278m,Values(Result(response,"plainD1").GetProperty("series").EnumerateObject().Single().Value).Single());
+    }
+
+    [Fact]
+    public async Task G05FollowupRejectsUnprovenChainAndHonorsCancellation()
+    {
+        var pipeline=(ITimeFrameAwareIndicatorCalculation)new AnalysisPipelineService(indicatorFactory:Factory);
+        var parent=Default(IndicatorType.ThrustContinuity);parent.IsEnabled=true;
+        var child=Default(IndicatorType.SMA);child.IsEnabled=true;child.SourceIndicatorId=parent.Id;
+        var independent=Default(IndicatorType.SMA);independent.IsEnabled=true;
+        var history=Enumerable.Range(0,180).Select(i=>new CoreCandleData(new DateTime(2024,1,1).AddDays(i),
+            100+i,100+i,100+i,100+i,1000)).ToArray();
+        var window=history[^40..];
+        var cutoff=DateOnly.FromDateTime(history[^1].Timestamp);
+        var proof=FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window,history,this,"MSFT",TimeFrame.D1,cutoff);
+        var rejected=await pipeline.CalculateIndicatorsAsync(proof,new[]{parent,child,independent},null,TimeFrame.D1,cutoff.AddDays(1));
+        Assert.False(rejected[parent.Id].IsSuccessful);
+        Assert.False(rejected[child.Id].IsSuccessful);
+        Assert.True(rejected[independent.Id].IsSuccessful);
+        parent.SourceIndicatorId=independent.Id;
+        rejected=await pipeline.CalculateIndicatorsAsync(proof,new[]{parent,child,independent},null,TimeFrame.D1,cutoff);
+        Assert.Contains("full history",rejected[parent.Id].ErrorMessage);
+        Assert.False(rejected[child.Id].IsSuccessful);
+        Assert.True(rejected[independent.Id].IsSuccessful);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>pipeline.CalculateIndicatorsAsync(proof,
+            new[]{parent},null,TimeFrame.D1,cutoff,new CancellationToken(true)));
+    }
+
     // ---- parity ---------------------------------------------------------------------------------------------------
 
     [Fact]

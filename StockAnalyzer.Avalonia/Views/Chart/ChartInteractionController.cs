@@ -886,6 +886,7 @@ public class ChartInteractionController
 
             DrawingRecalculation.AfterMoveCompleted(objToNotify, releaseContext);
 
+            RelativePerformanceLineObject? movedRelPerfMember = null;
             if (_linkedMoveMembers != null)
             {
                 for (int i = 0; i < _linkedMoveMembers.Length; i++)
@@ -896,6 +897,10 @@ public class ChartInteractionController
                     }
 
                     DrawingRecalculation.AfterMoveCompleted(_linkedMoveMembers[i], releaseContext);
+                    if (movedRelPerfMember == null && _linkedMoveMembers[i] is RelativePerformanceLineObject relLinked)
+                    {
+                        movedRelPerfMember = relLinked;
+                    }
                 }
             }
             ClearLinkedMoveState();
@@ -910,6 +915,10 @@ public class ChartInteractionController
                     }
 
                     DrawingRecalculation.AfterMoveCompleted(_multiSelectMoveMembers[i], releaseContext);
+                    if (movedRelPerfMember == null && _multiSelectMoveMembers[i] is RelativePerformanceLineObject relMulti)
+                    {
+                        movedRelPerfMember = relMulti;
+                    }
                 }
             }
             ClearMultiSelectMoveState();
@@ -923,6 +932,10 @@ public class ChartInteractionController
             _moveDragAnchorPoints = null;
 
             OnObjectDragged?.Invoke(objToNotify);
+            if (movedRelPerfMember != null && objToNotify is not RelativePerformanceLineObject)
+            {
+                OnObjectDragged?.Invoke(movedRelPerfMember);
+            }
 
             // Point/handle drags mutate an existing object's Points in place (no Add/Remove).
             // If an active drag transaction was opened, commit it; otherwise fall back to explicit persist.
@@ -1048,6 +1061,10 @@ public class ChartInteractionController
                 {
                     DeferredComputationRecalculator.TryRecalculate(obj, viewModel.Candles);
                 }
+                if (obj is RelativePerformanceLineObject)
+                {
+                    OnDrawingFinished?.Invoke(obj);
+                }
                 viewModel.ObjectManager.NotifyObjectChanged(obj.Id);
                 if (viewModel.DrawingEditCoordinator == null)
                 {
@@ -1088,6 +1105,10 @@ public class ChartInteractionController
                     dtwObj.HasSearchSettingsChanged(dtwSnapshot.Value))
                 {
                     OnDrawingFinished?.Invoke(dtwObj);
+                }
+                else if (editTarget is RelativePerformanceLineObject)
+                {
+                    OnDrawingFinished?.Invoke(editTarget);
                 }
 
                 viewModel.ObjectManager.NotifyObjectChanged(editTarget.Id);

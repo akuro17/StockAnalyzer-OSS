@@ -107,7 +107,18 @@ public static class ConditionSeriesEvaluator
 
         BacktestComparisonRequests.Validate(requests, primaryFrame);
 
+        var fullProof = primaryBars as FullHistoryIndicatorInput<CandleData>;
+        primaryBars = FullHistoryIndicatorInput<CandleData>.Original(primaryBars);
+        var dailyProof = primaryBars as CanonicalDailyIndicatorInput<CandleData>;
+        primaryBars = CanonicalDailyIndicatorInput<CandleData>.Original(primaryBars);
+        foreach (var request in requests)
+            if (!IndicatorTimeframePolicy.CanCalculateCanonicalDaily(request.Type, dailyProof is not null && primaryFrame == TimeFrame.D1, request.Frame ?? primaryFrame))
+                throw new InvalidOperationException($"StrategyIndicatorRequest '{request.Key}': {IndicatorTimeframePolicy.CanonicalDailyRequired}");
         CoreCandleData[] coreCandles = ToCoreCandles(primaryBars);
+        IReadOnlyList<CoreCandleData>? dailyCandles = dailyProof is null ? null
+            : CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(coreCandles,
+                ReferenceEquals(dailyProof.Window, dailyProof.History) ? coreCandles : ToCoreCandles(dailyProof.History), primaryFrame);
+        FullHistoryIndicatorInput<CoreCandleData>? fullCandles = fullProof is null ? null : ConvertFullHistory(fullProof, coreCandles, primaryFrame);
         var comparisonCandlesBySymbol = new Dictionary<string, CoreCandleData[]>(StringComparer.OrdinalIgnoreCase);
 
         ImmutableArray<CandleData> baseBarsImmutable = primaryBars as ImmutableArray<CandleData>?
@@ -144,7 +155,9 @@ public static class ConditionSeriesEvaluator
 
                 string? comparisonSymbol = BacktestComparisonRequests.SymbolOf(request);
                 IIndicatorResult result = comparisonSymbol is null
-                    ? indicator.Calculate(coreCandles)
+                    ? ScreenerHistoryRequirements.NeedsVerifiedHistory(request.Type) && fullCandles is not null
+                        ? CalculateProven(indicator, request.Type, fullCandles)
+                        : indicator.Calculate(IndicatorTimeframePolicy.RequiresCanonicalDaily(request.Type) ? dailyCandles! : coreCandles)
                     : CrossTickerCommonDateCalculator.Calculate(
                         indicator,
                         coreCandles,
@@ -164,6 +177,8 @@ public static class ConditionSeriesEvaluator
                     $"StrategyIndicatorRequest '{request.Key}' requires Frame '{foreignFrame}', but additional bars were not supplied.");
             }
 
+            var foreignProof = foreignBarsList as FullHistoryIndicatorInput<CandleData>;
+            foreignBarsList = FullHistoryIndicatorInput<CandleData>.Original(foreignBarsList);
             ImmutableArray<CandleData> foreignBarsImmutable = foreignBarsList as ImmutableArray<CandleData>?
                 ?? foreignBarsList.ToImmutableArray();
 
@@ -173,24 +188,45 @@ public static class ConditionSeriesEvaluator
                 foreignCoreCandlesByFrame[foreignFrame] = foreignCoreCandles;
             }
 
-            IIndicatorResult foreignResult = indicator.Calculate(foreignCoreCandles);
+            string? foreignSymbol = BacktestComparisonRequests.SymbolOf(request);
+            if (foreignSymbol is not null && comparisonData is null)
+                throw new InvalidOperationException($"StrategyIndicatorRequest '{request.Key}' compares with '{foreignSymbol}', but its daily bars were not supplied.");
+            IIndicatorResult foreignResult = foreignSymbol is null
+                ? ScreenerHistoryRequirements.NeedsVerifiedHistory(request.Type) && foreignProof is not null
+                    ? CalculateProven(indicator, request.Type, ConvertFullHistory(foreignProof, foreignCoreCandles, foreignFrame))
+                    : indicator.Calculate(foreignCoreCandles)
+                : CrossTickerCommonDateCalculator.Calculate(indicator, foreignCoreCandles,
+                    comparisonData!.PeriodBars(foreignSymbol, foreignFrame, request.Key), foreignFrame, comparisonData.MaxGapBars);
             EnsureCalculationSucceeded(request, foreignResult);
             ImmutableArray<decimal?> foreignValues = ExtractRequestedSeries(foreignResult, request.OutputName, request.StrictOutputName)
                 .Take(foreignBarsImmutable.Length)
                 .ToImmutableArray();
-            series[request.Key] = (request.ForeignPeriodOffset == 0 && request.ClosureRule == HigherTimeframeClosureRule.StrictNextPeriodStart)
-                ? TimeframeAlignment.Align(baseBarsImmutable, foreignBarsImmutable, foreignValues)
-                : TimeframeAlignment.AlignWithPeriodOffset(
-                    baseBarsImmutable,
-                    foreignBarsImmutable,
-                    foreignValues,
-                    primaryFrame,
-                    foreignFrame,
-                    request.ForeignPeriodOffset,
-                    request.ClosureRule);
+            series[request.Key] = AlignRequest(baseBarsImmutable, foreignBarsImmutable, foreignValues, primaryFrame, foreignFrame, request);
         }
 
         return new IndicatorSeriesSet(series);
+    }
+
+    internal static ImmutableArray<decimal?> AlignRequest(ImmutableArray<CandleData> primary, ImmutableArray<CandleData> foreign,
+        ImmutableArray<decimal?> values, TimeFrame primaryFrame, TimeFrame frame, StrategyIndicatorRequest request)
+        => request.ForeignPeriodOffset == 0 && request.ClosureRule == HigherTimeframeClosureRule.StrictNextPeriodStart
+            ? TimeframeAlignment.Align(primary, foreign, values)
+            : TimeframeAlignment.AlignWithPeriodOffset(primary, foreign, values, primaryFrame, frame, request.ForeignPeriodOffset, request.ClosureRule);
+
+    private static IIndicatorResult CalculateProven(ICoreIndicator indicator, IndicatorType type, FullHistoryIndicatorInput<CoreCandleData> proof)
+        => type == IndicatorType.ResidualChannel ? indicator.Calculate(proof)
+            : proof.SliceResult(indicator.Calculate(proof.History), type);
+
+    private static FullHistoryIndicatorInput<CoreCandleData> ConvertFullHistory(FullHistoryIndicatorInput<CandleData> proof,
+        CoreCandleData[] window, TimeFrame frame)
+    {
+        if (!proof.Matches(frame, proof.Cutoff))
+            throw new InvalidOperationException(FullHistoryIndicatorInput<CandleData>.Required);
+        var converted = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window, ToCoreCandles(proof.History),
+            proof.Source, proof.Symbol, proof.Frame, proof.Cutoff, proof.CompleteBarsOnly, proof.SourceCutoff);
+        if (converted is not FullHistoryIndicatorInput<CoreCandleData> verified)
+            throw new InvalidOperationException(FullHistoryIndicatorInput<CandleData>.Required);
+        return verified;
     }
 
     internal static CoreCandleData[] ToCoreCandles(IReadOnlyList<CandleData> bars)

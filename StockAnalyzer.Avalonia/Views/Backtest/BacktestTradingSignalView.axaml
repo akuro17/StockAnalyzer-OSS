@@ -11,9 +11,9 @@
     <UserControl.DataTemplates>
         <!-- Group row: side (roots only), AND/OR, a Reverse-root hint, and the empty-root hint. -->
         <TreeDataTemplate DataType="vm:BacktestConditionGroupViewModel" ItemsSource="{Binding Children}">
-            <Border Classes="ConditionRow" Background="Transparent" Padding="2" ToolTip.ServiceEnabled="{Binding HasHoverText}">
+            <Border Classes="ConditionRow" Background="Transparent" Padding="4" ToolTip.ServiceEnabled="{Binding HasHoverText}">
                 <ToolTip.Tip>
-                    <StackPanel Spacing="2" AttachedToVisualTree="OnHoverTipAttached">
+                    <StackPanel Spacing="4" AttachedToVisualTree="OnHoverTipAttached">
                         <TextBlock Text="{Binding HoverUpperText}" TextWrapping="NoWrap" IsVisible="{Binding HoverUpperText, Converter={x:Static ObjectConverters.IsNotNull}}"
                                    FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"
                                    AutomationProperties.AutomationId="Backtest_ConditionTree_HoverUpper"/>
@@ -64,7 +64,7 @@
         </TreeDataTemplate>
 
         <DataTemplate DataType="vm:BacktestConditionLeafViewModel">
-            <Border Classes="ConditionRow" Background="Transparent" Padding="2">
+            <Border Classes="ConditionRow" Background="Transparent" Padding="4">
                 <ToolTip.Tip>
                     <TextBlock Text="{Binding HoverLowerText}" TextWrapping="NoWrap" AttachedToVisualTree="OnHoverTipAttached"
                                FontSize="{DynamicResource TooltipFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"
@@ -100,17 +100,20 @@
         <Style Selector="Border.ConditionRow.DropBefore">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
             <Setter Property="BorderThickness" Value="0,1,0,0"/>
-            <Setter Property="Padding" Value="2,1,2,2"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Margin" Value="0,-1,0,0"/>
         </Style>
         <Style Selector="Border.ConditionRow.DropAfter">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
             <Setter Property="BorderThickness" Value="0,0,0,1"/>
-            <Setter Property="Padding" Value="2,2,2,1"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Margin" Value="0,0,0,-1"/>
         </Style>
         <Style Selector="Border.ConditionRow.DropInside">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="1"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Margin" Value="-1"/>
         </Style>
         <Style Selector="TextBlock.SectionTitle">
             <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
@@ -150,12 +153,12 @@
 
             <!-- Long Position Container: 2-column layout (Entry / Exit) -->
             <Border Classes="SectionCard">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="8">
                     <TextBlock Classes="SectionTitle" Text="{l:Localize Backtest_Section_TradingSignal_Long}" Margin="0,0,0,4"/>
 
                     <Grid ColumnDefinitions="*, 16, *">
                         <!-- Left Column: Entry -->
-                        <StackPanel Grid.Column="0" Spacing="6">
+                        <StackPanel Grid.Column="0" Spacing="4">
                             <TextBlock Classes="ColumnHeader" Text="{l:Localize Btn_ConditionRoleEntry}"/>
                             <TreeView x:Name="LongEntryConditionTree" Classes="ConditionTree"
                                       ItemsSource="{Binding ConditionTree.LongEntryRoots}"
@@ -166,7 +169,7 @@
                         <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.Border.Primary}" HorizontalAlignment="Center"/>
 
                         <!-- Right Column: Exit -->
-                        <StackPanel Grid.Column="2" Spacing="6">
+                        <StackPanel Grid.Column="2" Spacing="4">
                             <TextBlock Classes="ColumnHeader" Text="{l:Localize Btn_ConditionRoleExit}"/>
                             <TreeView x:Name="LongExitConditionTree" Classes="ConditionTree"
                                       ItemsSource="{Binding ConditionTree.LongExitRoots}"
@@ -178,12 +181,12 @@
 
             <!-- Short Position Container: 2-column layout (Entry / Exit) -->
             <Border Classes="SectionCard">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="8">
                     <TextBlock Classes="SectionTitle" Text="{l:Localize Backtest_Section_TradingSignal_Short}" Margin="0,0,0,4"/>
 
                     <Grid ColumnDefinitions="*, 16, *">
                         <!-- Left Column: Entry -->
-                        <StackPanel Grid.Column="0" Spacing="6">
+                        <StackPanel Grid.Column="0" Spacing="4">
                             <TextBlock Classes="ColumnHeader" Text="{l:Localize Btn_ConditionRoleEntry}"/>
                             <TreeView x:Name="ShortEntryConditionTree" Classes="ConditionTree"
                                       ItemsSource="{Binding ConditionTree.ShortEntryRoots}"
@@ -194,7 +197,7 @@
                         <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.Border.Primary}" HorizontalAlignment="Center"/>
 
                         <!-- Right Column: Exit -->
-                        <StackPanel Grid.Column="2" Spacing="6">
+                        <StackPanel Grid.Column="2" Spacing="4">
                             <TextBlock Classes="ColumnHeader" Text="{l:Localize Btn_ConditionRoleExit}"/>
                             <TreeView x:Name="ShortExitConditionTree" Classes="ConditionTree"
                                       ItemsSource="{Binding ConditionTree.ShortExitRoots}"
@@ -206,12 +209,12 @@
 
             <!-- Reversal Signal Container: independent 2-column layout (Long Reversal / Short Reversal) -->
             <Border Classes="SectionCard">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="8">
                     <TextBlock Classes="SectionTitle" Text="{l:Localize Backtest_Section_TradingSignal_Reverse}" Margin="0,0,0,4"/>
 
                     <Grid ColumnDefinitions="*, 16, *">
                         <!-- Left Column: Long Reversal -->
-                        <StackPanel Grid.Column="0" Spacing="6">
+                        <StackPanel Grid.Column="0" Spacing="4">
                             <TextBlock Classes="ColumnHeader" Text="{l:Localize Btn_PositionLong}"/>
                             <TreeView x:Name="LongReverseConditionTree" Classes="ConditionTree"
                                       ItemsSource="{Binding ConditionTree.LongReverseRoots}"
@@ -222,7 +225,7 @@
                         <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.Border.Primary}" HorizontalAlignment="Center"/>
 
                         <!-- Right Column: Short Reversal -->
-                        <StackPanel Grid.Column="2" Spacing="6">
+                        <StackPanel Grid.Column="2" Spacing="4">
                             <TextBlock Classes="ColumnHeader" Text="{l:Localize Btn_PositionShort}"/>
                             <TreeView x:Name="ShortReverseConditionTree" Classes="ConditionTree"
                                       ItemsSource="{Binding ConditionTree.ShortReverseRoots}"

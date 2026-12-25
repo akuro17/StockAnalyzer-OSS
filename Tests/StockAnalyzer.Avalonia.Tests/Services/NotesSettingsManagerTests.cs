@@ -32,7 +32,7 @@ public class NotesSettingsManagerTests
         Assert.Equal(2, manager.TailVisibleCount);
         Assert.Equal(60.0, manager.ConnectorLineLength);
         Assert.Equal(8.0, manager.DashLength);
-        Assert.Equal(10, manager.TimelinePageSize);
+        Assert.Equal(50, manager.TimelinePageSize);
         Assert.Equal(7, manager.UpcomingCatalystsLimit);
         Assert.Equal(-1, manager.UpcomingCatalystsPastDaysRetention);
         Assert.Equal(16.0, manager.BodyFontSize);
@@ -184,7 +184,7 @@ public class NotesSettingsManagerTests
         manager.SetTimelinePageSize(0);
         manager.SetTimelinePageSize(-1);
 
-        Assert.Equal(10, manager.TimelinePageSize);
+        Assert.Equal(50, manager.TimelinePageSize);
     }
 
     [Fact]

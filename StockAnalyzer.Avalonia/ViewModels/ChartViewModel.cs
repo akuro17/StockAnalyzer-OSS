@@ -43,6 +43,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 {
     private static int _dtwRequestIdCounter = 0;
     private CancellationTokenSource? _dtwSearchCts;
+    private long _relLineRequestIdCounter;
+    private CancellationTokenSource? _relLineSearchCts;
     private readonly Microsoft.Extensions.Logging.ILogger<ChartViewModel>? _logger;
     private readonly IDataService _dataService;
     private readonly ITimeFrameManager? _timeFrameManager;
@@ -241,6 +243,11 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     [ObservableProperty]
     private IReadOnlyList<CoreCandleData> _candles = Array.Empty<CoreCandleData>();
+    // The exact published raw D1 list; replacing Candles does not preserve evidence.
+    private (IReadOnlyList<CoreCandleData> Candles, string Symbol)? _canonicalDailyLoaded;
+    private IReadOnlyList<CoreCandleData>? _lastDailyProofSnapshot;
+    private (IReadOnlyList<CoreCandleData> Candles, string Symbol, TimeFrame Frame, object Provider)? _loadedFullHistoryWindow;
+    private IReadOnlyList<CoreCandleData>? _lastFullHistoryProofSnapshot;
 
     /// <summary>
     /// Increments every time <see cref="Candles"/> is reassigned with freshly-fetched data (initial
@@ -968,6 +975,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         }
 
         CancelPreviousDtwCts(replacement: null);
+        CancelPreviousRelLineCts(replacement: null);
 
         _displayModeSubject.OnCompleted();
         _displayModeSubject.Dispose();
@@ -1262,6 +1270,14 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         HeavyIndicatorProgressText = string.Empty;
 
         var snapshotCandles = Candles;
+        bool canonicalDailyLoaded = _canonicalDailyLoaded is { } proof && ReferenceEquals(snapshotCandles, proof.Candles)
+            && string.Equals(Symbol, proof.Symbol, StringComparison.Ordinal);
+        object? historyProvider = (object?)_timeFrameManager ?? _dataService;
+        bool loadedHistoryWindow = _loadedFullHistoryWindow is { } loadedProof
+            && ReferenceEquals(snapshotCandles, loadedProof.Candles)
+            && string.Equals(Symbol, loadedProof.Symbol, StringComparison.Ordinal)
+            && loadedProof.Frame == SelectedTimeFrame.ToCoreTimeFrame()
+            && ReferenceEquals(historyProvider, loadedProof.Provider);
         var snapshotSettings = Indicators.ToList(); // Still need a stable list for BG calculation
         string? effectiveDynamicGroupId = snapshotSettings.Any(s => s.IsEnabled && HasEmptyUniverseGroupId(s))
             ? _clickedUniverseGroupId
@@ -1385,12 +1401,74 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     if (!mathChanged) needsFullRecalc = false;
                 }
 
+                var resolvedSettings = snapshotSettings.Any(IndicatorTimeframePolicy.HasOwnChainInput)
+                    && _analysisPipelineService is Core.Services.Analysis.AnalysisPipelineService proofPipeline
+                    ? proofPipeline.ResolveAllSettings(snapshotSettings) : snapshotSettings;
+                var dailySettings = resolvedSettings.Where(s => s.IsEnabled && s.TypeEnum is { } type && IndicatorTimeframePolicy.RequiresCanonicalDaily(type)).ToList();
+                bool hasDailyOnly = dailySettings.Count != 0;
+                var fullHistorySettings = resolvedSettings.Where(s => s.IsEnabled && ScreenerHistoryRequirements.NeedsVerifiedHistory(s.TypeEnum)).ToList();
+                bool hasFullHistory = fullHistorySettings.Count > 0;
+                bool validFullHistoryWindow = loadedHistoryWindow && chartType.IsTimeBased() && activeAdapter == null;
+                if (hasFullHistory && validFullHistoryWindow && !ReferenceEquals(snapshotCandles, _lastFullHistoryProofSnapshot))
+                    needsFullRecalc = true;
+                HashSet<string>? refusedCached = null;
+                if (!needsFullRecalc && hasDailyOnly)
+                {
+                    bool proven = canonicalDailyLoaded && chartType.IsTimeBased() && activeAdapter == null
+                        && ReferenceEquals(snapshotCandles, _lastDailyProofSnapshot);
+                    foreach (var s in dailySettings)
+                        if (!IndicatorTimeframePolicy.CanCalculateCanonicalDaily(s.TypeEnum!.Value, proven, timeFrame.ToCoreTimeFrame(), s.Timeframe)
+                            || IndicatorTimeframePolicy.HasOwnChainInput(s))
+                            (refusedCached ??= new(StringComparer.Ordinal)).Add(s.Id);
+                    if (refusedCached is not null)
+                    {
+                        int count;
+                        do
+                        {
+                            count = refusedCached.Count;
+                            foreach (var s in resolvedSettings)
+                                if (refusedCached.Contains(s.SourceIndicatorId ?? string.Empty) || refusedCached.Contains(s.DynamicPeriodIndicatorId ?? string.Empty))
+                                    refusedCached.Add(s.Id);
+                        } while (refusedCached.Count != count);
+                    }
+                }
+                Dictionary<string, string>? refusedFullHistory = null;
+                if (!needsFullRecalc && hasFullHistory)
+                {
+                    foreach (var s in fullHistorySettings)
+                        if (!validFullHistoryWindow || !ReferenceEquals(snapshotCandles, _lastFullHistoryProofSnapshot)
+                            || IndicatorTimeframePolicy.HasOwnChainInput(s))
+                            (refusedFullHistory ??= new(StringComparer.Ordinal))[s.Id] = FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(s.TypeEnum);
+                    if (refusedFullHistory is not null)
+                    {
+                        int count;
+                        do
+                        {
+                            count = refusedFullHistory.Count;
+                            foreach (var s in resolvedSettings)
+                                if (refusedFullHistory.TryGetValue(s.SourceIndicatorId ?? string.Empty, out string? reason)
+                                    || refusedFullHistory.TryGetValue(s.DynamicPeriodIndicatorId ?? string.Empty, out reason))
+                                    refusedFullHistory.TryAdd(s.Id, reason);
+                        } while (refusedFullHistory.Count != count);
+                    }
+                }
                 IReadOnlyDictionary<string, IIndicatorResult> results;
                 IReadOnlyList<CoreIndicatorSettings>? ignoredTimeframeForUi = null;
                 if (!needsFullRecalc && IndicatorResults != null)
                 {
                     // OPTIMIZED: Re-use previous math results, only visual properties changed.
-                    results = IndicatorResults;
+                    if (refusedCached is null && refusedFullHistory is null) results = IndicatorResults;
+                    else
+                    {
+                        var retained = IndicatorResults.ToDictionary(pair => pair.Key, pair => pair.Value);
+                        if (refusedCached is not null)
+                            foreach (string id in refusedCached)
+                                retained[id] = IndicatorResult.Failure(IndicatorTimeframePolicy.CanonicalDailyRequired);
+                        if (refusedFullHistory is not null)
+                            foreach (var (id, reason) in refusedFullHistory)
+                                retained[id] = IndicatorResult.Failure(reason);
+                        results = retained;
+                    }
                 }
                 else
                 {
@@ -1402,6 +1480,37 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     Dictionary<string, IReadOnlyList<CoreCandleData?>>? secondaryCandlesBySymbol = null;
                     Dictionary<string, IReadOnlyList<CoreCandleData>>? rawSecondaryCandlesBySymbol = null;
                     var coreTimeFrame = timeFrame.ToCoreTimeFrame();
+                    if (hasDailyOnly && canonicalDailyLoaded && chartType.IsTimeBased() && activeAdapter == null && coreTimeFrame == TimeFrame.D1)
+                    {
+                        try
+                        {
+                            var history = await dataService.LoadCandlesAsync(symbol, TimeFrame.D1, 0).ConfigureAwait(false);
+                            cts.Token.ThrowIfCancellationRequested();
+                            DateTime cutoff = targetCandles[^1].Timestamp;
+                            var full = history.Where(c => c.Timestamp <= cutoff)
+                                .Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+                            targetCandles = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(targetCandles, full, coreTimeFrame);
+                        }
+                        catch (OperationCanceledException) when (cts.IsCancellationRequested) { throw; }
+                        catch (Exception ex) { _logger?.LogWarning(ex, "Canonical D1 history unavailable for {Symbol}", symbol); }
+                    }
+                    if (hasFullHistory && validFullHistoryWindow)
+                    {
+                        try
+                        {
+                            // This chart requested the latest snapshot, not a historical period-start cut.
+                            // Reuse the actual provider/frame and prove that its full list still ends in the exact loaded window.
+                            var history = historyProvider is ITimeFrameManager manager
+                                ? await manager.GetCandlesAsync(symbol, coreTimeFrame, 0, cts.Token).ConfigureAwait(false)
+                                : await dataService.LoadCandlesAsync(symbol, coreTimeFrame, 0).ConfigureAwait(false);
+                            cts.Token.ThrowIfCancellationRequested();
+                            var full = history.Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+                            targetCandles = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(
+                                targetCandles, full, historyProvider!, symbol, coreTimeFrame, null);
+                        }
+                        catch (OperationCanceledException) when (cts.IsCancellationRequested) { throw; }
+                        catch (Exception ex) { _logger?.LogWarning(ex, "Full indicator history unavailable for {Symbol}", symbol); }
+                    }
                     bool pipelineSupportsRawMtf = _analysisPipelineService is Core.Services.Analysis.ICrossTickerTimeFrameCalculation;
                     HashSet<string>? chainParticipants = null;
                     if (pipelineSettings.Any(s => s.IsEnabled
@@ -1674,6 +1783,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     // Update cache on successful full recalc
                     var newVersions = new Dictionary<string, long>();
                     foreach (var s in snapshotSettings) newVersions[s.Id] = s.MathematicalVersion;
+                    _lastFullHistoryProofSnapshot = targetCandles is FullHistoryIndicatorInput<CoreCandleData> ? snapshotCandles : null;
+                    _lastDailyProofSnapshot = FullHistoryIndicatorInput<CoreCandleData>.Original(targetCandles) is CanonicalDailyIndicatorInput<CoreCandleData> ? snapshotCandles : null;
                     _lastMathVersions = newVersions;
                     _lastCandleCount = snapshotCandles.Count;
                     _lastSymbol = symbol;
@@ -3328,9 +3439,11 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             LayerService,
             candlesProvider: () => Candles,
             sessionStore: isSynthetic ? null : _sessionStore,
-            beforeMutation: () => RefreshDrawingsIfStale());
+            beforeMutation: () => RefreshDrawingsIfStale(),
+            symbolProvider: () => Symbol);
 
         _drawingEditCoordinator.CommitSucceeded += (_, _) => PersistCurrentDrawings();
+        _drawingEditCoordinator.SnapshotRestored += (_, _) => RefreshRelativePerformanceLineDrawingsAsync();
         OnPropertyChanged(nameof(DrawingEditCoordinator));
     }
 
@@ -4282,6 +4395,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 : 0;
             int fetchCount = MaxCandleCount + requiredLookback;
 
+            object? sourceProvider = (object?)_timeFrameManager ?? _dataService;
             var data = _timeFrameManager != null
                 ? await Task.Run(() =>
                 {
@@ -4323,9 +4437,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             var predictionSymbol = Symbol;
             var predictionTimeframe = SelectedTimeFrame;
             dispatcher.Post<(ChartViewModel vm, CoreCandleData[] candles, CoreCandleData[]? extendedCandles, int extraLookback,
-                string symbol, TimeframeType timeframe, CancellationToken token)>(static (state) =>
+                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, CancellationToken token)>(static (state) =>
             {
-                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadToken) = state;
+                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, loadToken) = state;
                 if (vm._isDisposed || loadToken.IsCancellationRequested || vm.Symbol != symbol
                     || vm.SelectedTimeFrame != timeframe) return;
 
@@ -4334,7 +4448,11 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 vm.IndicatorResults = null;
                 // This array was allocated, filled and transferred by this load; no writer revisits it.
                 // Publish read-only ownership without a second history allocation.
-                vm.Candles = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(candles);
+                IReadOnlyList<CoreCandleData> published = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(candles);
+                vm._canonicalDailyLoaded = loadedFrame == TimeFrame.D1 && timeframe.ToCoreTimeFrame() == loadedFrame ? (published, symbol) : null;
+                vm._loadedFullHistoryWindow = provider is not null && timeframe.ToCoreTimeFrame() == loadedFrame
+                    ? (published, symbol, loadedFrame, provider) : null;
+                vm.Candles = published;
                 vm.DataRevision++;
                 vm.MonitoringObservationTask = vm.StartRefreshMonitoring(symbol, timeframe, candles, loadToken);
                 var predictionRequestId = vm._predictionRequestId;
@@ -4356,6 +4474,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 // its extracted points are empty) fail, so the restored object couldn't
                 // even be selected -- let alone dragged or deleted -- until touched.
                 RecalculateRestoredDeferredComputationObjects(vm.ObjectManager, candles, vm.IndicatorResults, vm.Indicators, vm.Symbol, vm.GetConfiguredDslExecutionOps());
+                vm.RefreshRelativePerformanceLineDrawingsAsync();
                 vm.RequestRender(RenderReason.DataChanged);
 
                 if (vm.Candles.Count > 0)
@@ -4381,7 +4500,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     vm.CalculateComparisonDataAsync();
                 }
             }, (this, renderedCandles, extendedCandlesForCalc, actualExtraLookback,
-                 predictionSymbol, predictionTimeframe, token));
+                 predictionSymbol, predictionTimeframe, tf, sourceProvider, token));
         }
         catch (OperationCanceledException)
         {
@@ -4571,6 +4690,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         if (value == ChartType.RelativePerformance)
         {
             CalculateComparisonDataAsync();
+        }
+        else if (value.IsTimeBased() && Candles.Count > 0)
+        {
+            RefreshRelativePerformanceLineDrawingsAsync();
         }
 
         if (IsSameAxisComparisonEnabled)
@@ -4880,6 +5003,15 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             // Start the ML search using the selected timeframe. Use Task.Run to prevent UI deadlock/freeze during Python initialization.
             Task.Run(() => ExecuteDtwSearchAsync(dtwObj, currentRequestId, cancellationToken), cancellationToken);
         }
+        else if (obj is Drawing.RelativePerformanceLineObject relLine)
+        {
+            relLine.Recalculate(_candles, Symbol);
+            RequestRender(RenderReason.DataChanged);
+            if (ChartType.IsTimeBased() && ChartType != ChartType.RelativePerformance && relLine.ComparisonSymbols.Count > 0)
+            {
+                RefreshRelativePerformanceLineDrawingsAsync();
+            }
+        }
         else if (_candles != null && _candles.Count > 0 && IsHeavyDeferredDrawingObject(obj))
         {
             ScheduleSingleObjectRecalculation(obj, _candles, SelectedTimeFrame.ToTimeSpan());
@@ -5134,6 +5266,126 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             try { prevCts.Cancel(); } catch (ObjectDisposedException) { }
             prevCts.Dispose();
         }
+    }
+
+    private CancellationToken CancelAndReplaceRelLineCts()
+    {
+        var nextCts = new CancellationTokenSource();
+        CancelPreviousRelLineCts(nextCts);
+        if (_isDisposed)
+        {
+            CancelPreviousRelLineCts(null);
+            return new CancellationToken(canceled: true);
+        }
+        return nextCts.Token;
+    }
+
+    private void CancelPreviousRelLineCts(CancellationTokenSource? replacement)
+    {
+        var prevCts = Interlocked.Exchange(ref _relLineSearchCts, replacement);
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch (ObjectDisposedException) { }
+            prevCts.Dispose();
+        }
+    }
+
+    internal void RefreshRelativePerformanceLineDrawingsAsync()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        var candlesSnapshot = Candles;
+        var symbol = Symbol;
+        var timeFrame = SelectedTimeFrame;
+        var chartType = ChartType;
+        var dataRevision = DataRevision;
+
+        if (string.IsNullOrWhiteSpace(symbol) || candlesSnapshot == null || candlesSnapshot.Count == 0 ||
+            !chartType.IsTimeBased() || chartType == ChartType.RelativePerformance)
+        {
+            return;
+        }
+
+        var targetsList = new List<(Drawing.RelativePerformanceLineObject Obj, string[] Symbols, int FetchCount)>();
+        foreach (var obj in ObjectManager.Objects)
+        {
+            if (obj is Drawing.RelativePerformanceLineObject relLine && relLine.ComparisonSymbols.Count > 0)
+            {
+                targetsList.Add((relLine, relLine.ComparisonSymbols.ToArray(), relLine.ComputeRequiredFetchCount(candlesSnapshot)));
+            }
+        }
+
+        if (targetsList.Count == 0)
+        {
+            return;
+        }
+
+        long requestId = Interlocked.Increment(ref _relLineRequestIdCounter);
+        CancellationToken ct = CancelAndReplaceRelLineCts();
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var alignerService = _comparisonDataAligner;
+        var dataService = _dataService;
+        var dispatcher = _dispatcherService;
+        TimeFrame coreTimeFrame = timeFrame.ToCoreTimeFrame();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var aligner = alignerService ?? new ComparisonDataAligner(dataService);
+                var results = new List<(Drawing.RelativePerformanceLineObject Obj, ComparisonAlignedData Data)>(targetsList.Count);
+                var cache = new Dictionary<string, ComparisonAlignedData>(StringComparer.Ordinal);
+
+                foreach ((Drawing.RelativePerformanceLineObject relObj, string[] syms, int fetchCount) in targetsList)
+                {
+                    if (ct.IsCancellationRequested || _isDisposed)
+                    {
+                        return;
+                    }
+
+                    string cacheKey = $"{fetchCount}|{string.Join(",", syms)}";
+                    if (!cache.TryGetValue(cacheKey, out var aligned))
+                    {
+                        aligned = await aligner.AlignAsync(symbol, syms, coreTimeFrame, fetchCount, ct).ConfigureAwait(false);
+                        cache[cacheKey] = aligned;
+                    }
+
+                    results.Add((relObj, aligned));
+                }
+
+                dispatcher.Post(static state =>
+                {
+                    var (vm, reqId, expectedSymbol, expectedTf, expectedRev, candlesSnap, items, token) = state;
+                    if (vm._isDisposed || token.IsCancellationRequested ||
+                        reqId != Volatile.Read(ref vm._relLineRequestIdCounter) ||
+                        vm.Symbol != expectedSymbol || vm.SelectedTimeFrame != expectedTf || vm.DataRevision != expectedRev)
+                    {
+                        return;
+                    }
+
+                    foreach ((Drawing.RelativePerformanceLineObject relObj, ComparisonAlignedData aligned) in items)
+                    {
+                        relObj.SetAlignedData(aligned, expectedSymbol, candlesSnap);
+                    }
+
+                    vm.RequestRender(RenderReason.DataChanged);
+                }, (this, requestId, symbol, timeFrame, dataRevision, candlesSnapshot, results, ct));
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "RelativePerformanceLine comparison alignment failed.");
+            }
+        }, ct);
     }
 
     private async Task ExecuteDtwSearchAsync(

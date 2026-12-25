@@ -25,6 +25,7 @@ internal static class McpToolsetCatalog
     public const string NotesWriteProfile = "notes-write";
     public const string PortfolioWriteProfile = "portfolio-write";
     public const string ChartExportProfile = "chart-export";
+    public const string WatchlistWriteProfile = "watchlist-write";
     public const string DrawingsWriteProfile = "drawings-write";
 
     private static readonly IReadOnlySet<string> ExecutionToolNames = Set(
@@ -80,6 +81,8 @@ internal static class McpToolsetCatalog
             [NotesWriteProfile] = (McpCommandLine.EnableNotesWriteToken, NotesWriteToolNames),
             [PortfolioWriteProfile] = (McpCommandLine.EnablePortfolioWriteToken, PortfolioWriteToolNames),
             [ChartExportProfile] = (McpCommandLine.EnableChartExportToken, ChartExportToolNames),
+            [WatchlistWriteProfile] = (McpCommandLine.EnableWatchlistWriteToken,
+                Set(WatchlistWriteTool.Create, WatchlistWriteTool.Add, WatchlistWriteTool.Remove)),
             [DrawingsWriteProfile] = (McpCommandLine.EnableDrawingsWriteToken, DrawingsWriteToolNames),
         };
 
@@ -332,6 +335,8 @@ internal sealed record McpCatalogRuntimeStatus(
     bool ChartExportEnabled,
     bool DrawingsWriteEnabled = false)
 {
+    public bool WatchlistWriteEnabled { get; init; }
+
     public static McpCatalogRuntimeStatus FromConfiguration(
         IReadOnlyList<string>? toolsets,
         bool progressiveDiscovery,
@@ -340,7 +345,8 @@ internal sealed record McpCatalogRuntimeStatus(
         bool notesWriteEnabled,
         bool portfolioWriteEnabled,
         bool chartExportEnabled,
-        bool drawingsWriteEnabled = false)
+        bool drawingsWriteEnabled = false,
+        bool watchlistWriteEnabled = false)
     {
         bool isAll = toolsets is null || toolsets.Contains(McpToolsetProfiles.All, StringComparer.Ordinal);
         IReadOnlyList<string> active = isAll
@@ -360,6 +366,6 @@ internal sealed record McpCatalogRuntimeStatus(
             notesWriteEnabled,
             portfolioWriteEnabled,
             chartExportEnabled,
-            drawingsWriteEnabled);
+            drawingsWriteEnabled) { WatchlistWriteEnabled = watchlistWriteEnabled };
     }
 }

@@ -87,6 +87,44 @@ public static class StructureShiftEngine
         return new StructureShiftAnalysis(machine.Events, trend, protectedBar);
     }
 
+    // The streaming observer uses precisely the same transitions; its resets and preallocation are private to P21.
+    internal sealed class Cursor
+    {
+        private readonly PatternSeriesContext _ctx;
+        private readonly CausalZigZagOptions _options;
+        private readonly decimal _threshold;
+        private readonly List<ConfirmedPivot> _pivots;
+        private readonly Machine _machine;
+        private CausalZigZag.State _zigzag;
+
+        internal Cursor(PatternSeriesContext ctx, CoreStructureShiftParameter p, int capacity)
+        {
+            _ctx = ctx;
+            _options = new(p.ZigZagThresholdPercent, p.MinSwingAtrMultiplier, PatternSpecConstants.StructureShiftFractalBars);
+            _threshold = p.ZigZagThresholdPercent / 100m;
+            _pivots = new(capacity);
+            _machine = new(ctx, p, _pivots);
+            _machine.Reserve(capacity);
+        }
+
+        internal int Trend => _machine.Trend;
+        internal int ProtectedSwingBar => _machine.ProtectedSwingBar;
+        internal StructureShiftEvent? Advance(int t)
+        {
+            if (_zigzag.Advance(_ctx, _options, _threshold, t) is { } pivot) _pivots.Add(pivot);
+            int before = _machine.Events.Count;
+            _machine.Step(t);
+            return before == _machine.Events.Count ? null : _machine.Events[before];
+        }
+
+        internal void Reset()
+        {
+            _pivots.Clear();
+            _machine.Reset();
+            _zigzag = default;
+        }
+    }
+
     private sealed class Machine
     {
         private readonly PatternSeriesContext _ctx;
@@ -104,6 +142,22 @@ public static class StructureShiftEngine
             _ctx = ctx;
             _p = p;
             _pivots = pivots;
+        }
+
+        internal void Reserve(int capacity)
+        {
+            Events.EnsureCapacity(capacity);
+            _openHighs.EnsureCapacity(capacity);
+            _openLows.EnsureCapacity(capacity);
+        }
+
+        internal void Reset()
+        {
+            _known = Trend = 0;
+            _protected = -1;
+            Events.Clear();
+            _openHighs.Clear();
+            _openLows.Clear();
         }
 
         public List<StructureShiftEvent> Events { get; } = new();
@@ -155,7 +209,17 @@ public static class StructureShiftEngine
 
         /// <summary>A break in direction <paramref name="side"/> consumes the swing that was broken and every open swing of the same kind that the close passed (interpretation S-2).</summary>
         private void Consume(int side, decimal close)
-            => OpenSwings(side).RemoveAll(i => side * (close - _pivots[i].Price) > 0m);
+        {
+            var open = OpenSwings(side);
+            int kept = 0;
+            for (int i = 0; i < open.Count; i++)
+            {
+                int index = open[i];
+                if (side * (close - _pivots[index].Price) <= 0m)
+                    open[kept++] = index;
+            }
+            open.RemoveRange(kept, open.Count - kept);
+        }
 
         /// <summary>Undecided state (spec 2, R-22): the first close beyond the latest confirmed swing decides the direction, once an opposite swing exists; no signal.</summary>
         private void Decide(int t)

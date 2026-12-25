@@ -76,7 +76,7 @@
                                              FilterMode="StartsWith">
                                 <AutoCompleteBox.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,2">
+                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,4">
                                             <TextBlock Text="{Binding}"
                                                        FontWeight="Bold"
                                                        Foreground="{DynamicResource Brush.Semantic.Success}"
@@ -84,11 +84,11 @@
                                             <TextBlock Grid.Column="1" Text="{l:Localize AddTicker_SymbolSeparator}" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center"/>
                                             <TextBlock Grid.Column="2" Text="{l:Localize AddTicker_SymbolDescription}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}"/>
 
-                                            <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,1" CornerRadius="2" Margin="6,0">
+                                            <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,0" CornerRadius="4" Margin="8,0">
                                                 <TextBlock Text="{l:Localize AddTicker_MarketLabel}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontWeight="Bold"/>
                                             </Border>
 
-                                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2">
+                                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4">
                                                 <Path Data="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z"
                                                       Fill="{DynamicResource Brush.Semantic.Success}" Width="10" Height="10" Stretch="Uniform" VerticalAlignment="Center"/>
                                                 <TextBlock Text="{l:Localize AddTicker_ValidLabel}" Foreground="{DynamicResource Brush.Semantic.Success}" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
@@ -248,7 +248,7 @@
                             <ItemsControl ItemsSource="{Binding AnnualPeriodsByFrame}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:AnnualPeriodEntry">
-                                        <Grid ColumnDefinitions="160,200" Margin="0,0,0,6" VerticalAlignment="Center">
+                                        <Grid ColumnDefinitions="160,200" Margin="0,0,0,8" VerticalAlignment="Center">
                                             <TextBlock Classes="FieldLabel" Grid.Column="0"
                                                        Text="{Binding Frame, Converter={StaticResource EnumToLocalizedDisplayNameConverter}}"
                                                        VerticalAlignment="Center"/>

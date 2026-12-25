@@ -19,7 +19,7 @@ public static class WindowWorkingAreaFit
     public static WorkingAreaFitResult Compute(double heightDip, double minHeightDip, int positionYPixels, int workAreaYPixels, int workAreaHeightPixels, double scaling)
     {
         var unchanged = new WorkingAreaFitResult(heightDip, minHeightDip, positionYPixels);
-        if (double.IsNaN(heightDip) || heightDip <= 0 || double.IsNaN(scaling) || scaling <= 0)
+        if (!double.IsFinite(heightDip) || heightDip <= 0 || !double.IsFinite(minHeightDip) || !double.IsFinite(scaling) || scaling <= 0 || workAreaHeightPixels <= 0)
         {
             return unchanged;
         }
@@ -40,6 +40,15 @@ public static class WindowWorkingAreaFit
         return new WorkingAreaFitResult(height, minHeight, positionY);
     }
 
+    private static double ResolveEffectiveHeightDip(Window window)
+    {
+        if (double.IsFinite(window.Height) && window.Height > 0) return window.Height;
+        if (double.IsFinite(window.Bounds.Height) && window.Bounds.Height > 0) return window.Bounds.Height;
+        if (double.IsFinite(window.ClientSize.Height) && window.ClientSize.Height > 0) return window.ClientSize.Height;
+        if (double.IsFinite(window.DesiredSize.Height) && window.DesiredSize.Height > 0) return window.DesiredSize.Height;
+        return double.NaN;
+    }
+
     /// <summary>Applies <see cref="Compute"/> to a window that is open (call it from <c>Opened</c>). Nothing happens when no screen can be found.</summary>
     public static void ClampHeight(Window window)
     {
@@ -49,9 +58,28 @@ public static class WindowWorkingAreaFit
             return;
         }
 
-        var area = screen.WorkingArea;
-        var fitted = Compute(window.Height, window.MinHeight, window.Position.Y, area.Y, area.Height, screen.Scaling);
-        if (fitted.Height != window.Height)
+        ClampHeight(window, screen.WorkingArea, screen.Scaling);
+    }
+
+    internal static void ClampHeight(Window window, PixelRect area, double scaling)
+    {
+        bool isSizeToContent = window.SizeToContent != SizeToContent.Manual;
+        double sourceHeight = isSizeToContent ? ResolveEffectiveHeightDip(window) : window.Height;
+        var fitted = Compute(sourceHeight, window.MinHeight, window.Position.Y, area.Y, area.Height, scaling);
+
+        if (isSizeToContent)
+        {
+            if (double.IsFinite(sourceHeight) && fitted.Height < sourceHeight)
+            {
+                window.MinHeight = fitted.MinHeight;
+                window.MaxHeight = double.IsFinite(window.MaxHeight)
+                    ? Math.Min(window.MaxHeight, fitted.Height)
+                    : fitted.Height;
+                window.SizeToContent = SizeToContent.Manual;
+                window.Height = fitted.Height;
+            }
+        }
+        else if (fitted.Height != window.Height)
         {
             window.MinHeight = fitted.MinHeight;
             window.Height = fitted.Height;

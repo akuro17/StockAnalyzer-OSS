@@ -50,80 +50,94 @@ public static class CausalZigZag
         var pivots = new List<ConfirmedPivot>();
         decimal threshold = options.ThresholdPercent / 100m;
 
-        bool started = false;
-        decimal lastHigh = 0m;
-        decimal lastLow = 0m;
-        int lastHighIdx = 0;
-        int lastLowIdx = 0;
-        int direction = 0;
-
+        var state = new State();
         for (int i = 0; i < ctx.Count; i++)
         {
-            if (!ctx.IsValid(i))
-            {
-                continue;
-            }
-
-            decimal high = ctx[i].High;
-            decimal low = ctx[i].Low;
-
-            if (!started)
-            {
-                lastHigh = high;
-                lastLow = low;
-                lastHighIdx = i;
-                lastLowIdx = i;
-                started = true;
-                continue;
-            }
-
-            if (direction >= 0)
-            {
-                if (high > lastHigh)
-                {
-                    lastHigh = high;
-                    lastHighIdx = i;
-                }
-
-                if (lastHighIdx < i && lastHigh > 0m && (lastHigh - low) / lastHigh >= threshold && AmplitudeAllowed(ctx, options, i, lastHigh - low))
-                {
-                    if (direction != 0 || pivots.Count == 0)
-                    {
-                        pivots.Add(new ConfirmedPivot(lastHighIdx, lastHigh, true, ConfirmedAt(options, lastHighIdx, i)));
-                    }
-
-                    direction = -1;
-                    lastLow = low;
-                    lastLowIdx = i;
-                    continue;
-                }
-            }
-
-            if (direction <= 0)
-            {
-                if (low < lastLow)
-                {
-                    lastLow = low;
-                    lastLowIdx = i;
-                }
-
-                if (lastLowIdx < i && lastLow > 0m && (high - lastLow) / lastLow >= threshold && AmplitudeAllowed(ctx, options, i, high - lastLow))
-                {
-                    if (direction != 0 || pivots.Count == 0)
-                    {
-                        pivots.Add(new ConfirmedPivot(lastLowIdx, lastLow, false, ConfirmedAt(options, lastLowIdx, i)));
-                    }
-
-                    direction = 1;
-                    lastHigh = high;
-                    lastHighIdx = i;
-                }
-            }
+            if (state.Advance(ctx, options, threshold, i) is { } pivot)
+                pivots.Add(pivot);
         }
 
         return pivots;
     }
 
+    // The same single-bar transition serves the legacy batch and callers which
+    // must preserve a published prefix and reset their own state on a bad bar.
+    internal struct State
+    {
+        private bool _started;
+        private bool _hasConfirmed;
+        private decimal _lastHigh, _lastLow;
+        private int _lastHighIdx, _lastLowIdx, _direction;
+
+        internal ConfirmedPivot? Advance(PatternSeriesContext ctx, CausalZigZagOptions options, decimal threshold, int i)
+        {
+            if (!ctx.IsValid(i))
+                return null;
+
+            decimal high = ctx[i].High;
+            decimal low = ctx[i].Low;
+
+            if (!_started)
+            {
+                _lastHigh = high;
+                _lastLow = low;
+                _lastHighIdx = i;
+                _lastLowIdx = i;
+                _started = true;
+                return null;
+            }
+
+            if (_direction >= 0)
+            {
+                if (high > _lastHigh)
+                {
+                    _lastHigh = high;
+                    _lastHighIdx = i;
+                }
+
+                if (_lastHighIdx < i && _lastHigh > 0m && (_lastHigh - low) / _lastHigh >= threshold && AmplitudeAllowed(ctx, options, i, _lastHigh - low))
+                {
+                    ConfirmedPivot? pivot = null;
+                    if (_direction != 0 || !_hasConfirmed)
+                    {
+                        pivot = new ConfirmedPivot(_lastHighIdx, _lastHigh, true, ConfirmedAt(options, _lastHighIdx, i));
+                        _hasConfirmed = true;
+                    }
+
+                    _direction = -1;
+                    _lastLow = low;
+                    _lastLowIdx = i;
+                    return pivot;
+                }
+            }
+
+            if (_direction <= 0)
+            {
+                if (low < _lastLow)
+                {
+                    _lastLow = low;
+                    _lastLowIdx = i;
+                }
+
+                if (_lastLowIdx < i && _lastLow > 0m && (high - _lastLow) / _lastLow >= threshold && AmplitudeAllowed(ctx, options, i, high - _lastLow))
+                {
+                    ConfirmedPivot? pivot = null;
+                    if (_direction != 0 || !_hasConfirmed)
+                    {
+                        pivot = new ConfirmedPivot(_lastLowIdx, _lastLow, false, ConfirmedAt(options, _lastLowIdx, i));
+                        _hasConfirmed = true;
+                    }
+
+                    _direction = 1;
+                    _lastHigh = high;
+                    _lastHighIdx = i;
+                    return pivot;
+                }
+            }
+
+            return null;
+        }
+    }
     private static int ConfirmedAt(CausalZigZagOptions options, int pivotIndex, int reversalBar)
         => Math.Max(reversalBar, pivotIndex + options.FractalBars);
 

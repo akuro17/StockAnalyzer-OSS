@@ -195,6 +195,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     // selection pointed at a live item after a reload) from re-triggering evaluation for a
     // selection that, semantically, did not change (same template Id).
     private bool _isSyncingScreenerTemplateSelection;
+    private ScreenerIndicatorTemplate? _appliedScreenerTemplate;
 
     partial void OnSelectedScreenerTemplateChanged(ScreenerIndicatorTemplate? value)
     {
@@ -206,6 +207,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         if (value == null || value.Id == Guid.Empty)
         {
+            _appliedScreenerTemplate = null;
             _screenerTemplateFilterSymbols = null;
             IsEvaluatingScreenerTemplateFilter = false;
             ApplyFilter();
@@ -228,16 +230,45 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         IsEvaluatingScreenerTemplateFilter = true;
         try
         {
+            bool sideFrames = ScreenerSideFrames.UsesNonDailyBars(template.Entries);
+            if (sideFrames && ScreenerScanRules.SideFrameTemplateViolation(template) is { } violation)
+                throw new ScreenerTemplateUnavailableException(violation);
+
             var symbols = _tickerSortBuffer.Count > 0 ? _tickerSortBuffer.ToList() : _allTickers.ToList();
             // A template whose enabled entries read daily bars only keeps the plain evaluation; one with a weekly or monthly side reads each side's own frame.
-            var matches = ScreenerSideFrames.UsesNonDailyBars(template.Entries)
+            var matches = sideFrames
                 ? await _screenerTemplateEvaluator!.EvaluateWithSideFramesAsync(symbols, template, new ScreenerBarSelection(null, ScreenerBarSelection.DefaultCompleteBarsOnly), null, cts.Token)
                 : await _screenerTemplateEvaluator!.EvaluateAsync(symbols, template, TimeFrame.D1, null, cts.Token);
 
             if (cts.IsCancellationRequested || !ReferenceEquals(_screenerTemplateFilterCts, cts)) return;
 
+            _appliedScreenerTemplate = template;
             _screenerTemplateFilterSymbols = matches;
             ApplyFilter();
+        }
+        catch (ScreenerTemplateUnavailableException ex)
+        {
+            // Revert after the two-way selection binding has finished writing.
+            _dispatcherService.Post(() =>
+            {
+                if (_isDisposed || !ReferenceEquals(_screenerTemplateFilterCts, cts) || cts.IsCancellationRequested) return;
+                _isSyncingScreenerTemplateSelection = true;
+                try
+                {
+                    SelectedScreenerTemplate = AvailableScreenerTemplates.FirstOrDefault(t => t.Id == _appliedScreenerTemplate?.Id)
+                        ?? _appliedScreenerTemplate ?? ScreenerTemplateOff;
+                }
+                finally
+                {
+                    _isSyncingScreenerTemplateSelection = false;
+                }
+
+                string message = ex.Violation.Reason is ScreenerUnavailableReason.TwoTickerOffDaily or ScreenerUnavailableReason.ComparisonWithOtherFrames
+                    ? LocalizationManager.Instance["TickerList_ComparisonFramesUnavailable"]
+                    : ScreenerUnavailableText.Format(ex.Violation.Reason, ex.Violation.Argument);
+                if (ToastService != null) ToastService.ShowNotification(message);
+                else StatusMessage = message;
+            });
         }
         catch (OperationCanceledException)
         {
@@ -286,6 +317,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                         if (merge.SelectedWasDeleted)
                         {
                             // The active template was deleted out from under the filter: actually clear it.
+                            vm._appliedScreenerTemplate = null;
                             vm._screenerTemplateFilterSymbols = null;
                             vm.IsEvaluatingScreenerTemplateFilter = false;
                             vm.ApplyFilter();

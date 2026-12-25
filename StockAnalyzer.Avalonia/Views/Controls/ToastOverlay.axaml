@@ -9,7 +9,7 @@
          Hosts place it (Grid.Row/RowSpan, alignment, Margin, ZIndex) and bind Service; nothing here depends on the host's DataContext. -->
     <Border IsVisible="{Binding #Host.Service.IsNotificationVisible, FallbackValue=False}"
             AutomationProperties.AutomationId="ToastOverlay_Banner"
-            Padding="16,10"
+            Padding="16,12"
             Background="{DynamicResource Brush.Background.Tertiary}"
             CornerRadius="8" BoxShadow="0 4 10 0 #40000000">
         <Border.Transitions>

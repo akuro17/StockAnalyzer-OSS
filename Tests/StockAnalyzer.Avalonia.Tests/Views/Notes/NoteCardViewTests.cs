@@ -1149,8 +1149,8 @@ public class NoteCardViewTests
             Dispatcher.UIThread.RunJobs();
             try
             {
-                var thumbnailRowBorder = Assert.Single(
-                    view.GetVisualDescendants().OfType<Border>(), b => b.CornerRadius == new CornerRadius(6));
+                var thumbnailRowBorder = view.FindControl<Border>("AttachmentThumbnailsBorder")!;
+                    Assert.NotNull(thumbnailRowBorder);
 
                 Assert.True(thumbnailRowBorder.Bounds.Width <= 150,
                     $"the thumbnail row frame must hug its single-thumbnail content width, but was {thumbnailRowBorder.Bounds.Width}px wide in a 500px-wide window");

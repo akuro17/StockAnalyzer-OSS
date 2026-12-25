@@ -27,7 +27,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="FontSize" Value="{DynamicResource TitleFontSize}"/>
-            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="CornerRadius" Value="4"/>
             <Setter Property="Cursor" Value="Hand"/>
         </Style>
         <Style Selector="Button.CategoryButton:pointerover">
@@ -41,7 +41,7 @@
         <Style Selector="Button.ToolItemButton">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Padding" Value="8,4"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="CornerRadius" Value="4"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -60,7 +60,7 @@
             <Setter Property="Width" Value="38"/>
             <Setter Property="Height" Value="38"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Margin" Value="2"/>
+            <Setter Property="Margin" Value="4"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Background" Value="{DynamicResource Brush.Button.InactiveBackground}"/>
@@ -130,7 +130,7 @@
                         BorderBrush="{DynamicResource Brush.Border}"
                         BorderThickness="0,1,0,0"
                         Padding="0,4">
-                    <StackPanel Orientation="Vertical" Spacing="2">
+                    <StackPanel Orientation="Vertical" Spacing="4">
                         <!-- Tool Settings Toggle Button (New item directly above Layers Panel) -->
                         <Button Classes="CategoryButton"
                                 Classes.selected="{Binding IsPresetPanelOpen}"

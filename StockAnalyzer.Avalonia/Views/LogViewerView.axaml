@@ -66,11 +66,11 @@
                         <!-- Column Headers -->
                         <Border Grid.Row="0" Background="{DynamicResource Brush.Background.Tertiary}" 
                                 BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1,1,1,0"
-                                CornerRadius="4,4,0,0" Padding="8,6">
+                                CornerRadius="4,4,0,0" Padding="8">
                             <Grid ColumnDefinitions="*, 1, 130, 1, 80">
                                 <TextBlock Grid.Column="0" Text="{l:Localize LogViewer_Col_Name}" FontWeight="SemiBold" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
                                 <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,0"/>
-                                <TextBlock Grid.Column="2" Text="{l:Localize LogViewer_Col_Date}" FontWeight="SemiBold" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="5,0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2" Text="{l:Localize LogViewer_Col_Date}" FontWeight="SemiBold" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="4,0" VerticalAlignment="Center"/>
                                 <Border Grid.Column="3" Width="1" Background="{DynamicResource Brush.Border.Primary}" Margin="4,0"/>
                                 <TextBlock Grid.Column="4" Text="{l:Localize LogViewer_Col_Size}" FontWeight="SemiBold" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
@@ -82,7 +82,7 @@
                                  CornerRadius="0,0,4,4">
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="m:LogFileInfo">
-                                    <Grid ColumnDefinitions="*, 1, 130, 1, 80" Background="Transparent" Margin="0,2" ToolTip.Tip="{Binding FullPath}">
+                                    <Grid ColumnDefinitions="*, 1, 130, 1, 80" Background="Transparent" Margin="0,4" ToolTip.Tip="{Binding FullPath}">
                                         <Grid.ContextMenu>
                                             <ContextMenu>
                                                 <MenuItem Header="{l:Localize LogViewer_Menu_CopyContent}" Command="{Binding $parent[ListBox].((vm:LogViewerViewModel)DataContext).CopyContentToClipboardCommand}" CommandParameter="{Binding}"/>
@@ -95,15 +95,15 @@
                                         </Grid.ContextMenu>
                                         
                                         <DockPanel Grid.Column="0">
-                                            <TextBlock Text="📄" DockPanel.Dock="Left" VerticalAlignment="Center" FontSize="{DynamicResource BaseFontSize}" Margin="0,0,5,0"/>
+                                            <TextBlock Text="📄" DockPanel.Dock="Left" VerticalAlignment="Center" FontSize="{DynamicResource BaseFontSize}" Margin="0,0,4,0"/>
                                             <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}" Foreground="{DynamicResource Brush.Text.Primary}" TextTrimming="CharacterEllipsis"/>
                                         </DockPanel>
                                         
-                                        <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.Border.Primary}" Opacity="0.5" Margin="2,0"/>
+                                        <Border Grid.Column="1" Width="1" Background="{DynamicResource Brush.Border.Primary}" Opacity="0.5" Margin="4,0"/>
                                         
-                                        <TextBlock Grid.Column="2" Text="{Binding LastModified, StringFormat=\{0:yyyy/MM/dd HH:mm\}}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="5,0"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding LastModified, StringFormat=\{0:yyyy/MM/dd HH:mm\}}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="4,0"/>
                                         
-                                        <Border Grid.Column="3" Width="1" Background="{DynamicResource Brush.Border.Primary}" Opacity="0.5" Margin="2,0"/>
+                                        <Border Grid.Column="3" Width="1" Background="{DynamicResource Brush.Border.Primary}" Opacity="0.5" Margin="4,0"/>
                                         
                                         <TextBlock Grid.Column="4" Text="{Binding SizeBytes, Converter={StaticResource BytesConverter}}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" HorizontalAlignment="Right"/>
                                     </Grid>
@@ -120,7 +120,7 @@
                                   VerticalAlignment="Stretch"
                                   Cursor="SizeWestEast"
                                   Background="{DynamicResource Brush.Background.Primary}"
-                                  Margin="2,0"/>
+                                  Margin="4,0"/>
 
                     <!-- Log Entries List -->
                     <Border Grid.Column="2" Background="{DynamicResource Brush.Background.Secondary}" 
@@ -128,15 +128,15 @@
                         <ListBox ItemsSource="{Binding Logs}" SelectionMode="Single" Background="Transparent" BorderThickness="0">
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="m:LogEntry">
-                                    <Grid ColumnDefinitions="200, 95, *" Margin="4,2">
+                                    <Grid ColumnDefinitions="200, 95, *" Margin="4">
                                         <TextBlock Grid.Column="0" Text="{Binding Timestamp, StringFormat=\{0:yyyy-MM-dd HH:mm:ss.fff\}}" 
                                                    FontFamily="Consolas, Monospace, Courier New" Foreground="{DynamicResource Brush.Text.Secondary}" 
                                                    FontSize="{DynamicResource DetailFontSize}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                        <Border Grid.Column="1" Padding="6,2" CornerRadius="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,8,0"
+                                        <Border Grid.Column="1" Padding="8,4" CornerRadius="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,8,0"
                                                 Background="{Binding Level, Converter={StaticResource LevelToColorConverter}}">
                                             <TextBlock Text="{Binding Level}" FontSize="{DynamicResource HelperFontSize}" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/>
                                         </Border>
-                                        <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                        <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Message}" TextWrapping="Wrap" FontSize="{DynamicResource BaseFontSize}" Foreground="{DynamicResource Brush.Text.Primary}"/>
                                             <TextBlock Text="{Binding Exception}" Foreground="{DynamicResource Brush.Text.Secondary}" FontSize="{DynamicResource DetailFontSize}" TextWrapping="Wrap" IsVisible="{Binding Exception, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                                         </StackPanel>
@@ -159,20 +159,20 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                         <Button Content="{l:Localize LogViewer_Refresh}" Command="{Binding ApplyFilterCommand}" 
                                 Theme="{DynamicResource SecondaryButtonStyle}"
-                                Height="34" Width="100" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                MinHeight="34" Width="100" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                     </StackPanel>
 
                     <!-- Right Actions: Copy Details, Export, Close -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                         <Button Content="{l:Localize LogViewer_CopyDetails}" Command="{Binding CopyToClipboardCommand}" 
                                 Theme="{DynamicResource SecondaryButtonStyle}"
-                                Height="34" Width="120" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                MinHeight="34" Width="120" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                         <Button Content="{l:Localize LogViewer_Export}" Command="{Binding ExportLogCommand}" 
                                 Theme="{DynamicResource SecondaryButtonStyle}"
-                                Height="34" Width="110" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                MinHeight="34" Width="110" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                         <Button Content="{l:Localize Btn_Close}" Click="OnCloseClick" 
                                 Theme="{DynamicResource PrimaryButtonStyle}"
-                                Height="34" Width="90" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+                                MinHeight="34" Width="90" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                     </StackPanel>
                 </Grid>
             </Border>

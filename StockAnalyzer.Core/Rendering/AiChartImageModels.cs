@@ -158,7 +158,7 @@ public sealed record AiChartDrawingPlacement(int Index, IReadOnlyList<AiChartPix
 
 /// <summary>
 /// The PNG and the mapping that lets a reader turn pixels back into values. <paramref name="Legend"/> lists every line (price panel first, then each oscillator);
-/// the picture shows the first <see cref="AiChartImageStyle.MaxLegendEntries"/> of them (<paramref name="LegendEntriesDrawn"/>).
+/// ordinary images show at most <see cref="AiChartImageStyle.MaxLegendEntries"/> entries. Comparison images prioritize visible members and show only whole entries that fit the price panel. <paramref name="LegendEntriesDrawn"/> is the actual count.
 /// <paramref name="Warnings"/> is null when no rendering warnings were emitted.
 /// </summary>
 public sealed record AiChartImageResult(

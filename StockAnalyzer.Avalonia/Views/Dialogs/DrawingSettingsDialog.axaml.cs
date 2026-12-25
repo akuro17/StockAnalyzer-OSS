@@ -44,6 +44,7 @@ public partial class DrawingSettingsDialog : Window
         System.Collections.Generic.IReadOnlyList<StockAnalyzer.Core.Models.CoreCandleData>? candles = null)
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
         _drawing = drawing;
         _onApply = onApply;
         _coordinator = coordinator;

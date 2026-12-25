@@ -11,6 +11,7 @@ namespace StockAnalyzer.Core.Models.Watchlist;
 /// </summary>
 public sealed record WatchlistProfile
 {
+    internal const int MaximumNameLength = 64;
     public Guid Id { get; init; }
     public string Name { get; init; }
     public IndicatorColor Color { get; init; }
@@ -35,8 +36,8 @@ public sealed record WatchlistProfile
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Name cannot be null or empty.", nameof(name));
 
-        if (name.Length > 64)
-            throw new ArgumentOutOfRangeException(nameof(name), "Name must be 64 characters or less.");
+        if (name.Length > MaximumNameLength)
+            throw new ArgumentOutOfRangeException(nameof(name), $"Name must be {MaximumNameLength} characters or less.");
 
         if (isPortfolio && isUserSeriesList)
             throw new ArgumentException("A profile cannot be a portfolio and a user time-series list at once.", nameof(isUserSeriesList));

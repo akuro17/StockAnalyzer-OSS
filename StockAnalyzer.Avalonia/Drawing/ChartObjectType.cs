@@ -127,5 +127,8 @@ public enum ChartObjectType
     RegularPolygon,
     BootstrapConfidenceBand,
     RangeRegimeDiagnosticCard,
-    VectorPath
+    VectorPath,
+
+    // Relative performance vertical line (appended: never insert above)
+    RelativePerformanceLine
 }

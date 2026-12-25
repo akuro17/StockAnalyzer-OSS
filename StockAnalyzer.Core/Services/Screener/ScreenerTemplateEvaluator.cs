@@ -10,6 +10,12 @@ using StockAnalyzer.Core.Services.Analysis;
 
 namespace StockAnalyzer.Core.Services.Screener;
 
+public sealed class ScreenerTemplateUnavailableException(ScreenerScanViolation violation)
+    : InvalidOperationException($"Template cannot run in side-frame mode: {violation.Reason}.")
+{
+    public ScreenerScanViolation Violation { get; } = violation;
+}
+
 /// <summary>
 /// New, standalone evaluator (not a modification of <see cref="IScreenerService"/> or the Screener
 /// tab's own <c>ScreenerViewModel.ScanAsync</c>): reuses the same entry-combination convention those
@@ -147,6 +153,9 @@ public sealed class ScreenerTemplateEvaluator : IScreenerTemplateEvaluator
         ArgumentNullException.ThrowIfNull(symbols);
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(selection);
+        ct.ThrowIfCancellationRequested();
+        if (ScreenerScanRules.SideFrameTemplateViolation(template) is { } refusal)
+            throw new ScreenerTemplateUnavailableException(refusal);
 
         var entries = template.Entries.Where(e => e.IsEnabled).ToList();
         if (entries.Count == 0 || symbols.Count == 0)

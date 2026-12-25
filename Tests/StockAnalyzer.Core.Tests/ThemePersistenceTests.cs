@@ -50,4 +50,18 @@ public class ThemePersistenceTests
         Assert.Equal(original.Bullish, deserialized.Bullish);
         Assert.Equal(original.Bearish, deserialized.Bearish); // Should maintain other fields
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ThemeColors_RecordEqualityAndJsonRoundTrip_PreservesAllShellProperties(bool dark)
+    {
+        var original = dark ? ThemeColors.Dark : ThemeColors.Light;
+
+        string json = JsonSerializer.Serialize(original, _jsonOptions);
+        var deserialized = JsonSerializer.Deserialize<ThemeColors>(json, _jsonOptions);
+
+        Assert.NotNull(deserialized);
+        Assert.Equal(original, deserialized);
+    }
 }

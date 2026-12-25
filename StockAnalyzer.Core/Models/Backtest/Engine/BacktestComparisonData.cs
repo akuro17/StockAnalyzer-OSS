@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Backtest.Engine;
 
 namespace StockAnalyzer.Core.Models.Backtest.Engine;
 
@@ -46,6 +49,37 @@ public sealed class BacktestComparisonData
 
         BarsBySymbol = builder.ToImmutable();
         MaxGapBars = maxGapBars;
+    }
+
+    private readonly Dictionary<(string Symbol, TimeFrame Frame), ImmutableArray<CoreCandleData>> _periods = new();
+
+    private BacktestComparisonData(BacktestComparisonData source, Dictionary<(string Symbol, TimeFrame Frame), ImmutableArray<CoreCandleData>> periods)
+    {
+        BarsBySymbol = source.BarsBySymbol;
+        MaxGapBars = source.MaxGapBars;
+        _periods = periods;
+    }
+
+    internal BacktestComparisonData WithPeriodCache(Dictionary<(string Symbol, TimeFrame Frame), ImmutableArray<CoreCandleData>> periods)
+        => new(this, periods);
+
+    // Only end-cut stored daily inputs enter this cache. Never retain an indicator or mutate the fingerprint input.
+    internal ImmutableArray<CoreCandleData> PeriodBars(string symbol, TimeFrame frame, string requestKey)
+    {
+        var key = (SymbolHelper.NormalizeSymbol(symbol), frame);
+        lock (_periods)
+        {
+            if (_periods.TryGetValue(key, out var cached)) return cached;
+            if (!BacktestComparisonRequests.TryGetBars(this, symbol, out var daily))
+                throw new InvalidOperationException($"StrategyIndicatorRequest '{requestKey}' compares with '{symbol}', but its daily bars were not supplied.");
+
+            var distinct = new List<CandleData>(daily.Length);
+            foreach (var bar in daily)
+                if (distinct.Count == 0 || distinct[^1].Timestamp.Date != bar.Timestamp.Date)
+                    distinct.Add(bar);
+            var aggregate = TimeFrameAggregator.AggregateToPeriodStart(distinct, frame);
+            return _periods[key] = ImmutableArray.CreateRange(ConditionSeriesEvaluator.ToCoreCandles(aggregate));
+        }
     }
 
     private static void ValidateOrder(string symbol, ImmutableArray<CandleData> bars)

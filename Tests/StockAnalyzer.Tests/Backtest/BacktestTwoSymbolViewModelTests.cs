@@ -92,6 +92,28 @@ public class BacktestTwoSymbolViewModelTests
         Assert.Equal("SPY", Assert.IsType<CorePairRatioParameter>(leaf.Comparison.Left.Parameters).ComparisonSymbol);
     }
 
+    [Theory]
+    [InlineData(TimeFrame.W1)]
+    [InlineData(TimeFrame.MN1)]
+    public async Task NativeTwoSymbolFrame_SurvivesTemplateLoadAndAppend(TimeFrame frame)
+    {
+        var vm = new BacktestIndicatorSelectionViewModel(new ScreenerCatalogProvider(), NullLocalizationService.Instance,
+            new FakeToastNotificationService(), IndicatorFactory.Default, templateService:new StockAnalyzer.Tests.ViewModels.FakeTemplateService());
+        Select(vm, IndicatorType.PairRatio);
+        SetSymbol(vm.LeftConditionSettings,"SPY");
+        vm.LeftConditionFrame = vm.AvailableConditionFrames.Single(f=>f.Value==frame);
+        vm.AddEntryConditionCommand.Execute(null);
+        var template = new StockAnalyzer.Core.Models.Templates.BacktestConditionTemplate
+        {
+            Name = "Native pair", ConditionTree = StockAnalyzer.Core.Services.Backtest.Configuration.BacktestConditionTreeDtoMapper.ToDto(vm.ConditionTree.Build())
+        };
+        await vm.LoadTemplateCommand.ExecuteAsync(template);
+        await vm.AppendTemplateCommand.ExecuteAsync(template);
+        var sides = StockAnalyzer.Core.Services.Backtest.Engine.ConditionSeriesEvaluator.CollectActiveSides(vm.ConditionTree.Build().EntryLong);
+        Assert.Equal(2,sides.Count);
+        Assert.All(sides,s=>{Assert.Equal(frame,s.Frame);Assert.Equal("SPY",((ICrossTickerParameter)s.Parameters!).ComparisonSymbol);});
+    }
+
     [Fact]
     public void Add_IsDisabledWithAReason_WhileARequiredComparisonSymbolIsBlank()
     {
@@ -118,10 +140,10 @@ public class BacktestTwoSymbolViewModelTests
     }
 
     [Theory]
-    [InlineData(TimeFrame.W1, false)]
-    [InlineData(TimeFrame.MN1, false)]
+    [InlineData(TimeFrame.W1, true)]
+    [InlineData(TimeFrame.MN1, true)]
     [InlineData(TimeFrame.D1, true)]
-    public void Add_AllowsOnlyADailyFrameForATwoSymbolSide(TimeFrame frame, bool allowed)
+    public void Add_AllowsEverySupportedSideFrameForATwoSymbolSide(TimeFrame frame, bool allowed)
     {
         BacktestIndicatorSelectionViewModel vm = CreateSelection();
         Select(vm, IndicatorType.PairRatio);

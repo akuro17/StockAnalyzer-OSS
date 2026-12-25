@@ -58,6 +58,12 @@ public static class FeatureChannelNormalizationDefaults
         // DSL expansion runs I-3 and I-4: window averages and regression curves drawn on the price pane (the Main series is a price).
         IndicatorType.TrimmedMA, IndicatorType.WinsorizedMA, IndicatorType.HuberMA, IndicatorType.BiweightMA, IndicatorType.GeometricMA, IndicatorType.HarmonicMA,
         IndicatorType.PolynomialRegression, IndicatorType.NonlinearRegression,
+        IndicatorType.SwingChannel,
+        IndicatorType.FibonacciMap,
+        IndicatorType.GannMap,
+        IndicatorType.RangeImpulse,
+        IndicatorType.LiquidityMap,
+        IndicatorType.CausalHaar,
     };
 
     /// <summary>The raw price fields (open, high, low, close, ...) are price units.</summary>

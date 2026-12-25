@@ -26,6 +26,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
     private readonly IWorkspaceTolerantReader _tolerantReader;
     private readonly CorruptFilePreserver _filePreserver;
     private readonly IDataStorageState? _dataStorageState;
+    private readonly WorkspaceWriteLease? _workspaceLease;
 
     private IWorkspaceLayoutTarget? _viewModel;
     private bool _isBound;
@@ -42,9 +43,11 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         ILogger<WorkspaceCoordinator> logger,
         IWorkspaceTolerantReader? tolerantReader = null,
         CorruptFilePreserver? filePreserver = null,
-        IDataStorageState? dataStorageState = null)
+        IDataStorageState? dataStorageState = null,
+        WorkspaceWriteLease? workspaceLease = null)
     {
         _dataStorageState = dataStorageState;
+        _workspaceLease = workspaceLease;
         _tolerantReader = tolerantReader ?? new WorkspaceTolerantReader();
         _filePreserver = filePreserver ?? new CorruptFilePreserver();
         _stateStore = stateStore ?? throw new ArgumentNullException(nameof(stateStore));
@@ -240,6 +243,14 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
     }
 
     /// <summary>Captures the screen state and writes it to <paramref name="targetPath"/>. False when the lifecycle is not Ready (nothing written).</summary>
+    public void GuardExportDestination(string path)
+    {
+        _workspaceLease?.GuardDestination(path);
+        if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(_defaultWorkspacePath), StringComparison.OrdinalIgnoreCase)
+            && !DataStorageGuard.IsWritable(_dataStorageState))
+            throw new UnauthorizedAccessException("Default workspace storage is read-only.");
+    }
+
     private async Task<bool> TrySaveAsync(string targetPath)
     {
         if (_stateStore.LifecycleState != WorkspaceLifecycleState.Ready)
@@ -279,6 +290,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         try
         {
             // Reuse existing serialization service for atomic file replacement
+            GuardExportDestination(targetPath);
             await _serializationService.SaveAsync(settings, targetPath).ConfigureAwait(false);
             stopwatch.Stop();
             _logger.LogInformation("Workspace atomically saved to disk in {ElapsedMs} ms. Target Path: {Path}", stopwatch.ElapsedMilliseconds, targetPath);
@@ -304,6 +316,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
         try
         {
+            GuardExportDestination(_defaultWorkspacePath);
             _serializationService.Save(settings, _defaultWorkspacePath);
         }
         catch (Exception ex) when (ex is IOException ||

@@ -69,6 +69,11 @@ public sealed class HelpTipTests
             Assert.Equal(LocalizationManager.Instance["Common_Help"], AutomationProperties.GetName(button));
             Assert.Equal("Help", AutomationProperties.GetName(button));
             Assert.Equal(HelpText, AutomationProperties.GetHelpText(button));
+            Assert.True(button.Bounds.Width >= StockAnalyzer.Avalonia.Common.HelpTipUiLayout.HitTargetSize && button.Bounds.Height >= StockAnalyzer.Avalonia.Common.HelpTipUiLayout.HitTargetSize,
+                $"HelpTip trigger hit area must be >= 24x24 DIP, got {button.Bounds.Width}x{button.Bounds.Height}");
+            var visualBadge = Assert.IsType<Border>(button.Content);
+            Assert.Equal(StockAnalyzer.Avalonia.Common.HelpTipUiLayout.Diameter, visualBadge.Bounds.Width, 0.5);
+            Assert.Equal(StockAnalyzer.Avalonia.Common.HelpTipUiLayout.Diameter, visualBadge.Bounds.Height, 0.5);
         }
         finally { rig.Window.Close(); }
     }

@@ -60,4 +60,39 @@ public class ThemeSettingsViewModelThrottleTests
         Assert.NotEqual(before, afterFirst);
         Assert.Equal(afterFirst, themeManager.GetCurrentColors()[ThemeColorKey.Grid]);
     }
+
+    [AvaloniaFact]
+    public async Task RevertChanges_CancelsPendingTrailingUpdate()
+    {
+        var themeManager = new ThemeManager();
+        var vm = new ThemeSettingsViewModel(themeManager);
+        var snapshotColor = themeManager.GetCurrentColors()[ThemeColorKey.Grid];
+
+        vm.GridColor = IndicatorColor.FromUInt(0xFF112233); // leading immediate
+        vm.GridColor = IndicatorColor.FromUInt(0xFF99AABB); // pending 75ms trailing
+        vm.RevertChanges();
+        await PumpUiThread(TimeSpan.FromMilliseconds(200));
+
+        Assert.Equal(snapshotColor, themeManager.GetCurrentColors()[ThemeColorKey.Grid]);
+        vm.Dispose();
+    }
+
+    [AvaloniaFact]
+    public async Task RapidChangesWithin75ms_CoalesceToTrailingUpdateAfter75msWindow()
+    {
+        var themeManager = new ThemeManager();
+        var vm = new ThemeSettingsViewModel(themeManager);
+        var first = IndicatorColor.FromUInt(0xFF123456);
+        var trailing = IndicatorColor.FromUInt(0xFF654321);
+
+        vm.GridColor = first;    // leading immediate
+        vm.GridColor = trailing; // scheduled for 75ms
+        await PumpUiThread(TimeSpan.FromMilliseconds(20));
+        // Still within 75ms debounce window -> trailing has not yet fired
+        Assert.Equal(first, themeManager.GetCurrentColors()[ThemeColorKey.Grid]);
+
+        await PumpUiThread(TimeSpan.FromMilliseconds(200));
+        Assert.Equal(trailing, themeManager.GetCurrentColors()[ThemeColorKey.Grid]);
+        vm.Dispose();
+    }
 }

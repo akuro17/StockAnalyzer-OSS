@@ -33,15 +33,18 @@ public sealed class MarketBreadthSeriesProviderTests
     private sealed class StubGroupResolver : ITickerGroupResolver
     {
         private IReadOnlyList<string> _symbols;
+        private readonly Func<Exception>? _savedExceptionFactory;
 
         public int ResolveCallCount { get; private set; }
+        public int ResolveSavedCallCount { get; private set; }
 
         /// <summary>Replaces the members the next resolution returns (the saved workspace was edited).</summary>
         public void SetSymbols(IReadOnlyList<string> symbols) => _symbols = symbols;
 
-        public StubGroupResolver(IReadOnlyList<string> symbols)
+        public StubGroupResolver(IReadOnlyList<string> symbols, Func<Exception>? savedExceptionFactory = null)
         {
             _symbols = symbols;
+            _savedExceptionFactory = savedExceptionFactory;
         }
 
         public Task<GroupMembers> ResolveAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default)
@@ -53,6 +56,18 @@ public sealed class MarketBreadthSeriesProviderTests
                 UnregisteredCount: 0,
                 UnknownRuleFields: Array.Empty<string>(),
                 Kind: TickerGroupKind.Watchlist));
+        }
+
+        public Task<GroupMembers> ResolveSavedAsync(Guid groupId, int maxFilterEvaluationSymbols, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ResolveSavedCallCount++;
+            if (_savedExceptionFactory is not null)
+            {
+                throw _savedExceptionFactory();
+            }
+
+            return ResolveAsync(groupId, maxFilterEvaluationSymbols, cancellationToken);
         }
     }
 
@@ -392,6 +407,31 @@ public sealed class MarketBreadthSeriesProviderTests
         var warning = Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
         Assert.Contains("3", warning.Message);
         Assert.Contains(nameof(InvalidOperationException), warning.Message);
+    }
+
+    [Fact]
+    public async Task GetAsync_WhenSavedFilterIsInvalid_UsesResolveSavedAsyncLogsWarningAndReturnsNull()
+    {
+        var filterId = Guid.NewGuid();
+        var refusal = StockAnalyzer.Core.Services.Watchlist.FilterRuleValidator.AdmitSaved(
+            filterId,
+            "Invalid Filter",
+            new[] { new StockAnalyzer.Core.Models.Settings.FilterRule { Field = "NonExistentColumn", Operator = ">", Value = "50" } })
+            .Refusal!;
+        var resolver = new StubGroupResolver(
+            Array.Empty<string>(),
+            () => new InvalidSavedTickerGroupException(refusal));
+        var dataService = new StubDataService(new Dictionary<(string, TimeFrame), IReadOnlyList<CandleData>>());
+        var logger = new CapturingLogger<MarketBreadthSeriesProvider>();
+        var provider = new MarketBreadthSeriesProvider(resolver, dataService, logger: logger);
+
+        MarketBreadthResult? result = await provider.GetAsync(filterId, TimeFrame.D1, new MarketBreadthParameters());
+
+        Assert.Null(result);
+        Assert.Equal(1, resolver.ResolveSavedCallCount);
+        Assert.Equal(0, dataService.LoadCallCount);
+        var warning = Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains(nameof(InvalidSavedTickerGroupException), warning.Message);
     }
 
     [Fact]

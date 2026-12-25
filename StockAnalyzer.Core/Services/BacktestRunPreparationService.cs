@@ -14,6 +14,7 @@ using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Services.Backtest.Evaluation;
 using StockAnalyzer.Core.Services.Backtest.Reporting;
+using StockAnalyzer.Core.Services.Screener;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -105,7 +106,7 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
     public Task<PreparedBacktestRun> PrepareAsync(BacktestRunSnapshot snapshot, BacktestBarCache sharedBars, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sharedBars);
-        return PrepareCoreAsync(snapshot, (symbol, frame) => sharedBars.GetOrLoadAsync(symbol, frame, () => LoadStoredBarsAsync(symbol, frame)), cancellationToken);
+        return PrepareCoreAsync(snapshot, (symbol, frame) => sharedBars.GetOrLoadAsync(symbol, frame, () => LoadStoredBarsAsync(symbol, frame)), cancellationToken, sharedBars);
     }
 
     private Task<IReadOnlyList<CandleData>> LoadStoredBarsAsync(string symbol, TimeFrame frame)
@@ -114,7 +115,8 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
     private async Task<PreparedBacktestRun> PrepareCoreAsync(
         BacktestRunSnapshot snapshot,
         Func<string, TimeFrame, Task<IReadOnlyList<CandleData>>> loadBars,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        BacktestBarCache? sharedBars = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (snapshot.Configuration.ExecutionModel == ExecutionModel.StrictEvidence)
@@ -131,25 +133,6 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        IReadOnlyList<CandleData> raw = await loadBars(snapshot.Symbol, snapshot.Frame).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        ImmutableArray<CandleData> rawBars = ImmutableArray.CreateRange(raw);
-        _ = new BacktestInput(
-            rawBars,
-            snapshot.Symbol,
-            snapshot.Frame,
-            BacktestInput.CurrentDataVersion,
-            snapshot.EvaluationStartUtc,
-            snapshot.EvaluationEndUtc,
-            0,
-            0);
-
-        (ImmutableArray<CandleData> bars, int evaluationStartIndex) = BuildEvaluationWindow(
-            rawBars,
-            snapshot.EvaluationStartUtc,
-            snapshot.EvaluationEndUtc);
-
         IBacktestStrategy strategy;
         BacktestStrategySpecification strategySpecification;
         IReadOnlyList<StrategyIndicatorRequest> activeRequests;
@@ -183,7 +166,33 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
             .Select(request => request.Frame!.Value)
             .ToHashSet();
 
-        if (snapshot.Configuration.ExecutionModel == ExecutionModel.YFinanceApproximate && foreignFrames.Count > 0)
+        bool rejectsForeignFrame = snapshot.Configuration.ExecutionModel == ExecutionModel.YFinanceApproximate && foreignFrames.Count > 0;
+        if (rejectsForeignFrame && activeRequests.Any(request => ScreenerIndicatorEligibility.IsTwoTickerType(request.Type)))
+        {
+            throw new YFinanceApproximateSourceUnavailableException();
+        }
+
+        IReadOnlyList<CandleData> raw = await loadBars(snapshot.Symbol, snapshot.Frame).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        ImmutableArray<CandleData> rawBars = ImmutableArray.CreateRange(raw);
+        _ = new BacktestInput(
+            rawBars,
+            snapshot.Symbol,
+            snapshot.Frame,
+            BacktestInput.CurrentDataVersion,
+            snapshot.EvaluationStartUtc,
+            snapshot.EvaluationEndUtc,
+            0,
+            0);
+
+        (ImmutableArray<CandleData> bars, int evaluationStartIndex) = BuildEvaluationWindow(
+            rawBars,
+            snapshot.EvaluationStartUtc,
+            snapshot.EvaluationEndUtc);
+
+        // A single-symbol run keeps its existing primary validation before refusing foreign data.
+        if (rejectsForeignFrame)
         {
             throw new YFinanceApproximateSourceUnavailableException();
         }
@@ -207,6 +216,9 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
             loadBars,
             cancellationToken).ConfigureAwait(false);
 
+        if (sharedBars is not null && comparisonData is not null && activeRequests.Any(BacktestComparisonRequests.IsNamedPeriod))
+            comparisonData = sharedBars.ShareComparisonPeriods(comparisonData, snapshot.EvaluationEndUtc);
+
         var input = new BacktestInput(
             bars,
             snapshot.Symbol,
@@ -217,7 +229,8 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
             evaluationStartIndex,
             evaluationStartIndex,
             additionalBars,
-            comparisonData);
+            comparisonData)
+        { CanonicalDailyPrepared = snapshot.Frame == TimeFrame.D1 };
 
         int? builtInPeriods = BacktestReportDefaults.BuiltIn.AnnualPeriodsByFrame.TryGetValue(snapshot.Frame, out int builtInValue)
             ? builtInValue

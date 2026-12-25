@@ -219,6 +219,9 @@ public static class ScreenerComparisonSymbols
     /// a condition of any other type needs nothing. A side without a comparison symbol (Price vs Volume) names nothing. Called once per scan, never per symbol.
     /// </summary>
     public static ScreenerComparisonRequirement Inspect(IScreeningCondition? condition)
+        => Inspect(ActiveSides(condition));
+
+    internal static List<ScreenerIndicatorSideConfig?> ActiveSides(IScreeningCondition? condition)
     {
         var sides = new List<ScreenerIndicatorSideConfig?>();
         switch (condition)
@@ -231,7 +234,7 @@ public static class ScreenerComparisonSymbols
                 break;
         }
 
-        return Inspect(sides);
+        return sides;
     }
 
     /// <summary>

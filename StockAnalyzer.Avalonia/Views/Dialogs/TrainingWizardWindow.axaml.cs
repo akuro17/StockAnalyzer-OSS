@@ -25,6 +25,11 @@ public partial class TrainingWizardWindow : Window
         BeginMoveDrag(e);
     }
 
+    private void OnCloseClick(object? sender, RoutedEventArgs e)
+    {
+        Close();
+    }
+
     // async void: an exception leaving this handler would be raised on the UI synchronization context and end the process,
     // so the whole body is guarded (AsyncVoidHandlerGuardTests enforces this for every async void method).
     private async void OnBrowseManifestClick(object? sender, RoutedEventArgs e)

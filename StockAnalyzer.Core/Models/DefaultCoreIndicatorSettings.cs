@@ -10,6 +10,7 @@ using StockAnalyzer.Core.Models.Indicators.Trend;
 using StockAnalyzer.Core.Models.Indicators.Volume;
 using StockAnalyzer.Core.Models.Indicators.Volatility;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Rendering;
 
 namespace StockAnalyzer.Core.Models;
 
@@ -2419,6 +2420,21 @@ public static class DefaultCoreIndicatorSettings
             defaults.Add(CreatePatternFlag(spec));
         }
 
+        defaults.Add(new Indicators.Ohlcv.CoreThrustContinuityIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreConfirmedLegsIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreOscillatorConfirmationIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreGapRecoveryIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreReturnHistogramIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreBreakoutPersistenceIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreResidualChannelIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreCausalHaarIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreCalendarReturnsIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreSwingChannelIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreFibonacciMapIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreGannMapIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreRangeImpulseIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreBoundaryBreakoutIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreLiquidityMapIndicator().GetDefaultSettings());
         return defaults;
     }
 
@@ -2505,6 +2521,7 @@ public static class DefaultCoreIndicatorSettings
         // indicator's output is part of a chain and stays on the chart's frame. Being READ by another indicator is a list-level fact and is
         // handled by WorkspaceSettingsNormalizer, which also reports the resets.
         if (indicator.Timeframe != IndicatorTimeframe.SameAsChart
+            && !(indicator.TypeEnum is { } dailyType && IndicatorTimeframePolicy.RequiresCanonicalDaily(dailyType))
             && (!Enum.IsDefined(indicator.Timeframe)
                 || indicator.TypeEnum is not { } timeframeType
                 || !IndicatorTimeframePolicy.SupportsIndicatorTimeframe(timeframeType, indicator.ParameterObject)
@@ -2591,6 +2608,22 @@ public static class DefaultCoreIndicatorSettings
         }
         else
         {
+            if (indicator.TypeEnum == IndicatorType.BoundaryBreakout)
+            {
+                // Keep the old Shape row dormant. Inherit its visibility only for missing colors.
+                var legacy = indicator.SeriesColors.FirstOrDefault(sc => SeriesRenderStyleCatalog.AreSeriesNamesEquivalent(
+                    indicator.TypeEnum, sc.Name, nameof(Indicators.Ohlcv.CoreBoundaryBreakoutIndicator.Shape)));
+                foreach (var standard in defaultSettings.SeriesColors)
+                {
+                    if (SeriesRenderStyleCatalog.FindSeriesConfig(indicator, standard.Name) != null ||
+                        indicator.SeriesColors.Any(sc => SeriesRenderStyleCatalog.AreSeriesNamesEquivalent(
+                            indicator.TypeEnum, sc.Name, standard.Name))) continue;
+                    var added = standard.Duplicate();
+                    if (legacy != null) added.IsVisible = legacy.IsVisible;
+                    indicator.SeriesColors.Add(added);
+                }
+            }
+
             // Auto-heal updated DisplayNames for standard series configs (e.g., "FFT Cycle Period" -> "FFT Cycle")
             foreach (var defaultSc in defaultSettings.SeriesColors)
             {

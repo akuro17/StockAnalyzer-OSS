@@ -204,13 +204,13 @@
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8"
                       IsVisible="{Binding HasRiskMetrics}"
                       AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.RiskMetricsHeader}">
-            <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="6,2">
+            <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="8,4">
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <TextBlock Classes="diagnostic" Text="{l:Localize Rl.RiskMetrics.Return}" VerticalAlignment="Center" />
                 <TextBlock Classes="value" Text="{Binding CumulativeReturnDisplay}" FontWeight="Bold" VerticalAlignment="Center" />
               </StackPanel>
             </Border>
-            <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="6,2">
+            <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="8,4">
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <TextBlock Classes="diagnostic" Text="{l:Localize Rl.RiskMetrics.MaxDrawdown}" VerticalAlignment="Center" />
                 <TextBlock Classes="value" Text="{Binding MaxDrawdownDisplay}" FontWeight="Bold" VerticalAlignment="Center" />
@@ -256,7 +256,7 @@
                                    AutomationProperties.Name="{l:Localize Rl.Symbol}">
                     <AutoCompleteBox.ItemTemplate>
                       <DataTemplate>
-                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,2">
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,4">
                           <TextBlock Classes="value" Text="{Binding}"
                                      FontWeight="Bold"
                                      Foreground="{DynamicResource Brush.Semantic.Success}"
@@ -264,11 +264,11 @@
                           <TextBlock Classes="diagnostic" Grid.Column="1" Text="{l:Localize AddTicker_SymbolSeparator}" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center" />
                           <TextBlock Classes="diagnostic" Grid.Column="2" Text="{l:Localize AddTicker_SymbolDescription}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" />
 
-                          <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,1" CornerRadius="2" Margin="6,0">
+                          <Border Grid.Column="3" Background="{DynamicResource Brush.Background.Primary}" Padding="4,0" CornerRadius="4" Margin="8,0">
                             <TextBlock Classes="diagnostic" Text="{l:Localize AddTicker_MarketLabel}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}" FontWeight="Bold" />
                           </Border>
 
-                          <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2">
+                          <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4">
                             <Path Data="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z" 
                                   Fill="{DynamicResource Brush.Semantic.Success}" Width="10" Height="10" Stretch="Uniform" VerticalAlignment="Center" />
                             <TextBlock Classes="diagnostic" Text="{l:Localize AddTicker_ValidLabel}" Foreground="{DynamicResource Brush.Semantic.Success}" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center" />
@@ -395,7 +395,7 @@
               <!-- Row 2: Trial run (left) | Storage Mode (right) -->
               <Grid ColumnDefinitions="*,*" ColumnSpacing="{x:Static ui:RlUiLayout.ColumnSpacing}" IsEnabled="{Binding Editable}">
                 <!-- Col 0: Trial run -->
-                <CheckBox Grid.Column="0" VerticalAlignment="Bottom" Margin="0,0,0,2"
+                <CheckBox Grid.Column="0" VerticalAlignment="Bottom" Margin="0,0,0,4"
                           Content="{l:Localize Rl.Smoke}"
                           IsChecked="{Binding SmokeOnly}"
                           AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.Smoke}" />
@@ -451,7 +451,7 @@
                   <!-- Checkpoint Status Badge -->
                   <Border Background="{DynamicResource CardBackground}" CornerRadius="4" Padding="8,4" HorizontalAlignment="Stretch"
                           AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.CheckpointStatusBadge}">
-                    <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="6,2" HorizontalAlignment="Left">
+                    <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="4" Padding="8,4" HorizontalAlignment="Left">
                       <TextBlock Classes="diagnostic" FontWeight="SemiBold" Text="{Binding CheckpointStatusBadgeDisplay}" VerticalAlignment="Center" />
                     </Border>
                   </Border>
@@ -551,18 +551,18 @@
                 <Expander.Header>
                   <TextBlock Classes="label" FontWeight="SemiBold" Text="{l:Localize Rl.Ui.GenerationComparison.Title}" />
                 </Expander.Header>
-                <StackPanel Spacing="6" Margin="0,6,0,0">
+                <StackPanel Spacing="8" Margin="0,8,0,0">
                   <TextBlock Classes="diagnostic" Text="{Binding GenerationComparisonSummary}" TextWrapping="Wrap" />
                   <ItemsControl ItemsSource="{Binding GenerationScatterPoints}">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RlGenerationScatterPoint">
-                        <Border Background="{DynamicResource CardBackground}" CornerRadius="4" Padding="8,4" Margin="0,2">
+                        <Border Background="{DynamicResource CardBackground}" CornerRadius="4" Padding="8,4" Margin="0,4">
                           <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="12">
                             <TextBlock Classes="value" Text="{Binding ModelId}" TextTrimming="CharacterEllipsis" FontWeight="{Binding SelectionFontWeight}" />
                             <TextBlock Grid.Column="1" Classes="diagnostic" Text="{Binding ValidationDisplay}" />
                             <TextBlock Grid.Column="2" Classes="value" Text="{Binding OosDisplay}" />
                             <TextBlock Grid.Column="3" Classes="diagnostic" Text="{Binding OverfitGapDisplay}" ToolTip.Tip="{l:Localize Rl.Ui.GenerationComparison.GapTip}" />
-                            <Border Grid.Column="4" Background="{Binding QualityBadgeColor}" CornerRadius="3" Padding="6,1">
+                            <Border Grid.Column="4" Background="{Binding QualityBadgeColor}" CornerRadius="4" Padding="8,0">
                               <TextBlock Classes="diagnostic" Foreground="White" Text="{Binding QualityBadge}" />
                             </Border>
                           </Grid>
@@ -591,7 +591,7 @@
               <ItemsControl ItemsSource="{Binding FixedConditions}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:RlNamedValue">
-                    <Grid Margin="0,2">
+                    <Grid Margin="0,4">
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="RlFieldLabel" />
                         <ColumnDefinition Width="*" />
@@ -605,7 +605,7 @@
               <ItemsControl ItemsSource="{Binding VerificationFacts}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.Disclosure}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:RlNamedValue">
-                    <Grid Margin="0,2">
+                    <Grid Margin="0,4">
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="RlFieldLabel" />
                         <ColumnDefinition Width="*" />
@@ -682,7 +682,7 @@
                 <StackPanel IsVisible="{Binding StorageAvailable}" Spacing="{x:Static ui:RlUiLayout.FieldGap}">
                   <Button Classes="action" Content="{l:Localize Rl.Storage.Inspect}" Command="{Binding InspectArtifactsCommand}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.StorageInspect}" IsEnabled="{Binding CanInspectArtifacts}" HorizontalAlignment="Left" />
                   <TextBlock Classes="diagnostic" Text="{Binding StorageDisplay}" TextWrapping="Wrap" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.StorageSummary}" />
-                  <ScrollViewer MaxHeight="{x:Static ui:RlUiConstants.EvaluationMaximumHeight}" IsVisible="{Binding HasArtifacts}">
+                  <ScrollViewer AllowAutoHide="False" MaxHeight="{x:Static ui:RlUiConstants.EvaluationMaximumHeight}" IsVisible="{Binding HasArtifacts}">
                     <ItemsControl ItemsSource="{Binding ArtifactRows}" AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.StorageEntries}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:RlTrainingDialogViewModel+ArtifactRow">
@@ -696,7 +696,7 @@
                   <TextBlock Classes="diagnostic" Text="{Binding ArtifactsDisplay}" />
                 </StackPanel>
                 <StackPanel IsVisible="{Binding RecoveryAvailable}" Spacing="{x:Static ui:RlUiLayout.FieldGap}">
-                  <Border Background="{DynamicResource CardBackground}" CornerRadius="4" Padding="6,2" HorizontalAlignment="Left"
+                  <Border Background="{DynamicResource CardBackground}" CornerRadius="4" Padding="8,4" HorizontalAlignment="Left"
                           AutomationProperties.AutomationId="{x:Static ui:RlUiConstants.RecoveryStatusBadge}">
                     <TextBlock Classes="diagnostic" FontWeight="SemiBold" Text="{Binding RecoveryStatusBadgeDisplay}" />
                   </Border>

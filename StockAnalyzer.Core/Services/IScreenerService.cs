@@ -10,6 +10,12 @@ namespace StockAnalyzer.Core.Services;
 
 public interface IScreenerService
 {
+    /// <summary>GUI mixed-frame comparison scan with values from the same target and comparison windows.</summary>
+    Task<ScreenerComparisonFrameResult> ScreenWithComparisonFramesAsync(
+        List<string> symbols, IScreeningCondition condition, bool completeBarsOnly,
+        Models.Screener.IScreenerEvaluationContext? evaluationContext, IProgress<int> progress, CancellationToken ct)
+        => throw new NotSupportedException($"{GetType().Name} cannot supply comparison data on side frames.");
+
     Task<List<string>> ScreenAsync(
         ScreeningCriteria criteria,
         IProgress<int> progress,

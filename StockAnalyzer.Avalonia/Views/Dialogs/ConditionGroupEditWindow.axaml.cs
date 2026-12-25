@@ -11,6 +11,7 @@ public partial class ConditionGroupEditWindow : Window
     public ConditionGroupEditWindow()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
     }
 
     private void InitializeComponent()

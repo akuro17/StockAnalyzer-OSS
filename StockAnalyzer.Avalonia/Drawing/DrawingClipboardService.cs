@@ -256,6 +256,7 @@ public static class DrawingClipboardService
                 PerformPaste();
             }
 
+            viewModel.RefreshRelativePerformanceLineDrawingsAsync();
             return true;
         }
 
@@ -393,5 +394,7 @@ public static class DrawingClipboardService
         {
             PerformDuplicate();
         }
+
+        viewModel.RefreshRelativePerformanceLineDrawingsAsync();
     }
 }

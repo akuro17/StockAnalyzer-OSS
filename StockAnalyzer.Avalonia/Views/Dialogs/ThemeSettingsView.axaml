@@ -19,7 +19,7 @@
         <vm:ThemeSettingsViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
             
             <!-- Section: Preset Selection & Custom Themes (2-Column Layout) -->
@@ -55,7 +55,7 @@
                         </StackPanel>
 
                         <!-- Vertical Divider -->
-                        <Separator Grid.Column="1" Background="{DynamicResource Brush.Border.Primary}" Width="1" VerticalAlignment="Stretch" Margin="0,2"/>
+                        <Separator Grid.Column="1" Background="{DynamicResource Brush.Border.Primary}" Width="1" VerticalAlignment="Stretch" Margin="0,4"/>
 
                         <!-- Right Column: Custom Themes -->
                         <StackPanel Grid.Column="2" Spacing="12" Margin="16,0,0,0">
@@ -72,7 +72,7 @@
                                         <KeyBinding Gesture="Enter" Command="{Binding SaveCustomThemeCommand}"/>
                                     </TextBox.KeyBindings>
                                 </TextBox>
-                                <Button Grid.Column="1" Command="{Binding SaveCustomThemeCommand}"
+                                <Button Grid.Column="1" Classes="ThemeActionBtn" Command="{Binding SaveCustomThemeCommand}"
                                         Height="36" Width="36"
                                         Padding="0"
                                         HorizontalContentAlignment="Center"
@@ -81,10 +81,10 @@
                                         Foreground="{DynamicResource Brush.Button.Text}"
                                         ToolTip.Tip="{l:Localize Settings_Theme_SaveThemeTooltip}">
                                     <Button.Styles>
-                                        <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                        <Style Selector="Button.ThemeActionBtn:pointerover /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                         </Style>
-                                        <Style Selector="Button:pressed /template/ ContentPresenter">
+                                        <Style Selector="Button.ThemeActionBtn:pressed /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                         </Style>
                                     </Button.Styles>
@@ -102,11 +102,12 @@
                                      CornerRadius="4">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid ColumnDefinitions="*, Auto, Auto" Margin="4,2">
+                                        <Grid ColumnDefinitions="*, Auto, Auto" Margin="4">
                                             <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="{DynamicResource DetailFontSize}" FontWeight="Medium"/>
                                             
                                             <!-- Apply Button -->
                                             <Button Grid.Column="1"
+                                                    Classes="ThemeActionBtn"
                                                     Command="{Binding $parent[ListBox].((vm:ThemeSettingsViewModel)DataContext).ApplyCustomThemeCommand}"
                                                     CommandParameter="{Binding}"
                                                     Height="28" Width="28"
@@ -118,10 +119,10 @@
                                                     Foreground="{DynamicResource Brush.Button.Text}"
                                                     ToolTip.Tip="{l:Localize Settings_Theme_ApplyThemeTooltip}">
                                                 <Button.Styles>
-                                                    <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                                    <Style Selector="Button.ThemeActionBtn:pointerover /template/ ContentPresenter">
                                                         <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                                     </Style>
-                                                    <Style Selector="Button:pressed /template/ ContentPresenter">
+                                                    <Style Selector="Button.ThemeActionBtn:pressed /template/ ContentPresenter">
                                                         <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                                     </Style>
                                                 </Button.Styles>
@@ -130,6 +131,7 @@
 
                                             <!-- Delete Button -->
                                             <Button Grid.Column="2"
+                                                    Classes="ThemeActionBtn"
                                                     Command="{Binding $parent[ListBox].((vm:ThemeSettingsViewModel)DataContext).DeleteCustomThemeCommand}"
                                                     CommandParameter="{Binding}"
                                                     Height="28" Width="28"
@@ -140,10 +142,10 @@
                                                     Foreground="{DynamicResource Brush.Button.Text}"
                                                     ToolTip.Tip="{l:Localize Settings_Theme_DeleteThemeTooltip}">
                                                 <Button.Styles>
-                                                    <Style Selector="Button:pointerover /template/ ContentPresenter">
+                                                    <Style Selector="Button.ThemeActionBtn:pointerover /template/ ContentPresenter">
                                                         <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
                                                     </Style>
-                                                    <Style Selector="Button:pressed /template/ ContentPresenter">
+                                                    <Style Selector="Button.ThemeActionBtn:pressed /template/ ContentPresenter">
                                                         <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
                                                     </Style>
                                                 </Button.Styles>

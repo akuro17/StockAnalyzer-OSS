@@ -14,6 +14,7 @@ public partial class ColumnChooserWindow : Window
     public ColumnChooserWindow()
     {
         InitializeComponent();
+        Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
 #if DEBUG
         this.AttachDevTools();
 #endif

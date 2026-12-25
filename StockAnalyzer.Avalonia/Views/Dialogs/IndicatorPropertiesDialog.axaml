@@ -32,10 +32,10 @@
         <!-- Header -->
         <TextBlock Grid.Row="0" 
                    Text="{Binding EditingSettings.DisplayName}" 
-                   FontSize="18" 
+                   FontSize="{DynamicResource TitleFontSize}"
                    FontWeight="Bold" 
                    Foreground="{DynamicResource Brush.Text.Primary}"
-                   Margin="0,0,0,15"/>
+                   Margin="0,0,0,16"/>
 
         <!-- Main Content -->
         <ScrollViewer Grid.Row="1"
@@ -48,7 +48,7 @@
 
                 
                 <!-- Basic Settings -->
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <CheckBox Content="{l:Localize Check_EnableIndicator}" 
                               IsChecked="{Binding EditingSettings.IsEnabled, Mode=TwoWay}"/>
                     
@@ -65,13 +65,13 @@
                 <!-- Input Series (Price Type & Chained Indicators) -->
                 <Border BorderBrush="{DynamicResource Brush.Border.Primary}" 
                         BorderThickness="0,1,0,0" 
-                        Padding="0,15,0,0">
-                    <StackPanel Spacing="10">
+                        Padding="0,16,0,0">
+                    <StackPanel Spacing="12">
                         <TextBlock Text="{l:Localize Label_InputSeries}" 
                                    FontWeight="SemiBold" 
                                    Foreground="{DynamicResource Brush.Text.Primary}"/>
                         <!-- Price Type & Base Indicator (hidden for VolumeProfile) -->
-                        <StackPanel IsVisible="{Binding ShowPriceTypeAndSourceIndicator}" Spacing="10">
+                        <StackPanel IsVisible="{Binding ShowPriceTypeAndSourceIndicator}" Spacing="12">
                             <!-- Price Type -->
                             <DockPanel>
                                 <TextBlock Text="{l:Localize Label_PriceTypeColon}" 
@@ -97,7 +97,7 @@
                                         Command="{Binding OpenSourceIndicatorSettingsCommand}"
                                         Theme="{DynamicResource SecondaryButtonStyle}"
                                         Width="30" Height="30" Padding="0"
-                                        Margin="6,0,0,0"
+                                        Margin="8,0,0,0"
                                         ToolTip.Tip="{l:Localize Label_SourceIndicatorRegistration}"
                                         VerticalAlignment="Center">
                                     <PathIcon Data="{StaticResource SettingsSvgIconData}" Width="14" Height="14" Foreground="{DynamicResource Brush.Text.Primary}"/>
@@ -136,8 +136,8 @@
                 <!-- Dynamic Parameters -->
                 <Border BorderBrush="{DynamicResource Brush.Border.Primary}"
                         BorderThickness="0,1,0,0"
-                        Padding="0,15,0,0">
-                    <StackPanel Spacing="10">
+                        Padding="0,16,0,0">
+                    <StackPanel Spacing="12">
                         <TextBlock Text="{l:Localize Label_Parameters}"
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Text.Primary}"/>
@@ -152,7 +152,7 @@
                                     Command="{Binding OpenDynamicPeriodDriverSettingsCommand}"
                                     Theme="{DynamicResource SecondaryButtonStyle}"
                                     Width="30" Height="30" Padding="0"
-                                    Margin="6,0,0,0"
+                                    Margin="8,0,0,0"
                                     ToolTip.Tip="{l:Localize Label_DynamicPeriodDriverRegistration}"
                                     VerticalAlignment="Center">
                                 <PathIcon Data="{StaticResource SettingsSvgIconData}" Width="14" Height="14" Foreground="{DynamicResource Brush.Text.Primary}"/>
@@ -179,14 +179,14 @@
                 <!-- Appearance Settings -->
                 <Border BorderBrush="{DynamicResource Brush.Border.Primary}" 
                         BorderThickness="0,1,0,0" 
-                        Padding="0,15,0,0">
-                    <StackPanel Spacing="10">
+                        Padding="0,16,0,0">
+                    <StackPanel Spacing="12">
                         <TextBlock Text="{l:Localize Label_ColorSettings}" 
                                    FontWeight="SemiBold" 
                                    Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                         <!-- Simple Color Settings -->
-                        <StackPanel Spacing="10" 
+                        <StackPanel Spacing="12"
                                     IsVisible="{Binding EditingSettings.SeriesColors.Count, Converter={x:Static converters:NumericalConverters.IsEqualToZero}}">
                             
                             <Grid ColumnDefinitions="150, Auto, Auto, *">
@@ -271,7 +271,7 @@
                                             IsSnapToTickEnabled="True" 
                                             VerticalAlignment="Center"/>
                                     <TextBox Text="{Binding #ThicknessSlider.Value, Mode=TwoWay, StringFormat={}{0:F1}}"
-                                             Width="40" Margin="10,0,0,0" VerticalAlignment="Center" TextAlignment="Center"/>
+                                             Width="40" Margin="12,0,0,0" VerticalAlignment="Center" TextAlignment="Center"/>
                                 </StackPanel>
                             </DockPanel>
 
@@ -287,7 +287,7 @@
                                             IsSnapToTickEnabled="True" 
                                             VerticalAlignment="Center"/>
                                     <TextBox Text="{Binding #OffsetSlider.Value, Mode=TwoWay}" 
-                                             Width="40" Margin="10,0,0,0" VerticalAlignment="Center" TextAlignment="Center"/>
+                                             Width="40" Margin="12,0,0,0" VerticalAlignment="Center" TextAlignment="Center"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
@@ -298,7 +298,7 @@
                                       IsVisible="{Binding EditingSettings.SeriesColors.Count, Converter={x:Static converters:NumericalConverters.IsGreaterThanZero}}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:ActiveSeriesStyleRow">
-                                    <Grid Name="MultiSeriesRowGrid" ColumnDefinitions="150, Auto, Auto, *" Margin="0,5">
+                                    <Grid Name="MultiSeriesRowGrid" ColumnDefinitions="150, Auto, Auto, *" Margin="0,4">
                                         <TextBlock Grid.Column="0"
                                                    Text="{Binding DisplayName}"
                                                    VerticalAlignment="Center"
@@ -357,7 +357,7 @@
                                         IsSnapToTickEnabled="True"
                                         VerticalAlignment="Center"/>
                                 <TextBox Text="{Binding #DotSizeSlider.Value, Mode=TwoWay, StringFormat={}{0:F1}}"
-                                         Width="40" Margin="10,0,0,0" VerticalAlignment="Center" TextAlignment="Center"/>
+                                         Width="40" Margin="12,0,0,0" VerticalAlignment="Center" TextAlignment="Center"/>
                             </StackPanel>
                         </DockPanel>
 
@@ -367,8 +367,8 @@
                 <!-- Layout / Misc Settings -->
                 <Border BorderBrush="{DynamicResource Brush.Border.Primary}" 
                         BorderThickness="0,1,0,0" 
-                        Padding="0,15,0,0">
-                    <StackPanel Spacing="10">
+                        Padding="0,16,0,0">
+                    <StackPanel Spacing="12">
                         <TextBlock Text="{l:Localize Label_OverlayPanel}" 
                                    Foreground="{DynamicResource Brush.Text.Primary}" 
                                    FontWeight="SemiBold"
@@ -402,29 +402,41 @@
         <Border Grid.Row="2" 
                 BorderBrush="{DynamicResource Brush.Border.Primary}" 
                 BorderThickness="0,1,0,0" 
-                Padding="0,15,0,0"
-                Margin="0,10,0,0">
+                Padding="0,16,0,0"
+                Margin="0,12,0,0">
             <Grid ColumnDefinitions="Auto,*">
                 <Button Grid.Column="0"
                         Content="{l:Localize Btn_Reset}" 
                         Command="{Binding ResetCommand}"
-                        Theme="{StaticResource SecondaryButtonStyle}"/>
+                        Theme="{DynamicResource SecondaryButtonStyle}"
+                        MinHeight="36"
+                        Padding="12,8"
+                        Margin="0"/>
                 <StackPanel Grid.Column="1"
                             Orientation="Horizontal"
                             HorizontalAlignment="Right"
-                            Spacing="10">
+                            Spacing="12">
                     <Button Content="{l:Localize Btn_OK}"
                             Command="{Binding OkCommand}"
-                            Theme="{StaticResource PrimaryButtonStyle}"
-                            MinWidth="80"/>
+                            Theme="{DynamicResource PrimaryButtonStyle}"
+                            MinWidth="80"
+                            MinHeight="36"
+                            Padding="12,8"
+                            Margin="0"/>
                     <Button Content="{l:Localize Btn_Cancel}"
                             Command="{Binding CancelCommand}"
-                            Theme="{StaticResource SecondaryButtonStyle}"
-                            MinWidth="80"/>
+                            Theme="{DynamicResource SecondaryButtonStyle}"
+                            MinWidth="80"
+                            MinHeight="36"
+                            Padding="12,8"
+                            Margin="0"/>
                     <Button Content="{l:Localize Btn_Apply}"
                             Command="{Binding ApplyCommand}"
-                            Theme="{StaticResource SecondaryButtonStyle}"
-                            MinWidth="80"/>
+                            Theme="{DynamicResource PrimaryButtonStyle}"
+                            MinWidth="80"
+                            MinHeight="36"
+                            Padding="12,8"
+                            Margin="0"/>
                 </StackPanel>
             </Grid>
         </Border>

@@ -81,6 +81,10 @@ public static class BacktestComparisonRequests
     public static string DailyFrameOnlyMessage(IndicatorType type, TimeFrame frame)
         => $"'{type}' compares two symbols and runs on daily bars only; Frame '{frame}' is not allowed.";
 
+    /// <summary>Native D1 backtests support daily, weekly or monthly sides; the legacy bridge has a stricter contract.</summary>
+    public static string UnsupportedSideFrameMessage(IndicatorType type, TimeFrame frame)
+        => $"'{type}' compares two symbols in a daily backtest; side Frame '{frame}' is unsupported. Use D1, W1 or MN1.";
+
     /// <summary>The refusal of a two-symbol indicator in a run whose own bars are not daily.</summary>
     public static string DailyRunRequiredMessage(IndicatorType type) => $"'{type}' compares two symbols and needs a daily (D1) backtest.";
 
@@ -91,7 +95,7 @@ public static class BacktestComparisonRequests
     public static BacktestComparisonRule? FirstSideViolation(IndicatorType type, CoreIndicatorParameterBase? parameters, TimeFrame? frame)
     {
         if (!ScreenerIndicatorEligibility.IsTwoTickerType(type)) return null;
-        if (frame is { } named && named != TimeFrame.D1) return BacktestComparisonRule.DailyFrameOnly;
+        if (frame is { } named && named is not (TimeFrame.D1 or TimeFrame.W1 or TimeFrame.MN1)) return BacktestComparisonRule.DailyFrameOnly;
 
         return NamedSymbol(parameters) is null && !ScreenerComparisonSymbols.IsComparisonSymbolOptional(type)
             ? BacktestComparisonRule.SymbolRequired
@@ -121,7 +125,7 @@ public static class BacktestComparisonRequests
             switch (FirstSideViolation(request.Type, request.Parameters, request.Frame))
             {
                 case BacktestComparisonRule.DailyFrameOnly:
-                    throw new InvalidOperationException($"StrategyIndicatorRequest '{request.Key}': {DailyFrameOnlyMessage(request.Type, request.Frame!.Value)}");
+                    throw new InvalidOperationException($"StrategyIndicatorRequest '{request.Key}': {UnsupportedSideFrameMessage(request.Type, request.Frame!.Value)}");
                 case BacktestComparisonRule.SymbolRequired:
                     throw new InvalidOperationException($"StrategyIndicatorRequest '{request.Key}': {SymbolRequiredMessage(request.Type)}");
             }
@@ -229,6 +233,12 @@ public static class BacktestComparisonRequests
 
         return measured;
     }
+
+    internal static bool IsNamedPeriod(StrategyIndicatorRequest request)
+        => request.Frame is TimeFrame.W1 or TimeFrame.MN1 && SymbolOf(request) is not null;
+
+    public static string DescribeMissingPeriods(BacktestPeriodComparisonCoverage row)
+        => string.Create(CultureInfo.InvariantCulture, $"Comparison data missing: {row.Symbol} ({row.Frame}) has no comparison bar in {row.MissingPeriods} of {row.EvaluationPeriods} evaluated periods.");
 
     /// <summary>How every warning about missing comparison bars begins; the caller appends the counts.</summary>
     public static string MissingBarsPrefix(string symbol) => $"Comparison data missing: {symbol} has no daily bar on ";

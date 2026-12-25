@@ -13,7 +13,7 @@
         Icon="/Assets/avalonia-logo.ico"
         Width="480" Height="280"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
+        CanResize="True"
         ExtendClientAreaToDecorationsHint="True"
         Background="{DynamicResource Brush.Background.Primary}"
         Foreground="{DynamicResource Brush.Text.Primary}">
@@ -40,32 +40,34 @@
         </Border>
 
         <Border Grid.Row="1" Padding="24,16">
-            <StackPanel Spacing="16">
-                <Grid ColumnDefinitions="120,*" IsVisible="{Binding AllowName}">
-                    <TextBlock Grid.Column="0" Text="{l:Localize Label_ConditionGroupName}"
-                               VerticalAlignment="Center" FontWeight="SemiBold" FontSize="{DynamicResource BaseFontSize}"/>
-                    <TextBox Grid.Column="1" Height="32" TabIndex="0"
-                             Text="{Binding Name, Mode=TwoWay}" MaxLength="{Binding MaxNameLength}"
-                             Watermark="{l:Localize ConditionGroup_Name_Watermark}"
-                             FontSize="{DynamicResource BaseFontSize}"
-                             AutomationProperties.AutomationId="ConditionGroup_Name"/>
-                </Grid>
+            <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="16">
+                    <Grid ColumnDefinitions="120,*" IsVisible="{Binding AllowName}">
+                        <TextBlock Grid.Column="0" Text="{l:Localize Label_ConditionGroupName}"
+                                   VerticalAlignment="Center" FontWeight="SemiBold" FontSize="{DynamicResource BaseFontSize}"/>
+                        <TextBox Grid.Column="1" MinHeight="32" TabIndex="0"
+                                 Text="{Binding Name, Mode=TwoWay}" MaxLength="{Binding MaxNameLength}"
+                                 Watermark="{l:Localize ConditionGroup_Name_Watermark}"
+                                 FontSize="{DynamicResource BaseFontSize}"
+                                 AutomationProperties.AutomationId="ConditionGroup_Name"/>
+                    </Grid>
 
-                <Grid ColumnDefinitions="120,*">
-                    <TextBlock Grid.Column="0" Text="{l:Localize Label_LogicalOperator}"
-                               VerticalAlignment="Center" FontWeight="SemiBold" FontSize="{DynamicResource BaseFontSize}"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="16">
-                        <RadioButton GroupName="ConditionGroupOperator" TabIndex="1" Content="{l:Localize Backtest_ConditionTree_And}"
-                                     IsChecked="{Binding IsAndOperator, Mode=TwoWay}"
-                                     FontSize="{DynamicResource BaseFontSize}"
-                                     AutomationProperties.AutomationId="ConditionGroup_Operator_And"/>
-                        <RadioButton GroupName="ConditionGroupOperator" TabIndex="2" Content="{l:Localize Backtest_ConditionTree_Or}"
-                                     IsChecked="{Binding IsOrOperator, Mode=TwoWay}"
-                                     FontSize="{DynamicResource BaseFontSize}"
-                                     AutomationProperties.AutomationId="ConditionGroup_Operator_Or"/>
-                    </StackPanel>
-                </Grid>
-            </StackPanel>
+                    <Grid ColumnDefinitions="120,*">
+                        <TextBlock Grid.Column="0" Text="{l:Localize Label_LogicalOperator}"
+                                   VerticalAlignment="Center" FontWeight="SemiBold" FontSize="{DynamicResource BaseFontSize}"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="16">
+                            <RadioButton GroupName="ConditionGroupOperator" TabIndex="1" Content="{l:Localize Backtest_ConditionTree_And}"
+                                         IsChecked="{Binding IsAndOperator, Mode=TwoWay}"
+                                         FontSize="{DynamicResource BaseFontSize}"
+                                         AutomationProperties.AutomationId="ConditionGroup_Operator_And"/>
+                            <RadioButton GroupName="ConditionGroupOperator" TabIndex="2" Content="{l:Localize Backtest_ConditionTree_Or}"
+                                         IsChecked="{Binding IsOrOperator, Mode=TwoWay}"
+                                         FontSize="{DynamicResource BaseFontSize}"
+                                         AutomationProperties.AutomationId="ConditionGroup_Operator_Or"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <Border Grid.Row="2"
@@ -81,7 +83,6 @@
                         AutomationProperties.AutomationId="ConditionGroup_Ok"/>
                 <Button Content="{l:Localize Btn_Cancel}" Click="OnCancelClick" IsCancel="True" TabIndex="4"
                         Theme="{DynamicResource SecondaryButtonStyle}"
-                        Foreground="{DynamicResource Brush.Text.Inverse}"
                         Width="80" HorizontalContentAlignment="Center"
                         AutomationProperties.AutomationId="ConditionGroup_Cancel"/>
             </StackPanel>

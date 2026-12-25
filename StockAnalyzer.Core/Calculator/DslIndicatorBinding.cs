@@ -94,6 +94,9 @@ public enum DslIndicatorUnit
 
     /// <summary>Dimensionless statistic, Z-score, dB SNR, divergence, or standardized index.</summary>
     Dimensionless,
+
+    /// <summary>Absolute return per unit of traded value (close × volume).</summary>
+    InverseTradedValue,
 }
 
 /// <summary>Execution-budget class of a row. The ops per bar of each class are owned by <see cref="DslIndicatorCostClasses"/>.</summary>

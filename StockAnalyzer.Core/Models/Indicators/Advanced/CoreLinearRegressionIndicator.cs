@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using StockAnalyzer.Core.MathUtils.OhlcvExpansion;
 using StockAnalyzer.Core.Models.Parameters;
 
 namespace StockAnalyzer.Core.Models.Indicators.Advanced;
@@ -37,7 +38,7 @@ public class CoreLinearRegressionIndicator : CoreIndicatorBase
             sumX += j;
             sumX2 += j * j;
         }
-        decimal denom = Period * sumX2 - sumX * sumX;
+        decimal denom = ResidualChannelMath.Denominator(Period, sumX2, sumX);
 
         for (int i = 0; i < candles.Count; i++)
         {
@@ -74,9 +75,8 @@ public class CoreLinearRegressionIndicator : CoreIndicatorBase
             {
                 checked
                 {
-                    decimal slope = (Period * sumXY - sumX * sumY) / denom;
-                    decimal intercept = (sumY - slope * sumX) / Period;
-                    decimal result = slope * (Period - 1) + intercept;
+                    var (slope, intercept) = ResidualChannelMath.Solve(Period, sumX, sumY, sumXY, denom);
+                    decimal result = ResidualChannelMath.At(slope, Period - 1, intercept);
                     _values.Add(result);
                 }
             }

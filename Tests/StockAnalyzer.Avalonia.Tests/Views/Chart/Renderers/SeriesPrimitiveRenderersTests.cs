@@ -1810,6 +1810,33 @@ public sealed class SeriesPrimitiveRenderersTests
     }
 
     [Fact]
+    public void BoundaryBreakout_AllSevenFinalShapesPaintOnlyTheirOwnBarsInOnePanel()
+    {
+        decimal[] closes=[30,10,29,12,22,17,35,10,33,14,24,8,31,6,35,11,32,8,19,40,10,33,11,32,10,15,10,30,12,30,12,16,34,10,11,43,13,
+            0,20,4,19,4,10,10,21,0,20,6,20,6,15,21,23];
+        var bars=closes.Select((v,i)=>new CoreCandleData(Start.AddDays(i),v,v,v,v,10)).ToArray();
+        var indicator=IndicatorFactory.CreateStatic(IndicatorType.BoundaryBreakout);
+        var s=indicator.GetDefaultSettings();s.IsEnabled=true;
+        var result=indicator.Calculate(bars);Assert.True(result.IsSuccessful,result.ErrorMessage);
+        var series=result.SeriesNames.ToDictionary(k=>k,k=>result.GetSeries(k));
+        var tr=MakeTransform(-0.2m,1.2m,bars.Length);
+        using var before=RenderIndicatorViaIndicatorRenderer(s,series,minY:-0.2m,maxY:1.2m,candleCount:bars.Length,isSubWindowContext:true);
+        var hidden=s.SeriesColors.Single(c=>c.Name=="Rectangle");hidden.IsVisible=false;
+        using var after=RenderIndicatorViaIndicatorRenderer(s,series,minY:-0.2m,maxY:1.2m,candleCount:bars.Length,isSubWindowContext:true);
+        var encountered=new HashSet<string>();int y=(int)MathF.Floor(PriceY(tr,0.5m));
+        for(int i=1;i<bars.Length;i++)
+        {
+            var key=s.SeriesColors.SingleOrDefault(c=>series[c.Name][i]==1m);
+            var expected=key==null ? SKColors.Black : new SKColor(key.Color.R,key.Color.G,key.Color.B,key.Color.A);
+            int x=(int)MathF.Floor(BarX(tr,i));
+            Assert.Equal(expected,before.GetPixel(x,y));
+            Assert.Equal(key==hidden ? SKColors.Black : expected,after.GetPixel(x,y));
+            if(key!=null) encountered.Add(key.Name);
+        }
+        Assert.Equal(7,encountered.Count);
+    }
+
+    [Fact]
     public void ColorSettings_HiddenSeries_SkipsPixelsAndExcludesFromYRangeAndCross()
     {
         var candles = MakeCandles(5);

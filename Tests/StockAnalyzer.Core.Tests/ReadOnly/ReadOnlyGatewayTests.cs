@@ -1009,7 +1009,7 @@ public sealed class ReadOnlyGatewayTests : IDisposable
     {
         string[] names = typeof(IReadOnlyMarketDataSource).GetMethods().Select(m => m.Name).ToArray();
 
-        Assert.Equal(new[] { "GetAvailableTickersAsync", "TryGetStoredMetadataAsync", "GetTimeSeriesLastUpdatedAsync" }, names);
+        Assert.Equal(new[] { "GetAvailableTickersAsync", "GetVerifiedRegisteredTickersAsync", "TryGetStoredMetadataAsync", "GetTimeSeriesLastUpdatedAsync" }, names);
     }
 
     [Fact]

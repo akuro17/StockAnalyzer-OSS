@@ -85,7 +85,7 @@ public static class AtomicJsonFile
 
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, StreamBufferSize, useAsync: true))
             {
-                await serializeAsync(stream);
+                await serializeAsync(stream).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -156,7 +156,7 @@ public static class AtomicJsonFile
     public static async Task<T?> LoadAsync<T>(string filePath, JsonSerializerOptions? options = null)
     {
         using var stream = OpenForRead(filePath);
-        return await JsonSerializer.DeserializeAsync<T>(stream, options);
+        return await JsonSerializer.DeserializeAsync<T>(stream, options).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -167,6 +167,6 @@ public static class AtomicJsonFile
     {
         ArgumentNullException.ThrowIfNull(jsonTypeInfo);
         using var stream = OpenForRead(filePath);
-        return await JsonSerializer.DeserializeAsync(stream, jsonTypeInfo);
+        return await JsonSerializer.DeserializeAsync(stream, jsonTypeInfo).ConfigureAwait(false);
     }
 }

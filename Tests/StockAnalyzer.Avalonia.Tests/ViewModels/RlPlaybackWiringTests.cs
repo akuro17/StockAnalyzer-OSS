@@ -33,9 +33,11 @@ public sealed partial class RlUiTests
         Assert.DoesNotContain(SettingsConstants.Categories, c => c.TitleKey == "Settings_RlPlayback");
         Assert.Contains(SettingsConstants.Keys.AIPredictions, keys);
         int backtest = keys.IndexOf(SettingsConstants.Keys.Backtest);
+        int pairResearch = keys.IndexOf(SettingsConstants.Keys.PairResearch);
         int mcpServer = keys.IndexOf(SettingsConstants.Keys.McpServer);
         int trainingWizard = keys.IndexOf(SettingsConstants.Keys.TrainingWizard);
-        Assert.Equal(backtest + 1, mcpServer);
+        Assert.Equal(backtest + 1, pairResearch);
+        Assert.Equal(pairResearch + 1, mcpServer);
         Assert.Equal(mcpServer + 1, trainingWizard);
     }
 

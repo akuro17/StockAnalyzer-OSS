@@ -17,7 +17,7 @@
         <vm:AIPredictionsSettingsViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <!-- ONNX Environment & Dependencies: an action that takes effect when pressed (not saved or reverted with Apply/Cancel) -->
@@ -117,7 +117,7 @@
             <Border Background="{DynamicResource Brush.Background.Secondary}"
                     BorderBrush="{DynamicResource Brush.Border.Primary}"
                     BorderThickness="1" CornerRadius="8" Padding="16">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <TextBlock Text="{l:Localize Settings_AIPredictions_ModelsPointer_Title}" FontWeight="Bold"/>
                     <TextBlock Text="{l:Localize Settings_AIPredictions_ModelsPointer_Description}"
                                FontSize="{DynamicResource HelperFontSize}"

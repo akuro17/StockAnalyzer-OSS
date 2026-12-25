@@ -931,6 +931,8 @@ namespace StockAnalyzer.Avalonia.ViewModels.Dialogs
                 FilterRuleProblemReason.BetweenBoundsInvalid => FormatProblem("FilterSettings_Problem_BetweenBoundsInvalid", Operator),
                 FilterRuleProblemReason.InCompareNotAllowed => FormatProblem("FilterSettings_Problem_InCompareNotAllowed", Operator),
                 FilterRuleProblemReason.InListEmpty => FormatProblem("FilterSettings_Problem_InListEmpty", Operator),
+                FilterRuleProblemReason.NullRule => FormatProblem("FilterSettings_Problem_NullRule"),
+                FilterRuleProblemReason.InvalidAncestry => FormatProblem("FilterSettings_Problem_InvalidAncestry"),
                 _ => problem.Message
             };
         }

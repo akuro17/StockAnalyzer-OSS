@@ -8,6 +8,7 @@ using Xunit.Abstractions;
 
 namespace StockAnalyzer.Core.Tests.Calculator;
 
+[Collection("ChildProcess")]
 [Trait(TestTraits.CategoryKey, TestTraits.Slow)]
 public sealed class IndicatorGoldenComparisonTests
 {

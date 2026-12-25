@@ -22,6 +22,7 @@ using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
+[Collection("ReadOnlyDataRoot")]
 public class TickerBacktestMetricsTests
 {
     // The two real-data backtest tests below (AAPL, Japanese tickers) evaluate the same fixed inputs: a window that does not move with

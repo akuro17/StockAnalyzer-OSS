@@ -476,7 +476,26 @@ public enum IndicatorType
     [Description("SMC Order Block")] SmcOrderBlock,
     [Description("SMC Breaker Block")] SmcBreakerBlock,
     [Description("SMC Fair Value Gap (FVG)")] SmcFairValueGap,
-    [Description("SMC Inversion FVG (IFVG)")] SmcInversionFvg
+    [Description("SMC Inversion FVG (IFVG)")] SmcInversionFvg,
+    [Description("Thrust Continuity")] ThrustContinuity,
+    [Description("Williams Fractal")] WilliamsFractal,
+    [Description("RSI Failure Swing")] RsiFailureSwing,
+    [Description("Confirmed Legs")] ConfirmedLegs,
+    [Description("Oscillator Confirmation")] OscillatorConfirmation,
+    [Description("Gap Recovery")] GapRecovery,
+    [Description("Return Histogram")] ReturnHistogram,
+    [Description("Breakout Persistence")] BreakoutPersistence,
+    [Description("Residual Channel")] ResidualChannel,
+    [Description("Causal Undecimated Haar")] CausalHaar,
+    [Description("Calendar Returns")] CalendarReturns,
+    [Description("Swing Channel")] SwingChannel,
+    [Description("Fibonacci Map")] FibonacciMap,
+    [Description("Gann Map")] GannMap,
+    [Description("Range Impulse")] RangeImpulse,
+    [Description("Spread Volume")] SpreadVolume,
+    [Description("Triple Reversal")] TripleReversal,
+    [Description("Boundary Breakout")] BoundaryBreakout,
+    [Description("Liquidity Map")] LiquidityMap
 }
 
 public static class IndicatorTypeExtensions

@@ -239,9 +239,6 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
         }
 
         var groupGuard=GroupAdoptionFileTransaction.FromAiPath(aiPath,auditPath);
-        try { return await groupGuard.GuardAsync(async ()=>
-        {
-            groupGuard.EnsureOrdinary();
         SemaphoreSlim gate = _inProcessLocks.GetOrAdd(aiPath, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -255,9 +252,18 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
             AiDrawingDocumentState currentDoc;
             try
             {
-                Recover(aiPath, auditPath, key);
+                await Task.Run(() => groupGuard.Guard(() =>
+                {
+                    groupGuard.EnsureOrdinary();
+                    Recover(aiPath, auditPath, key);
+                    return true;
+                }, cancellationToken), cancellationToken).ConfigureAwait(false);
                 currentDoc = await ReadAndValidateExistingAsync(aiPath, key, cancellationToken).ConfigureAwait(false)
                     ?? new AiDrawingDocumentState(AiDrawingLimits.CurrentSchemaVersion, key, 0, Array.Empty<AiDrawingContextState>());
+            }
+            catch (IOException ex)
+            {
+                return Failed(AiDrawingWriteStatus.Unavailable, 0, "DATA_UNAVAILABLE", ex.Message);
             }
             catch (DataUnavailableException ex)
             {
@@ -286,8 +292,6 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
         {
             gate.Release();
         }
-        },cancellationToken).ConfigureAwait(false); }
-        catch (IOException ex) { return Failed(AiDrawingWriteStatus.Unavailable,0,"DATA_UNAVAILABLE",ex.Message); }
     }
 
     public Task<AiDrawingWriteResult> RecordUserDecisionAsync(string symbol, TimeFrame timeFrame, string contextName,
@@ -320,9 +324,6 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
         }
 
         var groupGuard=GroupAdoptionFileTransaction.FromAiPath(aiPath,auditPath);
-        try { return await groupGuard.GuardAsync(async ()=>
-        {
-            groupGuard.EnsureOrdinary();
         SemaphoreSlim gate = _inProcessLocks.GetOrAdd(aiPath, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -336,8 +337,17 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
             AiDrawingDocumentState? existing;
             try
             {
-                Recover(aiPath, auditPath, key);
+                await Task.Run(() => groupGuard.Guard(() =>
+                {
+                    groupGuard.EnsureOrdinary();
+                    Recover(aiPath, auditPath, key);
+                    return true;
+                }, cancellationToken), cancellationToken).ConfigureAwait(false);
                 existing = await ReadAndValidateExistingAsync(aiPath, key, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+            {
+                return Failed(AiDrawingWriteStatus.Unavailable, 0, "DATA_UNAVAILABLE", ex.Message);
             }
             catch (DataUnavailableException ex)
             {
@@ -419,8 +429,6 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
         {
             gate.Release();
         }
-        },cancellationToken).ConfigureAwait(false); }
-        catch (IOException ex) { return Failed(AiDrawingWriteStatus.Unavailable,0,"DATA_UNAVAILABLE",ex.Message); }
     }
 
     public async Task<IReadOnlyList<AiDrawingAuditEntry>> ReadAuditAsync(string symbol, TimeFrame timeFrame, int limit = 100,
@@ -432,10 +440,6 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0,this);
         if (!TryResolvePaths(symbol,timeFrame,snapshot,out var key,out string d,out string l)) return 0;
         var groupGuard=GroupAdoptionFileTransaction.FromAiPath(d,l);
-        return await groupGuard.GuardAsync(async ()=>
-        {
-            groupGuard.EnsureOrdinary();
-        if (!Present(l) && !Present(d+".swap") && !Present(d+".bak") && !Present(l+".bak") && !Present(d)) return 0;
         int keep = Math.Max(0,keepMaxEntries ?? _settings.MaxAuditEntriesPerDocument);
         int days = Math.Max(0,maxAgeDays ?? _settings.MaxAuditAgeDays);
         DateTime cutoff = UtcNowProvider().AddDays(-days);
@@ -445,7 +449,13 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
         {
             using var held = await TryAcquireCrossProcessLockAsync(d+".lock",cancellationToken).ConfigureAwait(false);
             if (held is null) throw new IOException("Timed out acquiring AI drawing lock for audit purge.");
-            Recover(d,l,key);
+            await Task.Run(() => groupGuard.Guard(() =>
+            {
+                groupGuard.EnsureOrdinary();
+                if (!Present(l) && !Present(d+".swap") && !Present(d+".bak") && !Present(l+".bak") && !Present(d)) return false;
+                Recover(d,l,key);
+                return true;
+            }, cancellationToken), cancellationToken).ConfigureAwait(false);
             if (!Present(l))
             {
                 if (Present(d)) throw new DataUnavailableException("Audit missing; drawing evidence preserved.");
@@ -485,13 +495,17 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
             {
                 DurableNew(l+".tmp",candidate.GetBuffer().AsSpan(0,(int)candidate.Length));
                 cancellationToken.ThrowIfCancellationRequested();
-                File.Replace(l+".tmp",l,null);
+                await Task.Run(() => groupGuard.Guard(() =>
+                {
+                    groupGuard.EnsureOrdinary();
+                    File.Replace(l+".tmp",l,null);
+                    return true;
+                }, cancellationToken), cancellationToken).ConfigureAwait(false);
             }
             finally { TryDeleteBestEffort(l+".tmp"); }
             return removed;
         }
         finally { gate.Release(); }
-        },cancellationToken).ConfigureAwait(false);
     }
 
     private static AiDrawingAuditEntry? DecodeAudit(byte[] bytes,int contentLength,bool first)
@@ -1165,20 +1179,35 @@ public sealed class AiDrawingWriteService : IAiDrawingWriteService, IDisposable
             DurableNew(l+".tmp",audit);
             BeforeAtomicSwap?.Invoke();
             ct.ThrowIfCancellationRequested();
-            using var publication = OpenUnixExchangeDirectory(d,exclusive:true);
-            DurableNew(d+".swap",StrictUtf8.GetBytes(MarkerText(d,l,hadD,hadL)));
-            ObserveExchange?.Invoke(ExchangePoint.MarkerDurable);
-            Install(d,hadD);
-            ObserveExchange?.Invoke(ExchangePoint.DocumentInstalled);
-            ct.ThrowIfCancellationRequested();
-            Install(l,hadL);
-            ObserveExchange?.Invoke(ExchangePoint.AuditInstalled);
-            ct.ThrowIfCancellationRequested();
-            File.Delete(d+".swap");
+            var groupGuard = GroupAdoptionFileTransaction.FromAiPath(d, l);
+            groupGuard.Guard(() =>
+            {
+                try
+                {
+                    groupGuard.EnsureOrdinary();
+                    using var publication = OpenUnixExchangeDirectory(d, exclusive: true);
+                    DurableNew(d+".swap",StrictUtf8.GetBytes(MarkerText(d,l,hadD,hadL)));
+                    ObserveExchange?.Invoke(ExchangePoint.MarkerDurable);
+                    Install(d,hadD);
+                    ObserveExchange?.Invoke(ExchangePoint.DocumentInstalled);
+                    ct.ThrowIfCancellationRequested();
+                    Install(l,hadL);
+                    ObserveExchange?.Invoke(ExchangePoint.AuditInstalled);
+                    ct.ThrowIfCancellationRequested();
+                    File.Delete(d+".swap");
+                    return true;
+                }
+                catch
+                {
+                    Recover(d,l,next.Key);
+                    throw;
+                }
+            }, ct);
         }
         catch
         {
-            Recover(d,l,next.Key);
+            TryDeleteBestEffort(d+".tmp");
+            TryDeleteBestEffort(l+".tmp");
             throw;
         }
         // From this point the pair is committed. Only this lock owner knows the backups'

@@ -46,6 +46,45 @@ public static class IndicatorChartSuppression
     private static readonly IReadOnlyDictionary<IndicatorType, IReadOnlySet<string>> SuppressedSeries =
         new Dictionary<IndicatorType, IReadOnlySet<string>>
         {
+            [IndicatorType.BoundaryBreakout] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Shape), nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Break) },
+            [IndicatorType.GannMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreGannMapIndicator.Balance), nameof(Ohlcv.CoreGannMapIndicator.Cross) },
+            [IndicatorType.LiquidityMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreLiquidityMapIndicator.EqualHigh), nameof(Ohlcv.CoreLiquidityMapIndicator.EqualLow), nameof(Ohlcv.CoreLiquidityMapIndicator.Illiquidity) },
+            [IndicatorType.RangeImpulse] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreRangeImpulseIndicator.Position), nameof(Ohlcv.CoreRangeImpulseIndicator.PremiumSide), nameof(Ohlcv.CoreRangeImpulseIndicator.Impulse) },
+            [IndicatorType.FibonacciMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreFibonacciMapIndicator.TimeHit) },
+            [IndicatorType.SwingChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreSwingChannelIndicator.Break) },
+            [IndicatorType.CalendarReturns] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreCalendarReturnsIndicator.Mean), nameof(Ohlcv.CoreCalendarReturnsIndicator.WinRate) },
+            [IndicatorType.CausalHaar] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreCausalHaarIndicator.Detail) },
+            [IndicatorType.ResidualChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.BreakoutPersistence] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName,
+                nameof(Ohlcv.CoreBreakoutPersistenceIndicator.AdverseRatio), // unbounded; the charted rates are in [0,1]
+            },
+            [IndicatorType.ReturnHistogram] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName,
+                nameof(Ohlcv.CoreReturnHistogramIndicator.Frequency),
+                nameof(Ohlcv.CoreReturnHistogramIndicator.CurrentBin),
+            },
+            [IndicatorType.OscillatorConfirmation] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.GapRecovery] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName,
+                nameof(Ohlcv.CoreGapRecoveryIndicator.NewestFillAge),
+                nameof(Ohlcv.CoreGapRecoveryIndicator.MaturedHit),
+                nameof(Ohlcv.CoreGapRecoveryIndicator.Probability),
+            },
+            [IndicatorType.ConfirmedLegs] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName,
+                nameof(Ohlcv.CoreConfirmedLegsIndicator.PivotSide),
+                nameof(Ohlcv.CoreConfirmedLegsIndicator.PriceRatio),
+                nameof(Ohlcv.CoreConfirmedLegsIndicator.TimeRatio),
+                nameof(Ohlcv.CoreConfirmedLegsIndicator.Symmetric),
+                nameof(Ohlcv.CoreConfirmedLegsIndicator.Depth),
+                nameof(Ohlcv.CoreConfirmedLegsIndicator.RecoveryBars),
+            },
+            [IndicatorType.ThrustContinuity] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreThrustContinuityIndicator.BodyRatio) },
             [IndicatorType.IFFTInstantaneousPhase] = new HashSet<string>(StringComparer.Ordinal)
             {
                 IndicatorResult.MainSeriesName,
@@ -210,6 +249,21 @@ public static class IndicatorChartSuppression
     private static readonly IReadOnlyDictionary<IndicatorType, IReadOnlySet<string>> SuppressedDataWindowSeries =
         new Dictionary<IndicatorType, IReadOnlySet<string>>
         {
+            [IndicatorType.BoundaryBreakout] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.GannMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.LiquidityMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.RangeImpulse] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.FibonacciMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.SwingChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.CalendarReturns] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.CausalHaar] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.ResidualChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.BreakoutPersistence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.ReturnHistogram] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.OscillatorConfirmation] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.GapRecovery] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.ConfirmedLegs] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.ThrustContinuity] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.IFFTInstantaneousPhase] = new HashSet<string>(StringComparer.Ordinal)
             {
                 IndicatorResult.MainSeriesName,

@@ -301,7 +301,7 @@ public class ChartDrawingRepository : IChartDrawingRepository
         var state=GetState(path);
         lock(state.Gate)
         {
-            var work=state.LastWrite.ContinueWith(async _=>await tx.GuardAsync(()=>ai.WithGroupLocks(key,_lastSnapshot,tx,(_,__)=>
+            var work=state.LastWrite.ContinueWith(_=>ai.WithGroupLocks(key,_lastSnapshot,tx,(_,__)=>tx.Guard(()=>
             {
                 ct.ThrowIfCancellationRequested();
                 if(!canWrite() || !tx.HasRecoveryMarker) throw new IOException("Recovery is no longer available.");
@@ -316,7 +316,7 @@ public class ChartDrawingRepository : IChartDrawingRepository
                 }
                 lock(state.Gate) state.Revision=Math.Max(checked(state.Revision+1),persisted);
                 return true;
-            },ct),ct).ConfigureAwait(false),CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default).Unwrap();
+            },ct),ct),CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default).Unwrap();
             state.LastWrite=work.ContinueWith(t=>{_=t.Exception;},CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
             return work;
         }
@@ -341,7 +341,7 @@ public class ChartDrawingRepository : IChartDrawingRepository
                 try
                 {
                     var source=await expectedBase.ConfigureAwait(false);
-                    return await tx.GuardAsync(()=>ai.WithGroupLocks(key,snapshot,tx,(recoverPair,prepare)=>
+                    return await ai.WithGroupLocks(key,snapshot,tx,(recoverPair,prepare)=>tx.Guard(()=>
                     {
                         tx.RecoverUnderGuard(); recoverPair();
                         if(tx.CurrentUser!=source) throw new IOException("User drawing bytes changed; reload before adoption.");

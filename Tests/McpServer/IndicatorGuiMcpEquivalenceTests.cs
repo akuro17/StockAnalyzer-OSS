@@ -62,9 +62,23 @@ public sealed class IndicatorGuiMcpEquivalenceTests : IClassFixture<IndicatorGui
 
         Outcome mcp = await _host.McpAsync(type, parameters: null);
         Outcome chart = await _host.ChartAsync(type, secondarySymbol: null);
-
+        if (IndicatorTimeframePolicy.RequiresCanonicalDaily(type) || type == IndicatorType.LiquidityMap)
+        {
+            Assert.True(mcp.Successful);
+            Assert.True(chart.Successful);
+        }
         AssertSame(mcp, chart, typeName);
     }
+
+    [Theory]
+    [InlineData("ThrustContinuity")]
+    [InlineData("RsiFailureSwing")]
+    [InlineData("ConfirmedLegs")]
+    [InlineData("OscillatorConfirmation")]
+    [InlineData("ResidualChannel")]
+    [InlineData("ReturnHistogram")]
+    [InlineData("LiquidityMap")]
+    public Task G05FollowupChartMcpExactNamedSeries(string typeName) => EveryIndicatorGivesTheValuesOfTheChartPath(typeName);
 
     /// <summary>
     /// The two-ticker types the Screener tab offers: those the one eligibility rule of the Screener lets through (<see cref="ScreenerIndicatorEligibility"/>), taken from the
@@ -205,6 +219,36 @@ public sealed class IndicatorGuiMcpEquivalenceTests : IClassFixture<IndicatorGui
         AssertSame(mcp, chart, $"{typeName}@{toolFrame}");
     }
 
+    [Fact]
+    public async Task TripleReversalFormationSettingsFromWorkspaceMatchMcp()
+    {
+        const string json = """{"MinTripleTopFormationBars":8,"MinTripleBottomFormationBars":9}""";
+        var type = IndicatorType.TripleReversal;
+        var settings = IndicatorFactory.CreateStatic(type).GetDefaultSettings();
+        settings.ParameterObject = JsonSerializer.Deserialize<CoreTripleReversalParameter>(json);
+        var options = new JsonSerializerOptions { TypeInfoResolver = StockAnalyzer.Core.Serialization.WorkspacePolymorphicResolver.CreateResolver() };
+        var restored = JsonSerializer.Deserialize<CoreIndicatorSettings>(JsonSerializer.Serialize(settings, options), options)!;
+        var fromChart = await _host.ChartAsync(type, secondarySymbol: null, restoredSettings: restored);
+        var fromTool = await _host.McpAsync(type, parameters: json);
+        Assert.True(fromChart.Successful);
+        AssertSame(fromTool, fromChart, nameof(IndicatorType.TripleReversal));
+    }
+
+    [Fact]
+    public async Task BoundaryBreakoutFormationSettingsFromWorkspaceMatchAllNineMcpColumns()
+    {
+        const string json = """{"MinRectangleFormationBars":8,"MinRisingWedgeFormationBars":9,"MinFallingWedgeFormationBars":10,"MinAscendingTriangleFormationBars":11,"MinDescendingTriangleFormationBars":12,"MinSymmetricTriangleFormationBars":13,"MinPennantFormationBars":14}""";
+        const IndicatorType type = IndicatorType.BoundaryBreakout;
+        var settings = IndicatorFactory.CreateStatic(type).GetDefaultSettings();
+        settings.ParameterObject = JsonSerializer.Deserialize<CoreBoundaryBreakoutParameter>(json);
+        var options = new JsonSerializerOptions { TypeInfoResolver = StockAnalyzer.Core.Serialization.WorkspacePolymorphicResolver.CreateResolver() };
+        var restored = JsonSerializer.Deserialize<CoreIndicatorSettings>(JsonSerializer.Serialize(settings, options), options)!;
+        var chart = await _host.ChartAsync(type, secondarySymbol: null, restoredSettings: restored);
+        var tool = await _host.McpAsync(type, parameters: json);
+        Assert.True(tool.Successful); Assert.Equal(9, tool.Series.Count);
+        AssertSame(tool,chart,nameof(IndicatorType.BoundaryBreakout));
+    }
+
     // ---- comparison ----------------------------------------------------------------------------------------------------------------
 
     private static void AssertSame(Outcome mcp, Outcome chart, string typeName)
@@ -318,7 +362,7 @@ public sealed class IndicatorGuiMcpEquivalenceTests : IClassFixture<IndicatorGui
         }
 
         /// <summary>The chart's side: the bars the tool calculated over, the default settings, the pipeline, the comparison symbol aligned as the chart aligns it.</summary>
-        public async Task<Outcome> ChartAsync(IndicatorType type, string? secondarySymbol, string? universeGroupId = null, IndicatorTimeframe timeframe = IndicatorTimeframe.SameAsChart)
+        public async Task<Outcome> ChartAsync(IndicatorType type, string? secondarySymbol, string? universeGroupId = null, IndicatorTimeframe timeframe = IndicatorTimeframe.SameAsChart, CoreIndicatorSettings? restoredSettings = null)
         {
             int barCount = await CalculatedBarCountAsync();
             IIndicatorFactory factory = _services.GetRequiredService<IIndicatorFactory>();
@@ -328,7 +372,7 @@ public sealed class IndicatorGuiMcpEquivalenceTests : IClassFixture<IndicatorGui
             IReadOnlyList<CandleData> bars = await new TimeFrameManager(dataService).GetCandlesAsync(Primary, TimeFrame.D1, barCount);
             List<CoreCandleData> candles = bars.Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToList();
 
-            CoreIndicatorSettings settings = new ScreenerCatalogProvider().GetDefaultSettings(type, factory)!;
+            CoreIndicatorSettings settings = restoredSettings ?? new ScreenerCatalogProvider().GetDefaultSettings(type, factory)!;
             settings.IsEnabled = true; // what adding an indicator to the chart does
             settings.Timeframe = timeframe;
             if (universeGroupId is not null)
@@ -351,6 +395,30 @@ public sealed class IndicatorGuiMcpEquivalenceTests : IClassFixture<IndicatorGui
             }
 
             Dictionary<string, IIndicatorResult> results = await pipeline.CalculateIndicatorsAsync(candles, new[] { settings }, secondary);
+            if (IndicatorTimeframePolicy.RequiresCanonicalDaily(type))
+            {
+                Assert.False(results[settings.Id].IsSuccessful);
+                Assert.Empty(results[settings.Id].MainValues);
+                var full = (await dataService.LoadCandlesAsync(Primary, TimeFrame.D1, 0)).Where(b => b.Timestamp <= candles[^1].Timestamp)
+                    .Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
+                var proven = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(candles, full, TimeFrame.D1);
+                Assert.IsType<CanonicalDailyIndicatorInput<CoreCandleData>>(proven);
+                var framed = Assert.IsAssignableFrom<ITimeFrameAwareIndicatorCalculation>(pipeline);
+                results = await framed.CalculateIndicatorsAsync(proven, new[] { settings }, secondary, TimeFrame.D1);
+                Assert.True(results[settings.Id].IsSuccessful, results[settings.Id].ErrorMessage);
+            }
+            if (ScreenerHistoryRequirements.NeedsVerifiedHistory(type))
+            {
+                Assert.False(results[settings.Id].IsSuccessful);
+                Assert.Contains("full history",results[settings.Id].ErrorMessage);
+                var history=(await dataService.LoadCandlesAsync(Primary,TimeFrame.D1,0))
+                    .Select(b=>new CoreCandleData(b.Timestamp,b.Open,b.High,b.Low,b.Close,b.Volume)).ToArray();
+                var proof=FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(candles,history,dataService,Primary,TimeFrame.D1,null);
+                Assert.IsType<FullHistoryIndicatorInput<CoreCandleData>>(proof);
+                var framed=Assert.IsAssignableFrom<ITimeFrameAwareIndicatorCalculation>(pipeline);
+                results=await framed.CalculateIndicatorsAsync(proof,new[]{settings},secondary,TimeFrame.D1);
+                Assert.True(results[settings.Id].IsSuccessful,results[settings.Id].ErrorMessage);
+            }
             results.TryGetValue(settings.Id, out IIndicatorResult? result);
 
             var series2 = new Dictionary<string, IReadOnlyList<decimal?>>(StringComparer.Ordinal);

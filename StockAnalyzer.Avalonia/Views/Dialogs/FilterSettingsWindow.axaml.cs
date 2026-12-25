@@ -12,6 +12,7 @@ namespace StockAnalyzer.Avalonia.Views.Dialogs
         public FilterSettingsWindow()
         {
             InitializeComponent();
+            Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
         }
 
         private void InitializeComponent()

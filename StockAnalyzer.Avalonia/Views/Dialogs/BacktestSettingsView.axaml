@@ -14,7 +14,7 @@
         <conv:EnumToLocalizedDisplayNameConverter x:Key="EnumToLocalizedDisplayNameConverter"/>
         <conv:HsvDataToAvaloniaHsvColorConverter x:Key="HsvConverter"/>
         <x:Double x:Key="BacktestSettingsInputWidth">150</x:Double>
-        <x:Double x:Key="BacktestSettingsInputHeight">28</x:Double>
+        <x:Double x:Key="BacktestSettingsInputHeight">32</x:Double>
     </UserControl.Resources>
 
     <UserControl.Styles>
@@ -22,14 +22,14 @@
         <!-- Shared size of every value input on this page (wide enough for a 4-digit annualization period and the longest sizing-model name). -->
         <Style Selector="NumericUpDown.SettingInput">
             <Setter Property="Width" Value="{StaticResource BacktestSettingsInputWidth}"/>
-            <Setter Property="Height" Value="{StaticResource BacktestSettingsInputHeight}"/>
+            <Setter Property="MinHeight" Value="{StaticResource BacktestSettingsInputHeight}"/>
         </Style>
         <Style Selector="ComboBox.SettingInput">
             <Setter Property="MinWidth" Value="{StaticResource BacktestSettingsInputWidth}"/>
         </Style>
         <Style Selector="CalendarDatePicker.SettingInput">
             <Setter Property="Width" Value="{StaticResource BacktestSettingsInputWidth}"/>
-            <Setter Property="Height" Value="{StaticResource BacktestSettingsInputHeight}"/>
+            <Setter Property="MinHeight" Value="{StaticResource BacktestSettingsInputHeight}"/>
         </Style>
     </UserControl.Styles>
 
@@ -37,7 +37,7 @@
         <vm:BacktestSettingsViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer AllowAutoHide="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="20" Margin="16">
 
             <TextBlock Text="{Binding ValidationMessage}"

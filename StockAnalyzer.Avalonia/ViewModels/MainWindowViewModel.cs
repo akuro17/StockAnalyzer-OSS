@@ -1085,6 +1085,7 @@ public partial class MainWindowViewModel : ViewModelBase,
             try
             {
                 var settings = await _workspaceCoordinator.CaptureCurrentWorkspaceAsync();
+                _workspaceCoordinator.GuardExportDestination(filePath);
                 await _serializationService.ExportPortableAsync(settings, filePath);
 
                 // Make this the new default workspace for next startup

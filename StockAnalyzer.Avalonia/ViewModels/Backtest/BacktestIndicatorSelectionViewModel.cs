@@ -366,8 +366,8 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
         => BacktestComparisonRequests.FirstSideViolation(type, parameters, frame) switch
         {
             BacktestComparisonRule.DailyFrameOnly => _localizationService.GetFormattedString(
-                "Backtest_Condition_TwoTickerOnlyDaily",
-                "{0} compares two symbols and reads daily bars only. Set its time frame to D1 or the same as the run.",
+                "Backtest_Condition_TwoTickerSideFrame",
+                "{0} compares two symbols in a daily backtest. Use D1, W1, MN1 or the run frame on this side.",
                 displayName),
             BacktestComparisonRule.SymbolRequired => _localizationService.GetFormattedString(
                 "Backtest_Condition_TwoTickerNeedsSymbol",

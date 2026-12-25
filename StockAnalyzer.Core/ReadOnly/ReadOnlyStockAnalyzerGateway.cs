@@ -19,7 +19,7 @@ using StockAnalyzer.Core.Services.Search;
 namespace StockAnalyzer.Core.ReadOnly;
 
 /// <inheritdoc />
-public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation, ICrossTickerTimeFrameCalculation
+public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway, ICancellableIndicatorCalculation, ITimeFrameAwareIndicatorCalculation, ICrossTickerTimeFrameCalculation, ICanonicalDailyScreenerGateway
 {
     private readonly IReadOnlyMarketDataSource _marketData;
     private readonly IDataService _dataService;
@@ -846,6 +846,44 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         return effectiveContext is null
             ? await _templateEvaluator.EvaluateWithSideFramesReportAsync(canonical, template, selection, new Progress<int>(), cancellationToken).ConfigureAwait(false)
             : await _templateEvaluator.EvaluateWithSideFramesReportAsync(canonical, template, selection, effectiveContext, new Progress<int>(), cancellationToken).ConfigureAwait(false);
+    }
+
+
+    async Task<(ScreenerBarsResult Screened, ScreenerSideFramesResult? Frames)> ICanonicalDailyScreenerGateway.RunCanonicalDailyScreenerAsync(
+        IReadOnlyList<string> symbols, IScreeningCondition condition, ScreenerIndicatorTemplate? template,
+        TimeFrame frame, IReadOnlyList<string> comparisonSymbols, ScreenerBarSelection? selection,
+        bool sideFrames, IScreenerEvaluationContext? context, int maxBars, CancellationToken token)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBars);
+        if (frame != TimeFrame.D1) throw new NotSupportedException(IndicatorTimeframePolicy.CanonicalDailyRequired);
+        var actualSelection = selection ?? new ScreenerBarSelection(null, ScreenerBarSelection.DefaultCompleteBarsOnly);
+        var bars = new ScreenerBarsDataService(_dataService, actualSelection, maxBars, selection is null);
+        var screener = ScreenerOver(bars);
+        IScreenerEvaluationContext? effectiveContext = actualSelection.AsOfDate is { } asOf
+            ? ScreenerEvaluationContext.ForAsOfDate(asOf, context) : context;
+        var evaluator = template is null ? null : new ScreenerTemplateEvaluator(screener,
+            actualSelection.AsOfDate.HasValue ? null : _rsRatingClosesProvider, _marketBreadthProvider);
+
+        if (sideFrames)
+        {
+            RequireSupportedFrames(template is null ? ScreenerSideFrames.Collect(condition) : ScreenerSideFrames.Collect(template.Entries));
+            var canonical = symbols.Select(RequireCanonical).ToList();
+            ScreenerSideFramesResult report;
+            if (template is null)
+                report = effectiveContext is null
+                    ? await screener.ScreenWithSideFramesAsync(canonical, condition, actualSelection, new Progress<int>(), token).ConfigureAwait(false)
+                    : await screener.ScreenWithSideFramesAsync(canonical, condition, actualSelection, effectiveContext, new Progress<int>(), token).ConfigureAwait(false);
+            else
+                report = effectiveContext is null
+                    ? await evaluator!.EvaluateWithSideFramesReportAsync(canonical, template, actualSelection, new Progress<int>(), token).ConfigureAwait(false)
+                    : await evaluator!.EvaluateWithSideFramesReportAsync(canonical, template, actualSelection, effectiveContext, new Progress<int>(), token).ConfigureAwait(false);
+            return (new ScreenerBarsResult(report.Matched, report.SymbolsWithoutDailyBars, Array.Empty<DateOnly>(), 0), report);
+        }
+
+        IReadOnlyList<string> matched = template is null
+            ? await RunScreenerCoreAsync(bars, screener, symbols, condition, frame, comparisonSymbols, effectiveContext, token).ConfigureAwait(false)
+            : await RunScreenerTemplateCoreAsync(bars, evaluator!, symbols, template, frame, comparisonSymbols, effectiveContext, token).ConfigureAwait(false);
+        return (ResultOf(matched, bars, symbols), null);
     }
 
     private static void RequireSupportedFrames(IReadOnlyList<TimeFrame> frames)
