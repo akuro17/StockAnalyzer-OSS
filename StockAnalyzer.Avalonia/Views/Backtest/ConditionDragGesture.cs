@@ -7,6 +7,9 @@ namespace StockAnalyzer.Avalonia.Views.Backtest;
 /// <summary>Pure pointer arithmetic of dragging a condition row (no control, no tree access), so it is testable without a drag loop.</summary>
 internal static class ConditionDragGesture
 {
+    /// <summary>Default pointer travel distance in DIPs before starting a list row drag-and-drop operation.</summary>
+    public const double DefaultDragThreshold = 4.0;
+
     /// <summary>Style class of a condition row (the Border the drop indicator is drawn on); the selectors of BacktestResultsView.axaml use the same names.</summary>
     public const string RowClass = "ConditionRow";
 

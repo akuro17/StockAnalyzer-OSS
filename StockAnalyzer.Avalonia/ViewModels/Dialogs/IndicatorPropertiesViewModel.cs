@@ -30,6 +30,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
     private readonly IDispatcherService _dispatcherService;
     private bool _isDisposed;
     private bool _isRefreshingReferenceOptions;
+    private DynamicPeriodEditSession? _periodEdit;
     private readonly SeriesStyleEditorAdapter _seriesStyleEditor = new();
 
     [ObservableProperty]
@@ -136,8 +137,15 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
             if (_isRefreshingReferenceOptions) return;
             if (EditingSettings != null)
             {
-                EditingSettings.DynamicPeriodIndicatorId = value?.Id;
-                IndicatorTimeframeUiRules.ResetIfChained(EditingSettings);
+                var consumer = EditingSettings;
+                void Bind()
+                {
+                    consumer.DynamicPeriodIndicatorId = value?.Id;
+                    IndicatorTimeframeUiRules.ResetIfChained(consumer);
+                }
+                if (consumer.DynamicPeriodIndicatorId != value?.Id && _periodEdit != null)
+                    _periodEdit.Choose(consumer, value, Bind);
+                else Bind();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasDynamicPeriodDriver));
                 OnPropertyChanged(nameof(HiddenParameterTags));
@@ -159,10 +167,15 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
         {
             if (EditingSettings == null) return;
 
-            bool changed = DynamicPeriodDriverHelper.TrySetHasDynamicPeriodDriver(
-                EditingSettings, AvailableDynamicPeriodDrivers, value);
-
-            IndicatorTimeframeUiRules.ResetIfChained(EditingSettings);
+            var consumer = EditingSettings;
+            bool changed = false;
+            void Toggle()
+            {
+                changed = DynamicPeriodDriverHelper.TrySetHasDynamicPeriodDriver(consumer, AvailableDynamicPeriodDrivers, value);
+                IndicatorTimeframeUiRules.ResetIfChained(consumer);
+            }
+            if (_periodEdit != null) _periodEdit.Toggle(consumer, Toggle);
+            else Toggle();
             OnPropertyChanged();
             if (changed)
             {
@@ -323,6 +336,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
         _messenger = messenger;
         _dispatcherService = dispatcherService;
         _allIndicators = allIndicators;
+        _periodEdit = (allIndicators as DynamicPeriodSettingsCollection)?.BeginEdit(() => BuildReferenceOptions(_allIndicators));
         _dialogService = dialogService;
         _sourceIndicatorService = sourceIndicatorService;
         _dynamicPeriodDriverService = dynamicPeriodDriverService;
@@ -339,6 +353,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
 
     public void BuildReferenceOptions(IEnumerable<CoreIndicatorSettings>? allIndicators)
     {
+        if (_isDisposed || _isRefreshingReferenceOptions) return;
         _isRefreshingReferenceOptions = true;
         try
         {
@@ -352,7 +367,8 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
                 _editingSettings?.SourceIndicatorId,
                 _editingSettings?.DynamicPeriodIndicatorId,
                 registeredSources,
-                registeredDrivers);
+                registeredDrivers,
+                EditingSettings, _periodEdit);
         }
         finally
         {
@@ -435,6 +451,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
     private void Apply()
     {
         if (_isDisposed) return;
+        _periodEdit?.Stage(EditingSettings, new[] { EditingSettings });
 
         if (OnApplyCallback != null)
         {
@@ -451,6 +468,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
     private void Ok()
     {
         if (_isDisposed) return;
+        _periodEdit?.Stage(EditingSettings, new[] { EditingSettings });
 
         if (OnApplyCallback != null)
         {
@@ -469,6 +487,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
     [RelayCommand]
     private void Cancel()
     {
+        _periodEdit?.Clear();
         DialogResult = false;
         RequestClose?.Invoke(false);
     }
@@ -484,6 +503,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
         restored.MathematicalVersion = 1;
 
         // 2. Apply restored values
+        _periodEdit?.Clear();
         EditingSettings = restored;
 
         OnPropertyChanged(nameof(ShowPanelSelector));
@@ -520,6 +540,7 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
         if (_isDisposed) return;
         _isDisposed = true;
 
+        _periodEdit = null;
         _seriesStyleEditor.Dispose();
         _messenger.UnregisterAll(this);
         GC.SuppressFinalize(this);

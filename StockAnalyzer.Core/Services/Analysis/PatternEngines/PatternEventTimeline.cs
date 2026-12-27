@@ -120,46 +120,85 @@ public sealed class PatternEventTimeline<TKey> where TKey : notnull
         {
             Best u = bull[b];
             Best d = bear[b];
-            if (!u.Exists && !d.Exists)
-            {
-                continue;
-            }
-
-            int direction;
-            Best winner;
-            if (u.Exists && !d.Exists)
-            {
-                direction = 1;
-                winner = u;
-            }
-            else if (!u.Exists)
-            {
-                direction = -1;
-                winner = d;
-            }
-            else
-            {
-                // Spec 1.2: score first (only when both sides have one and they differ), then the later confirmation, then bullish.
-                int cmp = 0;
-                if (u.Score.HasValue && d.Score.HasValue)
-                {
-                    cmp = u.Score.Value.CompareTo(d.Score.Value);
-                }
-
-                if (cmp == 0)
-                {
-                    cmp = u.ConfirmedAtIndex.CompareTo(d.ConfirmedAtIndex);
-                }
-
-                bool bullishWins = cmp >= 0;
-                direction = bullishWins ? 1 : -1;
-                winner = bullishWins ? u : d;
-            }
-
-            result[b] = new PatternBarResult(u.Exists, d.Exists, direction, winner.Score, winner.ConfirmedAtIndex, 0);
+            result[b] = ResolveWinner(u, d);
         }
 
         return result;
+    }
+
+    private static PatternBarResult ResolveWinner(Best u, Best d)
+    {
+        if (!u.Exists && !d.Exists)
+        {
+            return default;
+        }
+
+        int direction;
+        Best winner;
+        if (u.Exists && !d.Exists)
+        {
+            direction = 1;
+            winner = u;
+        }
+        else if (!u.Exists)
+        {
+            direction = -1;
+            winner = d;
+        }
+        else
+        {
+            // Spec 1.2: score first (only when both sides have one and they differ), then the later confirmation, then bullish.
+            int cmp = 0;
+            if (u.Score.HasValue && d.Score.HasValue)
+            {
+                cmp = u.Score.Value.CompareTo(d.Score.Value);
+            }
+
+            if (cmp == 0)
+            {
+                cmp = u.ConfirmedAtIndex.CompareTo(d.ConfirmedAtIndex);
+            }
+
+            bool bullishWins = cmp >= 0;
+            direction = bullishWins ? 1 : -1;
+            winner = bullishWins ? u : d;
+        }
+
+        return new PatternBarResult(u.Exists, d.Exists, direction, winner.Score, winner.ConfirmedAtIndex, 0);
+    }
+
+    // Step owners emit chronologically. Completed events cannot win a later bar.
+    private int _firstActive;
+    internal void Reserve(int capacity)
+    {
+        _consumed.EnsureCapacity(capacity);
+        _events.EnsureCapacity(capacity);
+    }
+
+    internal void Reset()
+    {
+        _consumed.Clear();
+        _events.Clear();
+        _firstActive = 0;
+    }
+
+    internal int DirectionAt(int t, bool allowBullish, bool allowBearish)
+    {
+        while (_firstActive < _events.Count &&
+               (_events[_firstActive].LastBar < t || _events[_firstActive].InvalidatedFrom <= t))
+            _firstActive++;
+
+        Best u = default, d = default;
+        for (int i = _firstActive; i < _events.Count; i++)
+        {
+            var e = _events[i];
+            if (e.FirstBar > t) break;
+            if (e.LastBar < t || e.InvalidatedFrom <= t ||
+                (e.Direction > 0 ? !allowBullish : !allowBearish)) continue;
+            ref var best = ref (e.Direction > 0 ? ref u : ref d);
+            best = best.Exists ? Better(best, e) : new Best(true, e.Score, e.ConfirmedAtIndex);
+        }
+        return ResolveWinner(u, d).Direction;
     }
 
     private static Best Better(Best current, Event candidate)

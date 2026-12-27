@@ -337,7 +337,14 @@ internal sealed class McpMessageDispatcher
                 (ChartInputNode.Root, "properties") => ChartInputNode.Fields,
                 (ChartInputNode.Fields, "baseline") => ChartInputNode.Baseline,
                 (ChartInputNode.Fields, "minimal") => ChartInputNode.Minimal,
-                (ChartInputNode.Fields, "seriesType" or "normalize" or "yAxisScaleMode") => ChartInputNode.ExternalizedChild,
+                (ChartInputNode.Fields, "seriesType" or "normalize" or "yAxisScaleMode"
+                    or "aspectRatioPer100" or "background" or "style" or "themeMode"
+                    or "includeHeader" or "includeVolume" or "preset" or "minBarsToRender"
+                    or "compactVerticalPaddingPercent" or "horizontalLines" or "bars"
+                    or "exportSubdir" or "overwrite" or "skipUnchanged"
+                    or "exportIndicatorsSeparately" or "fileNameSuffix" or "manifestMode") => ChartInputNode.ExternalizedChild,
+                (ChartInputNode.Fields, "includeHistogram" or "includeSavedDrawings" or "allowUnregistered")
+                    when !node.TryGetProperty("includeBarCoordinates", out _) => ChartInputNode.ExternalizedChild,
                 (ChartInputNode.Fields, "overlays") => ChartInputNode.Overlays,
                 (ChartInputNode.Fields, "oscillators") => ChartInputNode.Oscillators,
                 (ChartInputNode.Baseline, "properties") => ChartInputNode.BaselineFields,
@@ -642,7 +649,12 @@ internal sealed class McpMessageDispatcher
 
         if (!_registry.TryGetCallable(name.GetString()!, out RegisteredTool? registered))
         {
-            throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"Unknown tool: {name.GetString()}");
+            string requestedName = name.GetString()!;
+            string? inactiveHint = Catalog.McpToolsetCatalog.FormatInactiveToolHint(requestedName);
+            string errorMessage = string.IsNullOrEmpty(inactiveHint)
+                ? $"Unknown tool: {requestedName}"
+                : $"Unknown tool: {requestedName}. {inactiveHint}";
+            throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, errorMessage);
         }
 
         // The message document is disposed when this method returns, so the call works on copies.

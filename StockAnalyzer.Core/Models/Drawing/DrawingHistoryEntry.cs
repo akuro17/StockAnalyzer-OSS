@@ -51,7 +51,10 @@ public enum DrawingOperationKind
 
     // Link group mutations (appended last; existing members must never be reordered)
     LinkObjects,
-    UnlinkObjects
+    UnlinkObjects,
+
+    // Screen-space pinning mutations (appended last; existing members must never be reordered)
+    LayerScreenSpaceToggle
 }
 
 /// <summary>

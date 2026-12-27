@@ -46,7 +46,8 @@ public partial class DrawingObjectSettingsViewModel : ObservableObject
     {
         var type = Drawing.GetType();
         var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                        .Where(p => p.CanRead && p.CanWrite);
+                        .Where(p => p.CanRead && p.CanWrite)
+                        .OrderBy(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonPropertyOrderAttribute>()?.Order ?? 0);
 
         foreach (var p in props)
         {

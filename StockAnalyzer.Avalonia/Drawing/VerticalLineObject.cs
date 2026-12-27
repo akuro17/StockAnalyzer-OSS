@@ -29,6 +29,8 @@ public class VerticalLineObject : IChartObject, IDrawingCalculatedValuesProvider
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;

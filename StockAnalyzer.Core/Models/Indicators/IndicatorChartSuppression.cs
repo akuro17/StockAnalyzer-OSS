@@ -40,11 +40,25 @@ public static class IndicatorChartSuppression
     // The direction flag of the block chart overlays (a helper series, not a public property of the indicators); must be declared before the tables that use it.
     private static readonly string[] BlockChartOverlayHelperSeries = { IndicatorSeriesNames.UpTrendFlag };
 
+    private static readonly IReadOnlySet<string> BoundaryPatternSuppressedChartSeries =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            IndicatorResult.MainSeriesName,
+            nameof(Ohlcv.CoreBoundaryPatternIndicatorBase.Formation),
+        };
+
+    private static readonly IReadOnlySet<string> BoundaryPatternSuppressedDataWindowSeries =
+        new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName };
+
     // Series names are bound with nameof to the producing indicator's public series property, which
     // is the exact name CoreIndicatorBase.CreateAutomaticResult emits (prop.Name). "Main" has no
     // backing property, so it comes from IndicatorResult.MainSeriesName.
     private static readonly IReadOnlyDictionary<IndicatorType, IReadOnlySet<string>> SuppressedSeries =
-        new Dictionary<IndicatorType, IReadOnlySet<string>>
+        BuildSuppressedSeries();
+
+    private static Dictionary<IndicatorType, IReadOnlySet<string>> BuildSuppressedSeries()
+    {
+        var map = new Dictionary<IndicatorType, IReadOnlySet<string>>
         {
             [IndicatorType.BoundaryBreakout] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Shape), nameof(Ohlcv.CoreBoundaryBreakoutIndicator.Break) },
             [IndicatorType.GannMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreGannMapIndicator.Balance), nameof(Ohlcv.CoreGannMapIndicator.Cross) },
@@ -52,7 +66,39 @@ public static class IndicatorChartSuppression
             [IndicatorType.RangeImpulse] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreRangeImpulseIndicator.Position), nameof(Ohlcv.CoreRangeImpulseIndicator.PremiumSide), nameof(Ohlcv.CoreRangeImpulseIndicator.Impulse) },
             [IndicatorType.FibonacciMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreFibonacciMapIndicator.TimeHit) },
             [IndicatorType.SwingChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreSwingChannelIndicator.Break) },
+            [IndicatorType.IchimokuProjections] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreIchimokuProjectionsIndicator.Wave), nameof(Ohlcv.CoreIchimokuProjectionsIndicator.TimeHit) },
+            [IndicatorType.DowConfirmation] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreDowConfirmationIndicator.VolumeConfirmed) },
+            [IndicatorType.MarketPhaseTransitions] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreMarketPhaseTransitionsIndicator.FromPhase),
+                nameof(Ohlcv.CoreMarketPhaseTransitionsIndicator.ToPhase), nameof(Ohlcv.CoreMarketPhaseTransitionsIndicator.PriorBars)
+            },
+            [IndicatorType.MarketPhases] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreMarketPhasesIndicator.BarsInState) },
+            [IndicatorType.ReversalEvidence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreReversalEvidenceIndicator.Reversal) },
+            [IndicatorType.SpreadVolumeEvidence] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName,
+                nameof(Ohlcv.CoreSpreadVolumeEvidenceIndicator.SpreadRatio),
+                nameof(Ohlcv.CoreSpreadVolumeEvidenceIndicator.VolumeRatio),
+                nameof(Ohlcv.CoreSpreadVolumeEvidenceIndicator.CloseLocation),
+            },
+            [IndicatorType.ReversalContext] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreReversalContextIndicator.Reversal) },
+            [IndicatorType.StructureConfluence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.OrderedStructureEvidence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreOrderedStructureEvidenceIndicator.Stage) },
+            [IndicatorType.NominalCycles] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreNominalCyclesIndicator.ObservedPeriod), nameof(Ohlcv.CoreNominalCyclesIndicator.Phase), nameof(Ohlcv.CoreNominalCyclesIndicator.Signal) },
+            [IndicatorType.DailyAmd] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.DailyAmdRange] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreDailyAmdRangeIndicator.PhaseAge) },
+            [IndicatorType.FailedSwingZone] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreFailedSwingZoneIndicator.Retest) },
+            [IndicatorType.SwingRetestLevels] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreSwingRetestLevelsIndicator.Retest) },
             [IndicatorType.CalendarReturns] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreCalendarReturnsIndicator.Mean), nameof(Ohlcv.CoreCalendarReturnsIndicator.WinRate) },
+            [IndicatorType.CalendarMarginals] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                IndicatorResult.MainSeriesName,
+                nameof(Ohlcv.CoreCalendarMarginalsIndicator.MonthMean),
+                nameof(Ohlcv.CoreCalendarMarginalsIndicator.MonthWinRate),
+                nameof(Ohlcv.CoreCalendarMarginalsIndicator.WeekdayMean),
+                nameof(Ohlcv.CoreCalendarMarginalsIndicator.WeekdayWinRate),
+            },
             [IndicatorType.CausalHaar] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName, nameof(Ohlcv.CoreCausalHaarIndicator.Detail) },
             [IndicatorType.ResidualChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.BreakoutPersistence] = new HashSet<string>(StringComparer.Ordinal)
@@ -245,9 +291,19 @@ public static class IndicatorChartSuppression
                 CoreNonlinearRegressionIndicator.RSquaredSeriesName,
             },
         };
+        foreach (IndicatorType boundaryType in Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes)
+        {
+            map[boundaryType] = BoundaryPatternSuppressedChartSeries;
+        }
+        return map;
+    }
 
     private static readonly IReadOnlyDictionary<IndicatorType, IReadOnlySet<string>> SuppressedDataWindowSeries =
-        new Dictionary<IndicatorType, IReadOnlySet<string>>
+        BuildSuppressedDataWindowSeries();
+
+    private static Dictionary<IndicatorType, IReadOnlySet<string>> BuildSuppressedDataWindowSeries()
+    {
+        var map = new Dictionary<IndicatorType, IReadOnlySet<string>>
         {
             [IndicatorType.BoundaryBreakout] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.GannMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
@@ -255,7 +311,22 @@ public static class IndicatorChartSuppression
             [IndicatorType.RangeImpulse] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.FibonacciMap] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.SwingChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.IchimokuProjections] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.DowConfirmation] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.MarketPhaseTransitions] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.MarketPhases] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.ReversalEvidence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.SpreadVolumeEvidence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.ReversalContext] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.StructureConfluence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.OrderedStructureEvidence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.NominalCycles] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.DailyAmd] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.DailyAmdRange] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.FailedSwingZone] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.SwingRetestLevels] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.CalendarReturns] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
+            [IndicatorType.CalendarMarginals] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.CausalHaar] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.ResidualChannel] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
             [IndicatorType.BreakoutPersistence] = new HashSet<string>(StringComparer.Ordinal) { IndicatorResult.MainSeriesName },
@@ -296,6 +367,12 @@ public static class IndicatorChartSuppression
             [IndicatorType.Kagi] = new HashSet<string>(BlockChartOverlayHelperSeries, StringComparer.Ordinal),
             [IndicatorType.ThreeLineBreak] = new HashSet<string>(BlockChartOverlayHelperSeries, StringComparer.Ordinal),
         };
+        foreach (IndicatorType boundaryType in Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes)
+        {
+            map[boundaryType] = BoundaryPatternSuppressedDataWindowSeries;
+        }
+        return map;
+    }
 
     /// <summary>
     /// A series that is hidden from the chart only while a parameter of its indicator says so (for example a

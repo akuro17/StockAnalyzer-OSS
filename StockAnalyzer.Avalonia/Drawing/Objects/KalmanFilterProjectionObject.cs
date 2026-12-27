@@ -33,6 +33,8 @@ public class KalmanFilterProjectionObject : IChartObject, IDrawingCalculatedValu
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -56,12 +58,12 @@ public class KalmanFilterProjectionObject : IChartObject, IDrawingCalculatedValu
     /// <summary>
     /// Process noise covariance (Q).
     /// </summary>
-    public decimal Q { get; set; } = 0.01m;
+    public decimal Q { get; set; } = KalmanProjectionAnalysis.DefaultProcessNoise;
 
     /// <summary>
     /// Measurement noise covariance (R).
     /// </summary>
-    public decimal R { get; set; } = 0.1m;
+    public decimal R { get; set; } = KalmanProjectionAnalysis.DefaultMeasurementNoise;
 
     /// <summary>
     /// Whether to render the confidence interval band (±M*sigma).

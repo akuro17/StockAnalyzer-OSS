@@ -15,14 +15,13 @@ public sealed class IndicatorOutputUnitCatalogTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void LiquidityMapTransformDependsOnIntrinsicUnitNotPanel(bool overlay)
+    public void CausalHaarTransformDependsOnSeriesRule_AndUnregisteredLiquidityMapIsUnknown(bool overlay)
     {
-        const IndicatorType t = IndicatorType.LiquidityMap;
-        foreach (string key in new[] { "Main", "BuyLevel", "SellLevel" })
-            Assert.Equal(ComparisonIndicatorTransformKind.PriceLevel, IndicatorOutputUnitCatalog.ClassifyForComparison(t,key,overlay));
-        foreach (string key in new[] { "EqualHigh", "EqualLow" })
-            Assert.Equal(ComparisonIndicatorTransformKind.Invariant, IndicatorOutputUnitCatalog.ClassifyForComparison(t,key,overlay));
-        Assert.Equal(ComparisonIndicatorTransformKind.Unknown, IndicatorOutputUnitCatalog.ClassifyForComparison(t,"Illiquidity",overlay));
+        Assert.Equal(ComparisonIndicatorTransformKind.PriceLevel, IndicatorOutputUnitCatalog.ClassifyForComparison(IndicatorType.CausalHaar, "Main", overlay));
+        Assert.Equal(ComparisonIndicatorTransformKind.PriceLevel, IndicatorOutputUnitCatalog.ClassifyForComparison(IndicatorType.CausalHaar, "Approximation", overlay));
+        Assert.Equal(ComparisonIndicatorTransformKind.PriceDifference, IndicatorOutputUnitCatalog.ClassifyForComparison(IndicatorType.CausalHaar, "Detail", overlay));
+        foreach (string key in new[] { "Main", "BuyLevel", "SellLevel", "EqualHigh", "EqualLow", "Illiquidity" })
+            Assert.Equal(ComparisonIndicatorTransformKind.Unknown, IndicatorOutputUnitCatalog.ClassifyForComparison(IndicatorType.LiquidityMap, key, overlay));
     }
 
     private static readonly HashSet<string> CanonicalTokens = new(StringComparer.Ordinal)
@@ -97,7 +96,7 @@ public sealed class IndicatorOutputUnitCatalogTests
     }
 
     [Theory]
-    [InlineData(IndicatorType.LiquidityMap, "mixed")]
+    [InlineData(IndicatorType.RangeImpulse, "mixed")]
     [InlineData(IndicatorType.AmihudIlliquidity, "dimensionless")]
     [InlineData(IndicatorType.SMA, "same_as_input")]
     [InlineData(IndicatorType.ATR, "price")]

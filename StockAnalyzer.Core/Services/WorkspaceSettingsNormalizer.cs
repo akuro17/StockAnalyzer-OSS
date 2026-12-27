@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Drawing;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services.Analysis;
@@ -38,6 +39,7 @@ public static class WorkspaceSettingsNormalizer
 
         CleanTopLevelLists(settings, warnings);
         HealIndicators(settings.Indicators, IndicatorsMember, warnings);
+        NormalizeInformationHud(settings.InformationHud, nameof(WorkspaceSettings.InformationHud), warnings);
 
         for (var i = 0; i < settings.PanelCharts.Count; i++)
         {
@@ -45,6 +47,7 @@ public static class WorkspaceSettingsNormalizer
             var path = $"{nameof(WorkspaceSettings.PanelCharts)}[{i}].{IndicatorsMember}";
             panel.Indicators = CleanNestedList(panel.Indicators, path, warnings);
             HealIndicators(panel.Indicators, path, warnings);
+            NormalizeInformationHud(panel.InformationHud, $"{nameof(WorkspaceSettings.PanelCharts)}[{i}].{nameof(PanelChartSettings.InformationHud)}", warnings);
         }
 
         for (var i = 0; i < settings.DetachedTabs.Count; i++)
@@ -54,6 +57,7 @@ public static class WorkspaceSettingsNormalizer
             tab.Indicators = CleanNestedList(tab.Indicators, path, warnings);
             HealIndicators(tab.Indicators, path, warnings);
             NormalizeDetachedGeometry(tab, $"{nameof(WorkspaceSettings.DetachedTabs)}[{i}]", warnings);
+            NormalizeInformationHud(tab.InformationHud, $"{nameof(WorkspaceSettings.DetachedTabs)}[{i}].{nameof(DetachedTabInfo.InformationHud)}", warnings);
         }
 
         NormalizeEnumText(settings, warnings);
@@ -252,6 +256,80 @@ public static class WorkspaceSettingsNormalizer
         {
             warnings.Add(Cosmetic(nameof(WorkspaceSettings.SelectedWatchlistId), "The selected watchlist does not exist and the selection was cleared."));
             settings.SelectedWatchlistId = null;
+        }
+    }
+
+    private static void NormalizeInformationHud(InformationHudSettings? hud, string path, List<WorkspaceLoadWarning> warnings)
+    {
+        if (hud is null)
+        {
+            return;
+        }
+
+        if (!Enum.IsDefined(hud.AnchorTimeKind))
+        {
+            hud.AnchorTimeKind = DateTimeKind.Utc;
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.AnchorTimeKind)}", "An unknown AnchorTimeKind was reset to Utc."));
+        }
+
+        if (!double.IsFinite(hud.Thickness) || hud.Thickness <= 0.0)
+        {
+            hud.Thickness = 1.0;
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.Thickness)}", "An invalid border thickness was reset to 1.0."));
+        }
+
+        if (hud.FillOpacity < 0 || hud.FillOpacity > 100)
+        {
+            hud.FillOpacity = Math.Clamp(hud.FillOpacity, 0, 100);
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.FillOpacity)}", "FillOpacity was clamped to [0, 100]."));
+        }
+
+        if (hud.BorderOpacity < 0 || hud.BorderOpacity > 100)
+        {
+            hud.BorderOpacity = Math.Clamp(hud.BorderOpacity, 0, 100);
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.BorderOpacity)}", "BorderOpacity was clamped to [0, 100]."));
+        }
+
+        if (hud.FontSize is { } fontSize && (!double.IsFinite(fontSize) || fontSize < 8.0))
+        {
+            hud.FontSize = null;
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.FontSize)}", "An invalid font size was cleared."));
+        }
+
+        if (!Enum.IsDefined(hud.IndicatorsSlotMode))
+        {
+            hud.IndicatorsSlotMode = InformationSlotLayoutMode.Vertical;
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.IndicatorsSlotMode)}", "An unknown IndicatorsSlotMode was reset to Vertical."));
+        }
+
+        if (!Enum.IsDefined(hud.DrawingsSlotMode))
+        {
+            hud.DrawingsSlotMode = InformationSlotLayoutMode.Vertical;
+            warnings.Add(Cosmetic($"{path}.{nameof(InformationHudSettings.DrawingsSlotMode)}", "An unknown DrawingsSlotMode was reset to Vertical."));
+        }
+
+        var layoutPath = $"{path}.{nameof(InformationHudSettings.LayoutItems)}";
+        if (hud.LayoutItems is null)
+        {
+            hud.LayoutItems = new List<InformationLayoutItemRecord>();
+            warnings.Add(Cosmetic(layoutPath, "A null list was replaced by an empty list."));
+            return;
+        }
+
+        RemoveNullEntries(hud.LayoutItems, layoutPath, warnings);
+        for (int i = 0; i < hud.LayoutItems.Count; i++)
+        {
+            var item = hud.LayoutItems[i];
+            if (!Enum.IsDefined(item.Kind))
+            {
+                item.Kind = InformationItemKind.Field;
+                warnings.Add(Cosmetic($"{layoutPath}[{i}].{nameof(InformationLayoutItemRecord.Kind)}", "An unknown item kind was reset to Field."));
+            }
+            if (item.FieldKey is null)
+            {
+                item.FieldKey = string.Empty;
+                warnings.Add(Cosmetic($"{layoutPath}[{i}].{nameof(InformationLayoutItemRecord.FieldKey)}", "A null FieldKey was replaced with an empty string."));
+            }
         }
     }
 

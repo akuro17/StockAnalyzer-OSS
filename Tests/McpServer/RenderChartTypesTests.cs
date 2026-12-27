@@ -1213,4 +1213,58 @@ public sealed class RenderChartTypesTests(ITestOutputHelper log)
 
         log.WriteLine($"type={type} axis={expectedAxis} bars={single.GetProperty("sourceBarCount").GetInt32()} visible={visible} end={cutoff} sourceMapDelta=0 png={final.Width}x{final.Height} CLI exit={exit} cliSourceMapDelta=0 cliPng={cliBitmap.Width}x{cliBitmap.Height}");
     }
+
+    [Theory]
+    [InlineData("Candlestick")]
+    [InlineData("HeikinAshi")]
+    [InlineData("OHLCBar")]
+    [InlineData("Line")]
+    [InlineData("Area")]
+    [InlineData("Dot")]
+    [InlineData("Invisible")]
+    [InlineData("Renko")]
+    [InlineData("Kagi")]
+    [InlineData("PointAndFigure")]
+    [InlineData("ThreeLineBreak")]
+    [InlineData("ReverseWatch")]
+    public async Task AllTwelvePriceNativeChartTypes_SupportHorizontalLines(string type)
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(160, "msft");
+        var config = new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(fixture)).Build();
+        using var runtime = McpServerComposition.Create(config, new LogSink(new StringWriter()));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        var closes = Enumerable.Range(0, 140).Select(i => 100m + (i % 20 < 10 ? i % 20 : 20 - i % 20)).ToArray();
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(fixture.DailyDirectory, "MSFT", closes);
+        string parameters = type is "Renko" or "Kagi" or "PointAndFigure"
+            ? ""","parameters":{"sizingMode":"Fixed","size":1}"""
+            : string.Empty;
+        string requestJson = $$"""
+            {"symbol":"MSFT","timeFrame":"D1","style":"UserSettings","chartType":"{{type}}","barCount":30,"width":800,"height":500{{parameters}},
+             "horizontalLines":[{"price":105,"label":"Pivot","lineStyle":"Dashed"},{"price":150,"label":"Target","outOfRange":"ExpandRange"}]}
+            """;
+
+        using JsonDocument resp = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image", requestJson))!;
+        JsonElement structured = McpTestSupport.Structured(resp);
+        Assert.False(McpTestSupport.IsError(resp), structured.GetRawText());
+        JsonElement hLines = structured.GetProperty("horizontalLines");
+        Assert.Equal(2, hLines.GetArrayLength());
+        Assert.True(hLines[0].GetProperty("visible").GetBoolean());
+        Assert.True(hLines[1].GetProperty("visible").GetBoolean());
+        Assert.True(structured.GetProperty("axes").GetProperty("priceMax").GetDecimal() >= 150m);
+    }
+
+    [Fact]
+    public async Task RelativePerformanceChartType_RejectsHorizontalLines()
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(160, "msft");
+        var config = new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(fixture)).Build();
+        using var runtime = McpServerComposition.Create(config, new LogSink(new StringWriter()));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        using JsonDocument resp = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+            """{"symbol":"MSFT","timeFrame":"D1","style":"UserSettings","chartType":"RelativePerformance","horizontalLines":[{"price":105}]}"""))!;
+        Assert.True(McpTestSupport.IsError(resp));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(resp));
+    }
 }

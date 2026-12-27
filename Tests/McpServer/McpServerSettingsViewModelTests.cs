@@ -494,6 +494,30 @@ public sealed class McpServerSettingsViewModelTests : IDisposable
         Assert.Equal(string.Empty, reloaded.Toolset);
     }
 
+    [Fact]
+    public async Task EnableChartExport_DefaultsFalse_EmitsFlag_AndPersists()
+    {
+        var manager = new McpServerSettingsManager(_testFilePath);
+        using var vm = new McpServerSettingsViewModel(manager);
+        await vm.LoadTask;
+
+        Assert.False(vm.EnableChartExport);
+        Assert.DoesNotContain(McpToolsetProfiles.EnableChartExportToken, vm.BuildSettings().BuildLaunchArgumentList());
+
+        vm.EnableChartExport = true;
+        Assert.True(vm.IsModified);
+        Assert.Contains(McpToolsetProfiles.EnableChartExportToken, vm.BuildSettings().BuildLaunchArgumentList());
+        Assert.Contains(McpToolsetProfiles.EnableChartExportToken, vm.LaunchArgumentsDisplay, StringComparison.Ordinal);
+        Assert.True(vm.BuildSettings().Clone().EnableChartExport);
+
+        await vm.SaveChangesAsync();
+        Assert.False(vm.IsModified);
+
+        using var reloaded = new McpServerSettingsViewModel(manager);
+        await reloaded.LoadTask;
+        Assert.True(reloaded.EnableChartExport);
+    }
+
     private sealed class FakeMcpServerProcessService : IMcpServerProcessService
     {
         private static readonly string FakeExePath = OperatingSystem.IsWindows() ? "StockAnalyzer.McpServer.exe" : "StockAnalyzer.McpServer";

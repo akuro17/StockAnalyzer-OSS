@@ -20,6 +20,12 @@ public sealed class McpServerSettings
     public bool EnableDiscussion { get; set; }
 
     /// <summary>
+    /// When true, StockAnalyzer.McpServer is launched with the --enable-chart-export command-line flag.
+    /// Default is false.
+    /// </summary>
+    public bool EnableChartExport { get; set; }
+
+    /// <summary>
     /// Comma-separated <c>--toolset</c> profile list (e.g. <c>core,screener,backtest</c>).
     /// Empty string (default) omits <c>--toolset</c> so all read-only tools are exposed.
     /// </summary>
@@ -62,10 +68,15 @@ public sealed class McpServerSettings
     /// </summary>
     public IReadOnlyList<string> BuildLaunchArgumentList()
     {
-        var args = new List<string>(7);
+        var args = new List<string>(8);
         if (EnableDiscussion)
         {
             args.Add(McpToolsetProfiles.EnableDiscussionToken);
+        }
+
+        if (EnableChartExport)
+        {
+            args.Add(McpToolsetProfiles.EnableChartExportToken);
         }
 
         string normalizedToolset = McpToolsetProfiles.NormalizeText(Toolset);
@@ -126,6 +137,7 @@ public sealed class McpServerSettings
         return new McpServerSettings
         {
             EnableDiscussion = EnableDiscussion,
+            EnableChartExport = EnableChartExport,
             Toolset = Toolset,
             UseTextOnlyResponse = UseTextOnlyResponse,
             CompactDefaults = CompactDefaults,

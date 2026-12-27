@@ -771,6 +771,395 @@ public class DynamicPeriodDriverIntegrationTests
         var text = StockAnalyzer.Avalonia.Services.LocalizationManager.Instance["Btn_AddIndicator"];
         Assert.False(string.IsNullOrEmpty(text), "Btn_AddIndicator must be defined in localization resources.");
     }
+
+    private static CoreIndicatorSettings Driver(int which = 0) => new()
+    {
+        Id = $"driver{which}", DisplayName = $"FFT {which}", TypeEnum = IndicatorType.FFTCycle,
+        OutputSeriesName = which == 0 ? IndicatorResult.MainSeriesName : "Oscillator",
+        IsEnabled = true, PriceSource = PriceType.Close
+    };
+
+    private static CoreIndicatorSettings Consumer() => new()
+    {
+        Id = "consumer", DisplayName = "EMA", TypeEnum = IndicatorType.EMA,
+        IsEnabled = true, IsOverlay = true, ParameterObject = new CoreEmaParameter { Period = 10 }
+    };
+
+    private static IndicatorSettingsDialogViewModel ListEditor()
+    {
+        var templates = new Mock<ITemplateService>();
+        templates.Setup(s => s.GetAllAsync<IndicatorTemplate>(TemplateType.Indicator))
+            .ReturnsAsync(new List<IndicatorTemplate>());
+        return new IndicatorSettingsDialogViewModel(Mock.Of<IDialogService>(), IndicatorFactory.Default,
+            Mock.Of<IToastNotificationService>(), templates.Object, Mock.Of<IIndicatorUserDefaultService>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ListApply_ActualComboboxOnlyAndIdMapping(bool callback)
+    {
+        var parts = StockAnalyzer.Avalonia.Tests.TestHelpers.MainWindowViewModelFactory.Create();
+        using var main = parts.Vm;
+        var chart = main.ChartViewModel;
+        chart.Candles = Array.Empty<CoreCandleData>();
+        chart.Indicators.Clear();
+        chart.Indicators.Add(Driver());
+        chart.Indicators.Add(Driver(1));
+        chart.Indicators.Add(Consumer());
+        using var vm = ListEditor();
+        vm.Initialize(chart.Indicators);
+        if (callback)
+        {
+            var apply = typeof(StockAnalyzer.Avalonia.ViewModels.ChartViewModel)
+                .GetMethod("ApplyIndicators", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            vm.OnApplyCallback = settings => apply.Invoke(chart, new object[] { settings });
+        }
+
+        vm.SelectedIndicator = vm.Indicators.Single(s => s.Id == "consumer");
+        vm.HasDynamicPeriodDriver = true; // automatic first driver is not an opt-in
+        vm.SelectedDynamicPeriodDriverOption = vm.SelectedDynamicPeriodDriverOption;
+        Assert.Empty(chart.PeriodSettings.Bindings);
+
+        vm.SelectedDynamicPeriodDriverOption = vm.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver1");
+        Assert.Empty(chart.PeriodSettings.Bindings); // still staged
+        vm.ApplyCommand.Execute(null);
+        var consumer = chart.Indicators.Single(s => s.TypeEnum == IndicatorType.EMA);
+        var driver = chart.Indicators.Single(s => s.OutputSeriesName == "Oscillator");
+        Assert.Equal(callback, consumer.Id != "consumer");
+        Assert.Equal(driver.Id, consumer.DynamicPeriodIndicatorId);
+        Assert.Equal(new DynamicPeriodBinding(driver.Id, "Oscillator"), chart.PeriodSettings.Bindings[consumer.Id]);
+
+        vm.ApplyCommand.Execute(null);
+        // Complete list replacement clears runtime consent; repeated Apply alone cannot mint a new one.
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        vm.SelectedDynamicPeriodDriverOption = vm.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver0");
+        vm.ApplyCommand.Execute(null);
+        consumer = chart.Indicators.Single(s => s.TypeEnum == IndicatorType.EMA);
+        driver = chart.Indicators.Single(s => s.TypeEnum == IndicatorType.FFTCycle && s.OutputSeriesName == "Main");
+        Assert.Equal(new DynamicPeriodBinding(driver.Id, "Main"), chart.PeriodSettings.Bindings[consumer.Id]);
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            TypeInfoResolver = StockAnalyzer.Core.Serialization.WorkspacePolymorphicResolver.CreateResolver()
+        };
+        string saved = System.Text.Json.JsonSerializer.Serialize(chart.Indicators.ToArray(), options);
+        Assert.DoesNotContain("DynamicPeriodBinding", saved);
+        Assert.DoesNotContain("PeriodSettings", saved);
+        var restored = System.Text.Json.JsonSerializer.Deserialize<CoreIndicatorSettings[]>(saved, options)!;
+        chart.Indicators.Clear();
+        foreach (var row in restored) chart.Indicators.Add(row);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SingleApply_ActualComboboxAndNoCrossChartConsent(bool callback)
+    {
+        var parts = StockAnalyzer.Avalonia.Tests.TestHelpers.MainWindowViewModelFactory.Create();
+        using var main = parts.Vm;
+        var chart = main.ChartViewModel;
+        chart.Candles = Array.Empty<CoreCandleData>();
+        chart.Indicators.Clear();
+        chart.Indicators.Add(Driver());
+        var original = Consumer();
+        original.DynamicPeriodIndicatorId = "driver0";
+        original.DynamicPeriodOutputSeriesName = "Main";
+        chart.Indicators.Add(original);
+        chart.Indicators.Add(Driver(1));
+        using var editor = new IndicatorPropertiesViewModel(original, WeakReferenceMessenger.Default,
+            new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(), chart.Indicators);
+        if (callback) editor.OnApplyCallback = chart.ApplySingleIndicator;
+        editor.SelectedDynamicPeriodDriverOption = editor.SelectedDynamicPeriodDriverOption;
+        editor.BuildReferenceOptions(chart.Indicators);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(o => o.Id == "driver1");
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.ApplyCommand.Execute(null);
+        Assert.Equal(new DynamicPeriodBinding("driver1", "Main"), chart.PeriodSettings.Bindings["consumer"]);
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver0");
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.ApplyCommand.Execute(null);
+        Assert.Equal(new DynamicPeriodBinding("driver0", "Main"), chart.PeriodSettings.Bindings["consumer"]);
+        editor.HasDynamicPeriodDriver = false;
+        editor.ApplyCommand.Execute(null);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.HasDynamicPeriodDriver = true;
+        editor.ApplyCommand.Execute(null);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver1");
+        editor.CancelCommand.Execute(null);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.ApplyCommand.Execute(null); // stale callback cannot publish the canceled choice
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver0");
+        editor.ApplyCommand.Execute(null);
+        Assert.Equal(new DynamicPeriodBinding("driver0", "Main"), chart.PeriodSettings.Bindings["consumer"]);
+        var other = new DynamicPeriodSettingsCollection();
+        foreach (var row in chart.Indicators) other.Add(row);
+        Assert.Empty(other.Bindings);
+        Assert.Null(other.Consume(editor.EditingSettings));
+        chart.Indicators.Clear();
+        foreach (var row in other) chart.Indicators.Add(row);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.ApplyCommand.Execute(null);
+        Assert.Empty(chart.PeriodSettings.Bindings);
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver1");
+        editor.ApplyCommand.Execute(null); // external reload invalidated the editor's generation
+        Assert.Empty(chart.PeriodSettings.Bindings);
+    }
+
+    [Fact]
+    public void LabelRequiresCurrentProofAndExactResolvedPair()
+    {
+        var owner = new DynamicPeriodSettingsCollection { Driver(), Driver(1), Consumer() };
+        var consumer = owner.Single(s => s.Id == "consumer");
+        var editor = owner.BeginEdit(() => { });
+        var sources = new ObservableCollection<IndicatorReferenceOption>();
+        var drivers = new ObservableCollection<IndicatorReferenceOption>();
+        void Populate() => IndicatorReferenceHelper.PopulateReferenceOptions(sources, drivers, owner, consumer.Id,
+            null, consumer.DynamicPeriodIndicatorId, null, null, consumer, editor);
+        string nativeSuffix = LocalizationManager.Instance["Suffix_PeriodNative"] ?? " [Period-native]";
+        Populate();
+        Assert.DoesNotContain(nativeSuffix, drivers.Single(d => d.Id == "driver0").DisplayName);
+        var candles = Enumerable.Range(0, 280).Select(i => { decimal p = 100m + (decimal)Math.Sin(i * 0.3) * 5m;
+            return new CoreCandleData(new DateTime(2020, 1, 1).AddDays(i), p, p + 1m, p - 1m, p, 1000L); }).ToArray();
+        var proof = new AnalysisPipelineService().CalculateIndicators(candles, owner);
+        long oldGeneration = owner.Generation;
+        owner.PublishProof(oldGeneration, proof);
+        Populate();
+        Assert.Contains(nativeSuffix, drivers.Single(d => d.Id == "driver0").DisplayName);
+        Assert.DoesNotContain(nativeSuffix, drivers.Single(d => d.Id == "driver1").DisplayName);
+        foreach (bool separate in new[] { false, true })
+        {
+            var registered = owner.Where(s => s.Id != consumer.Id).ToArray();
+            IndicatorReferenceHelper.PopulateReferenceOptions(sources, drivers, null, consumer.Id, null, null,
+                registered, separate ? registered : null, consumer, editor);
+            Assert.Contains(nativeSuffix, drivers.Single(d => d.Id == "driver0").DisplayName);
+            Assert.DoesNotContain(nativeSuffix, drivers.Single(d => d.Id == "driver1").DisplayName);
+        }
+        owner.Clear();
+        owner.PublishProof(oldGeneration, proof);
+        Assert.Null(owner.Proof); // Old generation cannot publish proof.
+    }
+
+    private sealed class CompletionDispatcher : StockAnalyzer.Core.Services.IDispatcherService
+    {
+        private readonly System.Threading.Channels.Channel<Action> _completion =
+            System.Threading.Channels.Channel.CreateUnbounded<Action>();
+        private readonly StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService _sync = new();
+        public void Post(Action action) => _sync.Post(action);
+        public void Post<T>(Action<T> action, T state)
+        {
+            if (state is System.Runtime.CompilerServices.ITuple tuple && tuple.Length >= 5 &&
+                tuple[0] is StockAnalyzer.Avalonia.ViewModels.ChartViewModel &&
+                tuple[2] is IReadOnlyDictionary<string, IIndicatorResult>)
+                _completion.Writer.TryWrite(() => _sync.Post(action, state));
+            else _sync.Post(action, state);
+        }
+
+        public Task PostAsync(Func<Task> action) => _sync.PostAsync(action);
+        public Task PostAsync<T>(Func<T, Task> action, T state) => _sync.PostAsync(action, state);
+        public bool CheckAccess() => true;
+        public void VerifyAccess() { }
+        internal async Task<Action> Next() => await _completion.Reader.ReadAsync()
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task OldChartCompletionCannotWriteCacheOrProofAfterNewApply()
+    {
+        var data = new MockDataService();
+        var dispatcher = new CompletionDispatcher();
+        using var chart = new StockAnalyzer.Avalonia.ViewModels.ChartViewModel(data, new DialogService(),
+            null!, new MockStockAnalyzerSettings(), new StockAnalyzer.Core.Services.TimeFrameManager(data),
+            null!, new StockAnalyzer.Core.Theme.ThemeManager(), new MockChartSettingsManager(), dispatcher,
+            null, new AnalysisPipelineService(), messenger: new StrongReferenceMessenger());
+        chart.Candles = Array.Empty<CoreCandleData>();
+        chart.Indicators.Clear();
+        chart.Indicators.Add(Driver());
+        chart.Indicators.Add(Driver(1));
+        var consumer = Consumer();
+        consumer.DynamicPeriodIndicatorId = "driver0";
+        chart.Indicators.Add(consumer);
+
+        object? Cache() => typeof(StockAnalyzer.Avalonia.ViewModels.ChartViewModel)
+            .GetField("_lastMathVersions", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(chart);
+        object? initialCache = Cache();
+        var candles = Enumerable.Range(0, 280).Select(i => { decimal p = 100m + (decimal)Math.Sin(i * 0.3) * 5m;
+            return new CoreCandleData(new DateTime(2020, 1, 1).AddDays(i), p, p + 1m, p - 1m, p, 1000L); }).ToArray();
+        chart.Candles = candles;
+        var old = await dispatcher.Next();
+        Assert.Same(initialCache, Cache()); // The calculated but not committed old result may not install a cache key.
+
+        using var editor = new IndicatorPropertiesViewModel(consumer, chart.Messenger,
+            dispatcher, chart.Indicators);
+        editor.OnApplyCallback = chart.ApplySingleIndicator;
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(d => d.Id == "driver1");
+        editor.ApplyCommand.Execute(null);
+        var current = await dispatcher.Next();
+        current();
+        var committed = chart.IndicatorResults!;
+        var installed = Cache();
+        var proof = chart.PeriodSettings.Proof;
+        var raw = committed["driver1"].GetSeries("Oscillator");
+        var expected = AdaptiveSmoothingHelper.NormalizeDriverSeriesCausal(AdaptiveSmoothingHelper.SmoothDriverSeries(raw));
+        Assert.Equal(expected.ToArray(), committed["consumer"].EffectiveDynamicPeriods!.ToArray());
+
+        old();
+        Assert.Same(installed, Cache());
+        Assert.Same(committed, chart.IndicatorResults);
+        Assert.Same(proof, chart.PeriodSettings.Proof);
+
+        // Re-run an unchanged ordinary calculation; cache must use current-generation math.
+        typeof(StockAnalyzer.Avalonia.ViewModels.ChartViewModel)
+            .GetMethod("CalculateIndicatorsAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(chart, null);
+        var again = await dispatcher.Next();
+        again();
+        Assert.Equal(expected.ToArray(), chart.IndicatorResults!["consumer"].EffectiveDynamicPeriods!.ToArray());
+    }
+
+    // A private deterministic UI queue for the comparison commit. All unrelated posts, including the
+    // newer primary-chart completion, remain held while we release one comparison result at a time.
+    private sealed class ComparisonCompletionDispatcher : StockAnalyzer.Core.Services.IDispatcherService
+    {
+        private readonly System.Threading.Channels.Channel<Action> _comparison =
+            System.Threading.Channels.Channel.CreateUnbounded<Action>();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _held = new();
+
+        public void Post(Action action)
+        {
+            if (action.Method.Name.Contains("RefreshComparisonOutputsAsync", StringComparison.Ordinal))
+                _comparison.Writer.TryWrite(action);
+            else _held.Enqueue(action);
+        }
+
+        public void Post<T>(Action<T> action, T state) => _held.Enqueue(() => action(state));
+        public Task PostAsync(Func<Task> action) => action();
+        public Task PostAsync<T>(Func<T, Task> action, T state) => action(state);
+        public bool CheckAccess() => true;
+        public void VerifyAccess() { }
+        internal async Task<Action> NextComparison() => await _comparison.Reader.ReadAsync()
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task OldComparisonCompletionCannotPublishAfterNewPeriodApply()
+    {
+        var dispatcher = new ComparisonCompletionDispatcher();
+        var data = new MockDataService();
+        using var chart = new StockAnalyzer.Avalonia.ViewModels.ChartViewModel(data, new DialogService(),
+            null!, new MockStockAnalyzerSettings(), new StockAnalyzer.Core.Services.TimeFrameManager(data),
+            null!, new StockAnalyzer.Core.Theme.ThemeManager(), new MockChartSettingsManager(), dispatcher,
+            null, new AnalysisPipelineService(), messenger: new StrongReferenceMessenger());
+
+        CoreCandleData[] Bars(bool shock) => Enumerable.Range(0, 357).Select(i =>
+        {
+            decimal p = 113m + (decimal)(Math.Sin(i * 0.2617993877991494) * 8 + Math.Sin(i * 0.108) * 3) + i / 25m;
+            if (shock && i >= 257) p += 21 + (i % 17) * 4;
+            return new CoreCandleData(new DateTime(2022, 3, 14).AddDays(i), p + 0.25m, p + 1m, p - 1m, p, 1000L + i % 53);
+        }).ToArray();
+
+        chart.Candles = Array.Empty<CoreCandleData>();
+        chart.Indicators.Clear();
+        chart.Symbol = "EXT20A";
+        var a = Bars(false);
+        var b = Bars(true);
+        chart.ConfigureSameAxisComparison(true, new StockAnalyzer.Core.Models.Settings.ComparisonSeriesSettingItem[]
+        {
+            new("EXT20A", ChartType.Line, "#4488CC", true),
+            new("EXT20B", ChartType.Line, "#4488CC", true)
+        }, StockAnalyzer.Core.Rendering.ChartNormalizationMode.Index100);
+        Assert.True(chart.SetSameAxisComparisonDataFromMemory(
+            new Dictionary<string, IReadOnlyList<CoreCandleData>> { ["EXT20A"] = a, ["EXT20B"] = b },
+            windowStart: DateOnly.FromDateTime(a[1].Timestamp), windowEnd: DateOnly.FromDateTime(a[^1].Timestamp)));
+
+        var driver = Driver();
+        driver.Id = "driver";
+        driver.DisplayName = "Main cycle";
+        var consumer = Consumer();
+        consumer.DisplayName = "Consumer EMA";
+        consumer.PriceSource = PriceType.Close;
+        consumer.DynamicPeriodIndicatorId = driver.Id;
+        consumer.DynamicPeriodOutputSeriesName = string.Empty;
+        var alternate = driver.Clone();
+        alternate.Id = "driverAlt";
+        alternate.DisplayName = "Alternate Oscillator";
+        alternate.OutputSeriesName = "Oscillator";
+        chart.Indicators.Add(driver);
+        chart.Indicators.Add(consumer);
+        chart.Indicators.Add(alternate);
+
+        // Use the actual kernels independently of the chart/pipeline resolver. The exact index
+        // calculation is applied to all 356 visible bars; no platform-dependent trigonometric
+        // literal is used as the expected result.
+        decimal?[] Expected(string series, bool native)
+        {
+            var fft = Assert.IsAssignableFrom<CoreIndicatorBase>(IndicatorFactory.CreateStatic(IndicatorType.FFTCycle));
+            fft.PriceSource = PriceType.Close;
+            var raw = fft.Calculate(a);
+            Assert.True(raw.IsSuccessful);
+            var smooth = AdaptiveSmoothingHelper.SmoothDriverSeries(raw.GetSeries(series));
+            var periods = native ? smooth : AdaptiveSmoothingHelper.NormalizeDriverSeriesCausal(smooth);
+            var ema = Assert.IsAssignableFrom<CoreIndicatorBase>(IndicatorFactory.CreateStatic(IndicatorType.EMA, new CoreEmaParameter { Period = 10 }));
+            ema.PriceSource = PriceType.Close;
+            var result = ema.CalculateSeries(a.Select(c => (decimal?)c.Close).ToArray(), periods);
+            Assert.True(result.IsSuccessful);
+            // PriorObservationComparisonBasis.Find is at or before (inclusive).
+            // The chosen anchor is the second real bar, so its own close is the basis.
+            decimal basis = a[1].Close;
+            return result.MainValues.Skip(1).Select(v => v is { } value
+                ? (decimal?)(100m + (value - basis) * 100m / basis) : null).ToArray();
+        }
+
+        // A successful old-generation comparison is the baseline, not a fabricated result.
+        async Task<Action> Capture()
+        {
+            await chart.RefreshComparisonOutputsAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            return await dispatcher.NextComparison();
+        }
+        (await Capture())();
+        Assert.Equal(3, chart.ComparisonOutputs.Count);
+        decimal? previous = chart.ComparisonOutputs["consumer"].MainValues[^1];
+        Assert.Equal(Expected(IndicatorResult.MainSeriesName, true), chart.ComparisonOutputs["consumer"].MainValues.ToArray());
+        var old = await Capture();
+        Assert.Empty(chart.ComparisonOutputs);
+        long oldPeriodGeneration = chart.PeriodSettings.Generation;
+        var comparisonGeneration = typeof(StockAnalyzer.Avalonia.ViewModels.ChartViewModel)
+            .GetField("_comparisonOutputGeneration", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var oldComparisonGeneration = comparisonGeneration.GetValue(chart);
+
+        using var editor = new IndicatorPropertiesViewModel(consumer, chart.Messenger, dispatcher, chart.Indicators);
+        editor.OnApplyCallback = chart.ApplySingleIndicator;
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(d => d.Id == alternate.Id);
+        editor.ApplyCommand.Execute(null);
+        Assert.True(chart.PeriodSettings.Generation > oldPeriodGeneration);
+        Assert.Equal(new DynamicPeriodBinding(alternate.Id, "Oscillator"), chart.PeriodSettings.Bindings[consumer.Id]);
+        Assert.Equal(oldComparisonGeneration, comparisonGeneration.GetValue(chart));
+        Assert.Empty(chart.ComparisonOutputs);
+        Assert.Empty(chart.Candles);
+
+        string warningBefore = chart.IndicatorSoftWarningText;
+        bool hasWarningBefore = chart.HasIndicatorSoftWarning;
+        old(); // Deliver only the old comparison, before the newer primary-chart result.
+        var stale = chart.ComparisonOutputs;
+        string warningAfter = chart.IndicatorSoftWarningText;
+        bool hasWarningAfter = chart.HasIndicatorSoftWarning;
+        decimal? staleValue = stale.TryGetValue(consumer.Id, out var invalid) ? invalid.MainValues[^1] : null;
+
+        // A fresh comparison must still commit the new, genuinely normalized value.
+        (await Capture())();
+        Assert.Equal(3, chart.ComparisonOutputs.Count);
+        decimal? current = chart.ComparisonOutputs[consumer.Id].MainValues[^1];
+        Assert.Equal(Expected("Oscillator", false), chart.ComparisonOutputs[consumer.Id].MainValues.ToArray());
+        Assert.NotEqual(previous, current);
+        Assert.True(stale.Count == 0,
+            $"Old comparison generation published {stale.Count} rows; previous={previous}, stale={staleValue}, current={current}.");
+        Assert.Equal(warningBefore, warningAfter);
+        Assert.Equal(hasWarningBefore, hasWarningAfter);
+    }
 }
 
 

@@ -13,7 +13,7 @@ using Xunit;
 namespace StockAnalyzer.Avalonia.Tests.Drawing;
 
 /// <summary>
-/// Guards that the Core drawing-value catalog and the GUI drawing objects describe the same 26 tools:
+/// Guards that the Core drawing-value catalog and the GUI drawing objects describe the same 29 tools:
 /// every name is a <see cref="ChartObjectType"/>, and the catalog result equals what the GUI object returns.
 /// </summary>
 public sealed class DrawingValueCatalogGuardTests

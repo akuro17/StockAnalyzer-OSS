@@ -29,6 +29,8 @@ public sealed class ArimaProjectionResult
     public double TargetPrice { get; }
     public int SampleCount { get; }
     public bool IsLowerBandClamped { get; }
+    public bool IsConverged { get; init; }
+    public bool FallbackUsed { get; init; }
     public int SelectedP { get; init; }
     public int SelectedD { get; init; }
     public int SelectedQ { get; init; }
@@ -148,7 +150,7 @@ public static class ArimaProjectionAnalysis
                 forecasted,
                 errorVariances,
                 out double innovationVariance,
-                out double residualStdDev);
+                out double residualStdDev, out bool solved, out bool fallbackUsed);
 
             if (!success)
             {
@@ -233,6 +235,8 @@ public static class ArimaProjectionAnalysis
                 count,
                 isLowerClamped)
             {
+                IsConverged = solved,
+                FallbackUsed = fallbackUsed,
                 SelectedP = usedP,
                 SelectedD = usedD,
                 SelectedQ = usedQ

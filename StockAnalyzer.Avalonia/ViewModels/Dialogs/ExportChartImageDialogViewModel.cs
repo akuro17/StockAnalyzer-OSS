@@ -73,6 +73,11 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     public bool IsChartTypeVisible => SelectedTargetMode == ChartExportTargetMode.FullChart;
     public bool IsCurrentOnly => ExportUsingCurrentChartType || AvailableChartTypes.Count <= 1;
     public bool CanSelectChartType => IsChartTypeVisible && !IsCurrentOnly && !_savingSelection && !IsDisposed;
+    public bool CanToggleCurrentChartType => IsChartTypeVisible && !_savingSelection && !IsDisposed;
+    public string TypedExportNotice =>
+        ExportUsingCurrentChartType && GetTypedModeHardRefusal(BuildExportOptions()) is { } refusal
+            ? refusal
+            : string.Empty;
     public IReadOnlyList<ExportChartTypeOption> AvailableChartTypes { get; }
 
     public ExportChartTypeOption? SelectedChartTypeOption
@@ -131,7 +136,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         if (route == SingleRoute.RawStyle) return current;
         if (current != null)
         {
-            ConversionNotice = _converted!.Notice;
+            ConversionNotice = string.Empty;
             return current;
         }
         var type = SelectedChartTypeOption!.Value!.Value;
@@ -140,7 +145,11 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         {
             if (IsDisposed || SelectedChartTypeOption?.Value != type || !IsChartTypeVisible) return null;
             _singleSource.Validate();
-            if (ResolveChart() is { } ready) return ready;
+            if (ResolveChart() is { } ready)
+            {
+                ConversionNotice = string.Empty;
+                return ready;
+            }
             var next = await _singleSource.Builder.PrepareAsync(_singleSource, type, token);
             if (IsDisposed || token.IsCancellationRequested || SelectedChartTypeOption?.Value != type || !IsChartTypeVisible)
             {
@@ -149,7 +158,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 return null;
             }
             Interlocked.Exchange(ref _converted, next)?.Dispose();
-            ConversionNotice = next.Notice;
+            ConversionNotice = string.Empty;
             return next.Chart;
         }
         finally { _prepareGate.Release(); }
@@ -342,6 +351,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChartTypeVisible))]
     [NotifyPropertyChangedFor(nameof(CanSelectChartType))]
+    [NotifyPropertyChangedFor(nameof(CanToggleCurrentChartType))]
     [NotifyPropertyChangedFor(nameof(IsIndicatorSelectionVisible))]
     [NotifyPropertyChangedFor(nameof(IsSingleFileSaveMode))]
     private ChartExportTargetMode _selectedTargetMode = ChartExportTargetMode.FullChart;
@@ -350,16 +360,60 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     private ExportIndicatorOption? _selectedIndicator;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPreviewError))]
     private Bitmap? _previewImage;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPreviewError))]
     private bool _isLoadingPreview;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPreviewError))]
+    private string _previewErrorMessage = string.Empty;
+
+    private string _lastPreviewStatus = string.Empty;
+
+    public bool HasPreviewError => !IsLoadingPreview && PreviewImage is null && !string.IsNullOrWhiteSpace(PreviewErrorMessage);
 
     [ObservableProperty]
     private bool _isExporting;
 
-    [ObservableProperty]
     private string _statusMessage = string.Empty;
+    private bool _showingExportProgress;
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        set => SetStatusMessage(value, exportProgress: false);
+    }
+
+    private void SetStatusMessage(string message, bool exportProgress)
+    {
+        // A replacement owns the status even when its text is identical.
+        _showingExportProgress = exportProgress;
+        if (SetProperty(ref _statusMessage, message, nameof(StatusMessage)))
+            OnPropertyChanged(nameof(DisplayStatusMessage));
+    }
+
+    private void BeginExportProgress()
+    {
+        IsExporting = true;
+        SetStatusMessage(LocalizeOrDefault("Dialog_ExportChartImage_Exporting", "Exporting chart image..."),
+            exportProgress: true);
+    }
+
+    // A delayed preview must not replace the reason a save was refused.
+    private string _jpegRefusal = string.Empty;
+    public string DisplayStatusMessage => _jpegRefusal.Length == 0 ? StatusMessage : _jpegRefusal;
+
+    private bool HasTransparentJpegSelection =>
+        SelectedFormat == ImageExportFormat.Jpeg && UseTransparentBackground;
+
+    private void ClearResolvedJpegRefusal()
+    {
+        if (!HasTransparentJpegSelection)
+            SetProperty(ref _jpegRefusal, string.Empty, nameof(DisplayStatusMessage));
+    }
 
     [ObservableProperty]
     private string _outputDimensionsText = string.Empty;
@@ -834,8 +888,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
     }
 
-    private IResourceBudgetCoordinator? ResolveTypedBudget()
-        => _typedResourceBudget ?? App.Current?.Services?.GetService<IResourceBudgetCoordinator>();
+    private IResourceBudgetCoordinator? ResolveTypedBudget() => _typedResourceBudget;
 
     private void OnTypedSourceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -865,7 +918,10 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         OnPropertyChanged(nameof(SelectedChartTypeOption));
         OnPropertyChanged(nameof(IsCurrentOnly));
         OnPropertyChanged(nameof(CanSelectChartType));
+        OnPropertyChanged(nameof(TypedExportNotice));
         StatusMessage = string.Empty;
+        PreviewErrorMessage = string.Empty;
+        _lastPreviewStatus = string.Empty;
         UnwatchTypedSource();
         if (value && _snapshot.TypedExportGeneration?.SourceOwner is { } owner)
         {
@@ -898,11 +954,13 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     partial void OnSelectedFormatChanged(ImageExportFormat value)
     {
+        ClearResolvedJpegRefusal();
         MarkUserEdited();
         OnPropertyChanged(nameof(IsQualityVisible));
         OnPropertyChanged(nameof(CanEmbedFileMetadata));
         OnPropertyChanged(nameof(CanUseTransparentBackground));
         OnPropertyChanged(nameof(FilePath));
+        OnPropertyChanged(nameof(TypedExportNotice));
         if (!_isHydratingSettings)
         {
             _ = RequestPreviewUpdateAsync();
@@ -1262,6 +1320,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     partial void OnIncludeIndicatorsChanged(bool value)
     {
         MarkUserEdited();
+        OnPropertyChanged(nameof(TypedExportNotice));
         if (!_isHydratingSettings) _ = RequestPreviewUpdateAsync();
     }
 
@@ -1280,6 +1339,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     partial void OnIncludeCrosshairChanged(bool value)
     {
         MarkUserEdited();
+        OnPropertyChanged(nameof(TypedExportNotice));
         if (!_isHydratingSettings)
         {
             _ = RequestPreviewUpdateAsync();
@@ -1293,6 +1353,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
     partial void OnUseTransparentBackgroundChanged(bool value)
     {
+        ClearResolvedJpegRefusal();
         MarkUserEdited();
         if (_isHydratingSettings) return;
         _hasEditedTransparentOrTarget = true;
@@ -1302,6 +1363,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
     partial void OnSelectedTargetModeChanged(ChartExportTargetMode value)
     {
         MarkUserEdited();
+        OnPropertyChanged(nameof(TypedExportNotice));
         if (value == ChartExportTargetMode.SelectedIndicator && SelectedIndicator == null && AvailableIndicators.Count > 0)
         {
             SelectedIndicator = AvailableIndicators[0];
@@ -1417,27 +1479,63 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         oldImage?.Dispose();
     }
 
-    private string? GetTypedExportRefusal(ChartImageExportOptions options)
+    private void ApplyPreviewFailure(string message, bool notifyTypedNotice = false)
     {
-        if (_snapshot.TypedExportGeneration is not { } generation ||
-            generation.Spec.ChartType != _chartType || ResolveTypedBudget() is null ||
-            _exportService is not ChartImageExportService ||
-            options.TargetMode != ChartExportTargetMode.FullChart || options.Format != ImageExportFormat.Png ||
-            options.IncludeCrosshair || _snapshot.PriceScale != PriceScaleType.Linear ||
-            (options.IncludeIndicators && _snapshot.IndicatorSettings.Any(s => s.IsEnabled)) ||
-            _objectManager.Objects.Any(o => _objectManager.IsVisible(o.Id)))
+        StatusMessage = message;
+        PreviewErrorMessage = message;
+        _lastPreviewStatus = message;
+        if (notifyTypedNotice)
+        {
+            OnPropertyChanged(nameof(TypedExportNotice));
+        }
+    }
+
+    private void ClearPreviewErrors()
+    {
+        PreviewErrorMessage = string.Empty;
+        if (!string.IsNullOrEmpty(_lastPreviewStatus) &&
+            string.Equals(StatusMessage, _lastPreviewStatus, StringComparison.Ordinal))
+        {
+            StatusMessage = string.Empty;
+        }
+        _lastPreviewStatus = string.Empty;
+    }
+
+    private string? GetTypedModeHardRefusal(ChartImageExportOptions options)
+    {
+        if (options.TargetMode != ChartExportTargetMode.FullChart)
         {
             return LocalizeOrDefault("Dialog_ExportChartImage_TypedUnsupported",
                 "This chart or selection cannot use current chart type export. Select full-chart PNG without active indicators, drawings, or a crosshair, or turn off the option.");
         }
 
-        if (_typedSourceToken.IsCancellationRequested || generation.Lifetime.IsCancellationRequested ||
-            generation.CanPublish?.Invoke() == false)
+        if (_snapshot.TypedExportGeneration is { } generation &&
+            (generation.Spec.ChartType != _chartType ||
+             _typedSourceToken.IsCancellationRequested ||
+             generation.Lifetime.IsCancellationRequested ||
+             generation.CanPublish?.Invoke() == false))
+        {
             return LocalizeOrDefault("Dialog_ExportChartImage_TypedStale",
                 "The source chart changed. Reopen the export dialog to use the current chart type.");
+        }
 
         return null;
     }
+
+    private bool CanUseTypedExportPipeline(ChartImageExportOptions options) =>
+        _snapshot.TypedExportGeneration is { } generation &&
+        generation.Spec.ChartType == _chartType &&
+        ResolveTypedBudget() is not null &&
+        _exportService is ChartImageExportService &&
+        options.TargetMode == ChartExportTargetMode.FullChart &&
+        options.Format == ImageExportFormat.Png &&
+        !options.IncludeCrosshair &&
+        _snapshot.PriceScale == PriceScaleType.Linear &&
+        !(options.IncludeIndicators && _snapshot.IndicatorSettings?.Any(s => s.IsEnabled) == true) &&
+        !_objectManager.Objects.Any(o => _objectManager.IsVisible(o.Id)) &&
+        !_typedSourceToken.IsCancellationRequested &&
+        !generation.Lifetime.IsCancellationRequested &&
+        generation.CanPublish?.Invoke() != false;
 
     private Task<byte[]> RenderTypedExportBytesAsync(
         ChartImageExportOptions options, ChartImageMetadata metadata, int? previewMaxWidth, CancellationToken token)
@@ -1591,11 +1689,16 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         try
         {
             IsLoadingPreview = true;
+            PreviewErrorMessage = string.Empty;
             await Task.Delay(50, ct); // Debounce
             if (IsDisposed || ct.IsCancellationRequested) return;
 
             if (!useTyped && SelectedTargetMode != ChartExportTargetMode.FullChart && !HasActiveIndicators)
             {
+                ClearPreviewErrors();
+                PreviewErrorMessage = LocalizeOrDefault(
+                    "Dialog_ExportChartImage_NoActiveIndicators",
+                    "No active indicators are available to export.");
                 ClearPreviewImage();
                 return;
             }
@@ -1603,9 +1706,9 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             var options = BuildExportOptions();
             var metadata = BuildMetadata();
 
-            if (useTyped && GetTypedExportRefusal(options) is { } refusal)
+            if (useTyped && GetTypedModeHardRefusal(options) is { } refusal)
             {
-                StatusMessage = refusal;
+                ApplyPreviewFailure(refusal, notifyTypedNotice: true);
                 ClearPreviewImage();
                 return;
             }
@@ -1614,25 +1717,28 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             ct.ThrowIfCancellationRequested();
             if (chart == null)
             {
-                StatusMessage = ExportChartTypeOption.InvalidMessage;
+                ApplyPreviewFailure(ExportChartTypeOption.InvalidMessage);
                 ClearPreviewImage();
                 return;
             }
 
-            var previewBytes = useTyped
+            bool useTypedPipeline = useTyped && CanUseTypedExportPipeline(options);
+            var previewBytes = useTypedPipeline
                 ? await RenderTypedExportBytesAsync(options, metadata, PreviewMaxWidth, ct)
                 : await RenderExportBytesAsync(chart, options, metadata, PreviewMaxWidth, ct);
             if (!ReferenceEquals(chart, _originalChart)) _singleSource?.Validate();
 
             if (IsDisposed || ct.IsCancellationRequested) return;
-            if (useTyped && GetTypedExportRefusal(options) is { } afterRender)
+            if (useTyped && GetTypedModeHardRefusal(options) is { } afterRender)
             {
-                StatusMessage = afterRender;
+                ApplyPreviewFailure(afterRender, notifyTypedNotice: true);
                 ClearPreviewImage();
                 return;
             }
             if (previewBytes == null || previewBytes.Length == 0)
             {
+                ClearPreviewErrors();
+                PreviewErrorMessage = LocalizeOrDefault("Dialog_ExportChartImage_RenderFailed", "Failed to render chart image.");
                 ClearPreviewImage();
                 return;
             }
@@ -1645,6 +1751,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 return;
             }
 
+            ClearPreviewErrors();
             var oldImage = PreviewImage;
             PreviewImage = newImage;
             oldImage?.Dispose();
@@ -1658,14 +1765,15 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             if (ex is ExportConversionException && !IsDisposed && !ct.IsCancellationRequested)
             {
                 ClearPreviewImage();
-                ConversionNotice = StatusMessage = ex.Message;
+                ConversionNotice = ex.Message;
+                ApplyPreviewFailure(ex.Message);
                 return;
             }
             _logger.LogError(ex, "Failed to render chart export preview.");
             if (!IsDisposed && !ct.IsCancellationRequested)
             {
                 ClearPreviewImage();
-                StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_RenderFailed", "Failed to render chart image.");
+                ApplyPreviewFailure(LocalizeOrDefault("Dialog_ExportChartImage_RenderFailed", "Failed to render chart image."));
             }
         }
         finally
@@ -1700,15 +1808,30 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
     }
 
+    private bool TryRefuseTransparentJpegSave()
+    {
+        if (!HasTransparentJpegSelection)
+        {
+            ClearResolvedJpegRefusal();
+            return false;
+        }
+
+        var reason = LocalizeOrDefault("Dialog_ExportChartImage_JpegTransparencyRefused",
+            "JPEG does not support a transparent background. Select PNG or WebP.");
+        SetProperty(ref _jpegRefusal, reason, nameof(DisplayStatusMessage));
+        return true;
+    }
+
     [RelayCommand]
     private async Task SaveAsync()
     {
+        if (TryRefuseTransparentJpegSave()) return;
         bool useTyped = ExportUsingCurrentChartType;
         long revision = Interlocked.Read(ref _typedInputRevision);
         var typedOptions = useTyped ? BuildExportOptions() : null;
-        if (typedOptions is not null && GetTypedExportRefusal(typedOptions) is { } refusal)
+        if (typedOptions is not null && GetTypedModeHardRefusal(typedOptions) is { } refusal)
         {
-            StatusMessage = refusal;
+            ApplyPreviewFailure(refusal, notifyTypedNotice: true);
             return;
         }
 
@@ -1734,19 +1857,19 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             return;
         }
 
-        CancellationTokenSource? exportCts = null;
-        _savingSelection = true;
-        OnPropertyChanged(nameof(CanSelectChartType));
+        var exportState = ResetExportCts();
+        if (exportState == null) return;
+        var (exportCts, ct) = exportState.Value;
         try
         {
-            var exportState = ResetExportCts();
-            if (exportState == null) return;
-            exportCts = exportState.Value.Cts;
-            var ct = exportState.Value.Token;
+            _savingSelection = true;
+            OnPropertyChanged(nameof(CanSelectChartType));
+            OnPropertyChanged(nameof(CanToggleCurrentChartType));
             var requestedFormat = SelectedFormat;
             var requestedMode = SelectedTargetMode;
             var chart = await PrepareChartAsync(ct);
             if (requestedFormat != SelectedFormat || requestedMode != SelectedTargetMode || ct.IsCancellationRequested) return;
+            if (TryRefuseTransparentJpegSave()) return;
             if (chart == null)
             {
                 StatusMessage = ExportChartTypeOption.InvalidMessage;
@@ -1766,6 +1889,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 var message = string.Format(CultureInfo.CurrentCulture, template, Path.GetFileName(fullPath));
 
                 var confirmed = await _dialogService.ShowConfirmationAsync(title, message);
+                if (IsDisposed || ct.IsCancellationRequested) return;
                 if (!confirmed)
                 {
                     StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_SaveCancelled", "Save cancelled.");
@@ -1778,25 +1902,27 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
                 useTyped != ExportUsingCurrentChartType || !ReferenceEquals(chart, ResolveChart()) ||
                 (useTyped && revision != Interlocked.Read(ref _typedInputRevision)))
                 return;
-            if (typedOptions is not null && GetTypedExportRefusal(typedOptions) is { } beforeRender)
+            if (TryRefuseTransparentJpegSave()) return;
+            if (typedOptions is not null && GetTypedModeHardRefusal(typedOptions) is { } beforeRender)
             {
-                StatusMessage = beforeRender;
+                ApplyPreviewFailure(beforeRender, notifyTypedNotice: true);
                 return;
             }
 
             if (!ReferenceEquals(chart, _originalChart)) _singleSource?.Validate();
-            _typedSaveActive = useTyped;
-            IsExporting = true;
-            StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_Exporting", "Exporting chart image...");
-
             var options = typedOptions ?? BuildExportOptions();
+            bool useTypedPipeline = useTyped && CanUseTypedExportPipeline(options);
+            _typedSaveActive = useTypedPipeline;
+            BeginExportProgress();
+
             var metadata = BuildMetadata();
 
-            var imageBytes = useTyped
+            var imageBytes = useTypedPipeline
                 ? await RenderTypedExportBytesAsync(options, metadata, null, ct)
                 : await RenderExportBytesAsync(chart, options, metadata, null, ct);
 
             if (IsDisposed || ct.IsCancellationRequested) return;
+            if (TryRefuseTransparentJpegSave()) return;
 
             if (imageBytes == null || imageBytes.Length == 0)
             {
@@ -1809,12 +1935,12 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             }
 
             bool success;
-            if (useTyped)
+            if (useTypedPipeline)
             {
                 if (revision != Interlocked.Read(ref _typedInputRevision)) return;
-                if (GetTypedExportRefusal(options) is { } beforeWrite)
+                if (GetTypedModeHardRefusal(options) is { } beforeWrite)
                 {
-                    StatusMessage = beforeWrite;
+                    ApplyPreviewFailure(beforeWrite, notifyTypedNotice: true);
                     return;
                 }
                 var gateway = new FileChartExportWriteGateway(Path.GetDirectoryName(Path.GetFullPath(fullPath))!);
@@ -1831,8 +1957,13 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
             }
             else
             {
-                if (ExportUsingCurrentChartType || options.TargetMode != SelectedTargetMode || options.Format != SelectedFormat ||
-                    !ReferenceEquals(chart, ResolveChart())) return;
+                if (useTyped != ExportUsingCurrentChartType || options.TargetMode != SelectedTargetMode ||
+                    options.Format != SelectedFormat || !ReferenceEquals(chart, ResolveChart())) return;
+                if (useTyped && GetTypedModeHardRefusal(options) is { } beforeWrite)
+                {
+                    ApplyPreviewFailure(beforeWrite, notifyTypedNotice: true);
+                    return;
+                }
                 if (!ReferenceEquals(chart, _originalChart)) _singleSource?.Validate();
                 if (ReferenceEquals(chart, _converted?.Chart))
                 {
@@ -1860,14 +1991,17 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
         catch (OperationCanceledException)
         {
+            if (!OwnsExport(exportCts)) return;
             StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_SaveCancelled", "Save cancelled.");
         }
         catch (Exception ex)
         {
+            if (!OwnsExport(exportCts)) return;
             if (ex is ExportConversionException)
             {
                 ClearPreviewImage();
-                ConversionNotice = StatusMessage = ex.Message;
+                ConversionNotice = ex.Message;
+                ApplyPreviewFailure(ex.Message);
                 return;
             }
             _logger.LogError(ex, "Failed during chart image save.");
@@ -1876,13 +2010,7 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
         finally
         {
-            _savingSelection = false;
-            OnPropertyChanged(nameof(CanSelectChartType));
-            if (exportCts != null && ReleaseExportCts(exportCts))
-            {
-                _typedSaveActive = false;
-                IsExporting = false;
-            }
+            EndExportProgress(exportCts);
         }
     }
 
@@ -1920,12 +2048,12 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
 
         try
         {
-            IsExporting = true;
-            StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_Exporting", "Exporting chart image...");
+            BeginExportProgress();
 
             var options = BuildExportOptions();
             var metadata = BuildMetadata();
 
+            if (TryRefuseTransparentJpegSave()) return;
             var batchResult = await _indicatorExportService.ExportIndicatorsToDirectoryAsync(
                 _snapshot,
                 _layout,
@@ -1956,20 +2084,38 @@ public partial class ExportChartImageDialogViewModel : ViewModelBase, IDisposabl
         }
         catch (OperationCanceledException)
         {
+            if (!OwnsExport(exportCts)) return;
             StatusMessage = LocalizeOrDefault("Dialog_ExportChartImage_SaveCancelled", "Save cancelled.");
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed during batch indicator image export.");
+            if (!OwnsExport(exportCts)) return;
             var errorFormat = LocalizeOrDefault("Dialog_ExportChartImage_SaveErrorFormat", "Error: {0}");
             StatusMessage = string.Format(CultureInfo.CurrentCulture, errorFormat, ex.Message);
         }
         finally
         {
-            if (ReleaseExportCts(exportCts))
-            {
-                IsExporting = false;
-            }
+            EndExportProgress(exportCts);
+        }
+    }
+
+    private bool OwnsExport(CancellationTokenSource source) =>
+        ReferenceEquals(Volatile.Read(ref _exportCts), source);
+
+    private void EndExportProgress(CancellationTokenSource completed)
+    {
+        if (!ReleaseExportCts(completed)) return;
+
+        _typedSaveActive = false;
+        if (_showingExportProgress)
+            StatusMessage = string.Empty;
+        IsExporting = false;
+        if (_savingSelection)
+        {
+            _savingSelection = false;
+            OnPropertyChanged(nameof(CanSelectChartType));
+            OnPropertyChanged(nameof(CanToggleCurrentChartType));
         }
     }
 

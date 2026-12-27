@@ -83,6 +83,7 @@ public class CoreHilbertTransformIndicator : CoreIndicatorBase
             DetrendMode: DetrendMode);
 
         // Compute only across contiguous non-null segments; never substitute 0m for missing bars.
+        HilbertPolarSnapshot? snapshot = null;
         int segStart = 0;
         while (segStart < count)
         {
@@ -109,6 +110,12 @@ public class CoreHilbertTransformIndicator : CoreIndicatorBase
 
                 var decomposition = HilbertDecompositionEngine.Decompose(segPrices.AsSpan(0, segLen), parameters);
 
+                if (segEnd == count && segLen > warmupBars)
+                {
+                    var polar = PolarCoordinateDecompositionEngine.Decompose(decomposition);
+                    snapshot = new HilbertPolarSnapshot(count - 1, decomposition[segLen - 1], polar[segLen - 1]);
+                }
+
                 for (int k = warmupBars; k < segLen; k++)
                 {
                     var sample = decomposition[k];
@@ -132,6 +139,6 @@ public class CoreHilbertTransformIndicator : CoreIndicatorBase
             { "Quadrature", Quadrature }
         };
 
-        return IndicatorResult.Success(resultSeries);
+        return IndicatorResult.Success(resultSeries, customData: snapshot);
     }
 }

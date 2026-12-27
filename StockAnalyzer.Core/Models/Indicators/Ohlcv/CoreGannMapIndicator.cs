@@ -5,7 +5,6 @@ using StockAnalyzer.Core.Services.Analysis.PatternEngines;
 
 namespace StockAnalyzer.Core.Models.Indicators.Ohlcv;
 
-[StockAnalyzerIndicator(IndicatorType.GannMap)]
 public sealed class CoreGannMapIndicator : CoreIndicatorBase
 {
     private IReadOnlyList<decimal?> _balance = [], _cross = [], _up = [], _down = [];

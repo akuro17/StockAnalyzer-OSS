@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 
 namespace StockAnalyzer.Core.Analysis;
@@ -18,7 +19,10 @@ public sealed record SsaDecompositionResult(
     int EffectiveRank,
     double Slope,
     double Intercept,
-    bool IsDegenerate);
+    bool IsDegenerate)
+{
+    public bool IsConverged { get; init; }
+}
 
 /// <summary>
 /// Pure C# mathematical core engine for Singular Spectrum Analysis (SSA) decomposition.
@@ -139,9 +143,14 @@ public static class SsaDecompositionEngine
     /// Explicitly enforces symmetry: S[i, j] == S[j, i].
     /// </summary>
     public static void BuildLagCovarianceMatrix(ReadOnlySpan<double> processed, int l, int k, double[,] sMatrix)
+        => BuildLagCovarianceMatrix(processed, l, k, sMatrix, CancellationToken.None);
+
+    private static void BuildLagCovarianceMatrix(ReadOnlySpan<double> processed, int l, int k, double[,] sMatrix, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         for (int i = 0; i < l; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int j = i; j < l; j++)
             {
                 double sum = 0.0;
@@ -157,6 +166,7 @@ public static class SsaDecompositionEngine
         // Explicit symmetrization pass to guard against minor floating-point divergence
         for (int i = 0; i < l; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int j = i + 1; j < l; j++)
             {
                 double avg = 0.5 * (sMatrix[i, j] + sMatrix[j, i]);
@@ -170,8 +180,13 @@ public static class SsaDecompositionEngine
     /// Solves the real symmetric eigensystem A * V = V * D using the classic Jacobi eigenvalue method.
     /// </summary>
     public static void ComputeJacobiEigensystem(double[,] a, int n, double[] d, double[,] v)
+        => ComputeJacobiEigensystem(a, n, d, v, CancellationToken.None);
+
+    internal static bool ComputeJacobiEigensystem(double[,] a, int n, double[] d, double[,] v, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         double[,] matrix = (double[,])a.Clone();
+        bool converged = false;
 
         // Initialize eigenvector matrix V to identity
         for (int i = 0; i < n; i++)
@@ -185,6 +200,7 @@ public static class SsaDecompositionEngine
 
         for (int sweep = 0; sweep < MaxJacobiSweeps; sweep++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // Sum off-diagonal elements
             double sumOffDiag = 0.0;
             for (int i = 0; i < n - 1; i++)
@@ -197,6 +213,7 @@ public static class SsaDecompositionEngine
 
             if (sumOffDiag < JacobiConvergenceTolerance)
             {
+                converged = true;
                 break;
             }
 
@@ -204,6 +221,7 @@ public static class SsaDecompositionEngine
 
             for (int p = 0; p < n - 1; p++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (int q = p + 1; q < n; q++)
                 {
                     double apq = matrix[p, q];
@@ -218,65 +236,7 @@ public static class SsaDecompositionEngine
 
                     if (absApq > threshold)
                     {
-                        double h = d[q] - d[p];
-                        double t;
-                        if (absApq <= JacobiConvergenceTolerance * Math.Abs(h))
-                        {
-                            t = apq / h;
-                        }
-                        else
-                        {
-                            double theta = 0.5 * h / apq;
-                            t = 1.0 / (Math.Abs(theta) + Math.Sqrt(1.0 + theta * theta));
-                            if (theta < 0.0) t = -t;
-                        }
-
-                        double c = 1.0 / Math.Sqrt(1.0 + t * t);
-                        double s = t * c;
-                        double tau = s / (1.0 + c);
-
-                        d[p] -= t * apq;
-                        d[q] += t * apq;
-                        matrix[p, q] = 0.0;
-                        matrix[q, p] = 0.0;
-
-                        for (int j = 0; j < p; j++)
-                        {
-                            double g = matrix[j, p];
-                            double valH = matrix[j, q];
-                            matrix[j, p] = g - s * (valH + g * tau);
-                            matrix[j, q] = valH + s * (g - valH * tau);
-                            matrix[p, j] = matrix[j, p];
-                            matrix[q, j] = matrix[q, j];
-                        }
-
-                        for (int j = p + 1; j < q; j++)
-                        {
-                            double g = matrix[p, j];
-                            double valH = matrix[j, q];
-                            matrix[p, j] = g - s * (valH + g * tau);
-                            matrix[j, q] = valH + s * (g - valH * tau);
-                            matrix[p, j] = matrix[p, j];
-                            matrix[q, j] = matrix[q, j];
-                        }
-
-                        for (int j = q + 1; j < n; j++)
-                        {
-                            double g = matrix[p, j];
-                            double valH = matrix[q, j];
-                            matrix[p, j] = g - s * (valH + g * tau);
-                            matrix[q, j] = valH + s * (g - valH * tau);
-                            matrix[p, j] = matrix[p, j];
-                            matrix[q, j] = matrix[q, j];
-                        }
-
-                        for (int j = 0; j < n; j++)
-                        {
-                            double g = v[j, p];
-                            double valH = v[j, q];
-                            v[j, p] = g - s * (valH + g * tau);
-                            v[j, q] = valH + s * (g - valH * tau);
-                        }
+                        ApplyJacobiRotation(matrix, n, d, v, p, q, apq, absApq);
                     }
                 }
             }
@@ -299,6 +259,72 @@ public static class SsaDecompositionEngine
                 }
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        return converged;
+    }
+
+    // The working matrix, current eigenvalues and eigenvectors are updated for one accepted Jacobi pivot.
+    internal static void ApplyJacobiRotation(double[,] matrix, int n, double[] d, double[,] v, int p, int q, double apq, double absApq)
+    {
+        double h = d[q] - d[p];
+        double t;
+        if (absApq <= JacobiConvergenceTolerance * Math.Abs(h))
+        {
+            t = apq / h;
+        }
+        else
+        {
+            double theta = 0.5 * h / apq;
+            t = 1.0 / (Math.Abs(theta) + Math.Sqrt(1.0 + theta * theta));
+            if (theta < 0.0) t = -t;
+        }
+
+        double c = 1.0 / Math.Sqrt(1.0 + t * t);
+        double s = t * c;
+        double tau = s / (1.0 + c);
+
+        d[p] -= t * apq;
+        d[q] += t * apq;
+        matrix[p, q] = 0.0;
+        matrix[q, p] = 0.0;
+
+        for (int j = 0; j < p; j++)
+        {
+            double g = matrix[j, p];
+            double valH = matrix[j, q];
+            matrix[j, p] = g - s * (valH + g * tau);
+            matrix[j, q] = valH + s * (g - valH * tau);
+            matrix[p, j] = matrix[j, p];
+            matrix[q, j] = matrix[j, q];
+        }
+
+        for (int j = p + 1; j < q; j++)
+        {
+            double g = matrix[p, j];
+            double valH = matrix[j, q];
+            matrix[p, j] = g - s * (valH + g * tau);
+            matrix[j, q] = valH + s * (g - valH * tau);
+            matrix[j, p] = matrix[p, j];
+            matrix[q, j] = matrix[j, q];
+        }
+
+        for (int j = q + 1; j < n; j++)
+        {
+            double g = matrix[p, j];
+            double valH = matrix[q, j];
+            matrix[p, j] = g - s * (valH + g * tau);
+            matrix[q, j] = valH + s * (g - valH * tau);
+            matrix[j, p] = matrix[p, j];
+            matrix[j, q] = matrix[q, j];
+        }
+
+        for (int j = 0; j < n; j++)
+        {
+            double g = v[j, p];
+            double valH = v[j, q];
+            v[j, p] = g - s * (valH + g * tau);
+            v[j, q] = valH + s * (g - valH * tau);
+        }
     }
 
     /// <summary>
@@ -309,7 +335,12 @@ public static class SsaDecompositionEngine
         ReadOnlySpan<double> input,
         int embeddingDimension,
         SsaDetrendMode mode = SsaDetrendMode.LeastSquaresLinear)
+        => Decompose(input, embeddingDimension, mode, CancellationToken.None);
+
+    public static SsaDecompositionResult Decompose(
+        ReadOnlySpan<double> input, int embeddingDimension, SsaDetrendMode mode, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int n = input.Length;
         if (n < MinSampleCount)
         {
@@ -363,7 +394,7 @@ public static class SsaDecompositionEngine
             }
 
             sMatrix = new double[l, l];
-            BuildLagCovarianceMatrix(processed, l, k, sMatrix);
+            BuildLagCovarianceMatrix(processed, l, k, sMatrix, cancellationToken);
         }
         finally
         {
@@ -375,7 +406,7 @@ public static class SsaDecompositionEngine
 
         double[] eigenvalues = new double[l];
         double[,] eigenvectors = new double[l, l];
-        ComputeJacobiEigensystem(sMatrix, l, eigenvalues, eigenvectors);
+        bool converged = ComputeJacobiEigensystem(sMatrix, l, eigenvalues, eigenvectors, cancellationToken);
 
         int[] sortedIndices = Enumerable.Range(0, l)
             .OrderByDescending(idx => eigenvalues[idx])
@@ -413,7 +444,7 @@ public static class SsaDecompositionEngine
             effectiveRank,
             slope,
             intercept,
-            isDegenerate);
+            isDegenerate) { IsConverged = converged };
     }
 
     /// <summary>
@@ -426,7 +457,12 @@ public static class SsaDecompositionEngine
         ReadOnlySpan<int> componentIndices,
         double[,] eigenvectors,
         Span<double> destination)
+        => ReconstructGroup(processed, l, k, componentIndices, eigenvectors, destination, CancellationToken.None);
+
+    internal static void ReconstructGroup(ReadOnlySpan<double> processed, int l, int k,
+        ReadOnlySpan<int> componentIndices, double[,] eigenvectors, Span<double> destination, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int n = processed.Length;
         destination.Clear();
 
@@ -435,6 +471,7 @@ public static class SsaDecompositionEngine
 
         for (int m = 0; m < numSelected; m++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int eigIdx = componentIndices[m];
             // Compute factor vector V = X^T * U
             double[] factorV = new double[k];

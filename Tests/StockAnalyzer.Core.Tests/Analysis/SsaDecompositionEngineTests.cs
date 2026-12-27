@@ -3,11 +3,111 @@ using System.Collections.Generic;
 using System.Linq;
 using StockAnalyzer.Core.Analysis;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StockAnalyzer.Core.Tests.Analysis;
 
-public class SsaDecompositionEngineTests
+public class SsaDecompositionEngineTests(ITestOutputHelper output)
 {
+    private static double[,] DenseSpd()
+    {
+        var matrix = new double[5, 5];
+        for (int i = 0; i < 5; i++)
+        for (int j = 0; j < 5; j++)
+            matrix[i, j] = i == j ? 6.0 : 1.0;
+        return matrix;
+    }
+
+    [Fact]
+    public void JacobiSingleRotation_UpdatesAllTransposesAndRetainsSavedOperands()
+    {
+        const int n = 5, p = 1, q = 3;
+        var matrix = DenseSpd();
+        var before = (double[,])matrix.Clone();
+        var d = Enumerable.Repeat(6.0, n).ToArray();
+        var v = new double[n, n];
+        for (int i = 0; i < n; i++) v[i, i] = 1.0;
+
+        // Equal pivot diagonals and positive A[p,q] select t=1. Preserve the old operands
+        // for every j outside the pivot; test the same tau arithmetic, not a final matrix.
+        double cosine = 1.0 / Math.Sqrt(2.0);
+        double sine = cosine;
+        double tau = sine / (1.0 + cosine);
+        var expected = (double[,])before.Clone();
+        foreach (int j in new[] { 0, 2, 4 })
+        {
+            double g = before[Math.Min(j, p), Math.Max(j, p)];
+            double h = before[Math.Min(j, q), Math.Max(j, q)];
+            expected[Math.Min(j, p), Math.Max(j, p)] = g - sine * (h + g * tau);
+            expected[Math.Min(j, q), Math.Max(j, q)] = h + sine * (g - h * tau);
+        }
+        expected[p, q] = 0.0;
+
+        // This method is the operation invoked by the production eigensolver for each accepted pivot.
+        SsaDecompositionEngine.ApplyJacobiRotation(matrix, n, d, v, p, q, before[p, q], Math.Abs(before[p, q]));
+
+        var mismatches = new List<string>();
+        for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+        {
+            output.WriteLine(FormattableString.Invariant($"({i},{j}) expectedUpper={expected[i,j]:R} upper={matrix[i,j]:R} lower={matrix[j,i]:R}"));
+            Assert.Equal(expected[i, j], matrix[i, j]);
+            if (matrix[i, j] != matrix[j, i])
+                mismatches.Add(FormattableString.Invariant($"({i},{j}) {matrix[i,j]:R} != {matrix[j,i]:R}"));
+        }
+
+        Assert.Equal(new[] { 6.0, 5.0, 6.0, 7.0, 6.0 }, d);
+        Assert.Equal(0.0, matrix[p, q]);
+        Assert.Equal(0.0, matrix[q, p]);
+        Assert.Empty(mismatches);
+    }
+
+    [Fact]
+    public void JacobiEigensystem_PsdFixturesHaveAccurateResidualsAndUnchangedInputs()
+    {
+        // The repeated spectrum is not just diagonal: its leading block needs a nontrivial rotation.
+        var cases = new (string Name, double[,] Matrix, double[] SortedSpectrum)[]
+        {
+            ("identity", new double[,] { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, new[] { 1.0, 1.0, 1.0 }),
+            ("n=1", new double[,] { { 4 } }, new[] { 4.0 }),
+            ("repeated", new double[,] { { 2, 1, 0 }, { 1, 2, 0 }, { 0, 0, 1 } }, new[] { 1.0, 1.0, 3.0 }),
+            ("distinct", new double[,] { { 4, 1 }, { 1, 3 } }, new[] { (7-Math.Sqrt(5))/2, (7+Math.Sqrt(5))/2 }),
+            ("dense", DenseSpd(), new[] { 5.0, 5.0, 5.0, 5.0, 10.0 })
+        };
+        foreach (var (name, a, spectrum) in cases)
+        {
+            int n = a.GetLength(0);
+            var before = (double[,])a.Clone();
+            var d = new double[n];
+            var v = new double[n, n];
+            SsaDecompositionEngine.ComputeJacobiEigensystem(a, n, d, v);
+
+            var sorted = d.OrderBy(x => x).ToArray();
+            double orthogonalError = 0, residual = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Assert.InRange(Math.Abs(spectrum[i] - sorted[i]), 0, 1e-9);
+                Assert.True(v[0, i] >= 0);
+                for (int j = 0; j < n; j++)
+                {
+                    Assert.Equal(before[i, j], a[i, j]);
+                    double dot = 0, av = 0;
+                    for (int k = 0; k < n; k++)
+                    {
+                        dot += v[k, i] * v[k, j];
+                        av += a[i, k] * v[k, j];
+                    }
+                    orthogonalError = Math.Max(orthogonalError, Math.Abs(dot - (i == j ? 1 : 0)));
+                    residual = Math.Max(residual, Math.Abs(av - v[i, j] * d[j]));
+                }
+            }
+            output.WriteLine(FormattableString.Invariant($"{name}: d=[{string.Join(",", d.Select(x => x.ToString("R", System.Globalization.CultureInfo.InvariantCulture)))}] VtV-I={orthogonalError:R} AV-VD={residual:R}"));
+            Assert.True(orthogonalError < 1e-10);
+            Assert.True(residual < 1e-9);
+        }
+    }
+
+
     [Fact]
     public void Detrend_LeastSquares_LinearTrend_ExtractsExactSlopeAndIntercept()
     {
@@ -191,5 +291,21 @@ public class SsaDecompositionEngineTests
             Assert.True(v[0, j] >= 0.0, $"Eigenvector column {j} should have non-negative first element, got {v[0, j]}");
             Assert.True(d[j] >= 0.0, $"Eigenvalue {j} should be non-negative, got {d[j]}");
         }
+    }
+
+    [Fact]
+    public void T10_JacobiStopAndTokenOverload()
+    {
+        double[] samples = Enumerable.Range(0, 40).Select(i => 100 + Math.Sin(i * .3)).ToArray();
+        var old = SsaDecompositionEngine.Decompose(samples, 10);
+        var detailed = SsaDecompositionEngine.Decompose(samples, 10, SsaDetrendMode.LeastSquaresLinear, System.Threading.CancellationToken.None);
+        Assert.Equal(old.Eigenvalues, detailed.Eigenvalues);
+        Assert.True(detailed.IsConverged);
+        using var cts = new System.Threading.CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() => SsaDecompositionEngine.Decompose(samples, 10, SsaDetrendMode.LeastSquaresLinear, cts.Token));
+        double[,] bad = new double[,] {{ 1.0, double.NaN }, { double.NaN, 1.0 }};
+        Assert.False(SsaDecompositionEngine.ComputeJacobiEigensystem(bad, 2, new double[2], new double[2,2],
+            System.Threading.CancellationToken.None));
     }
 }

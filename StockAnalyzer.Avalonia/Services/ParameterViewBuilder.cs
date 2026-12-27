@@ -687,7 +687,9 @@ public class ParameterViewBuilder
           prop.Name is "MinRectangleFormationBars" or "MinRisingWedgeFormationBars"
               or "MinFallingWedgeFormationBars" or "MinAscendingTriangleFormationBars"
               or "MinDescendingTriangleFormationBars" or "MinSymmetricTriangleFormationBars"
-              or "MinPennantFormationBars"));
+              or "MinPennantFormationBars") ||
+         (typeof(CoreBoundaryPatternParameterBase).IsAssignableFrom(prop.DeclaringType) &&
+          prop.Name == nameof(CoreBoundaryPatternParameterBase.MinFormationBars)));
 
     private static Control BuildFormationBarsControl(
         PropertyInfo prop, object parameterObject, RangeAttribute range, string displayLabel, bool inline)

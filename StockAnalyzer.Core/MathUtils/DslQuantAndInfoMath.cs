@@ -1085,19 +1085,19 @@ public static class DslQuantAndInfoMath
         }
     }
 
-    private static bool IsLeapYear(int yyyy)
+    internal static bool IsLeapYear(int yyyy)
         => (yyyy % 4 == 0 && yyyy % 100 != 0) || (yyyy % 400 == 0);
 
-    private static int DaysInYear(int yyyy) => IsLeapYear(yyyy) ? 366 : 365;
+    internal static int DaysInYear(int yyyy) => IsLeapYear(yyyy) ? 366 : 365;
 
-    private static int DaysInMonth(int yyyy, int mm) => mm switch
+    internal static int DaysInMonth(int yyyy, int mm) => mm switch
     {
         2 => IsLeapYear(yyyy) ? 29 : 28,
         4 or 6 or 9 or 11 => 30,
         _ => 31,
     };
 
-    private static int DaysFromCivil(int y, int m, int d)
+    internal static int DaysFromCivil(int y, int m, int d)
     {
         int yAdj = y - (m <= 2 ? 1 : 0);
         int era = (yAdj >= 0 ? yAdj : yAdj - 399) / 400;
@@ -1107,7 +1107,7 @@ public static class DslQuantAndInfoMath
         return (era * 146097) + doe - 719468;
     }
 
-    private static void CivilFromDays(int serial, out int y, out int m, out int d)
+    internal static void CivilFromDays(int serial, out int y, out int m, out int d)
     {
         long z = serial + 719468L;
         long era = (z >= 0L ? z : z - 146096L) / 146097L;

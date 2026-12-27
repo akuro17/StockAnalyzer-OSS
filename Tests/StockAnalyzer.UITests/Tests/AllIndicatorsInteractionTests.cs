@@ -26,7 +26,7 @@ namespace StockAnalyzer.UITests.Tests
                 var mainPage = new MainWindowPage(MainWindow!, this);
 
                 var indicatorTypes = IndicatorFactory.GetRegisteredTypesStatic()
-                    .Where(type => type != IndicatorType.Price)
+                    .Where(type => type != IndicatorType.Price && !DefaultCoreIndicatorSettings.HiddenLegacyIndicatorTypes.Contains(type))
                     .OrderBy(type => type.ToString())
                     .ToArray();
                 Assert.NotEmpty(indicatorTypes);

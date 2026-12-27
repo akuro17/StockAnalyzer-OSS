@@ -212,49 +212,11 @@ public static partial class SmcAnalysisEngine
                 if (isValidBar)
                 {
                     CandleData bar = ctx[t];
-                    int toBearCount = 0;
-                    int toBullCount = 0;
-
-                    EvaluateObBreakerBuffer(
-                        bullZones,
-                        ref bullZoneCount,
-                        flippedToBear,
-                        ref toBearCount,
-                        bar,
-                        t,
-                        p,
-                        obSignalMode,
-                        breakerSignalMode,
-                        targetBreaker,
-                        runtimeNMin,
-                        timeline);
-
-                    EvaluateObBreakerBuffer(
-                        bearZones,
-                        ref bearZoneCount,
-                        flippedToBull,
-                        ref toBullCount,
-                        bar,
-                        t,
-                        p,
-                        obSignalMode,
-                        breakerSignalMode,
-                        targetBreaker,
-                        runtimeNMin,
-                        timeline);
+                    AdvanceObZones(in bar, t, p, obSignalMode, breakerSignalMode, targetBreaker, runtimeNMin, maxZones,
+                        bullZones, ref bullZoneCount, bearZones, ref bearZoneCount, flippedToBear, flippedToBull, timeline);
 
                     if (targetBreaker)
                     {
-                        for (int i = 0; i < toBearCount; i++)
-                        {
-                            InsertZoneWithEviction(bearZones, ref bearZoneCount, maxZones, flippedToBear![i]);
-                        }
-
-                        for (int i = 0; i < toBullCount; i++)
-                        {
-                            InsertZoneWithEviction(bullZones, ref bullZoneCount, maxZones, flippedToBull![i]);
-                        }
-
                         // Step 4a: Internal sweep evaluation (DEC-5: SignalPersistenceBars = 0, raw sweep bar only)
                         if (EvaluatePoolsAtBar(
                             sellPools!,
@@ -319,7 +281,7 @@ public static partial class SmcAnalysisEngine
 
                     obCreatedAtT = TryCreateOrderBlock(
                         ctx,
-                        analysis,
+                        t > 0 ? analysis.ProtectedSwingBar[t - 1] : -1,
                         e,
                         t,
                         p,
@@ -354,6 +316,56 @@ public static partial class SmcAnalysisEngine
             PatternEngineSupport.AllowsBearish(p.DirectionMode));
         PatternEngineSupport.ClearInconsistentBars(ctx, results);
         return results;
+    }
+
+    private static void AdvanceObZones(in CandleData bar, int t, CoreSmcOrderBlockParameterBase p,
+        SmcObSignalMode obSignalMode, SmcBreakerSignalMode breakerSignalMode, bool targetBreaker, int runtimeNMin,
+        int maxZones, SmcZoneRecord[] bullZones, ref int bullZoneCount, SmcZoneRecord[] bearZones, ref int bearZoneCount,
+        SmcZoneRecord[]? flippedToBear, SmcZoneRecord[]? flippedToBull, PatternEventTimeline<SmcTimelineKey> timeline)
+    {
+        int toBearCount = 0;
+        int toBullCount = 0;
+
+        EvaluateObBreakerBuffer(
+            bullZones,
+            ref bullZoneCount,
+            flippedToBear,
+            ref toBearCount,
+            bar,
+            t,
+            p,
+            obSignalMode,
+            breakerSignalMode,
+            targetBreaker,
+            runtimeNMin,
+            timeline);
+
+        EvaluateObBreakerBuffer(
+            bearZones,
+            ref bearZoneCount,
+            flippedToBull,
+            ref toBullCount,
+            bar,
+            t,
+            p,
+            obSignalMode,
+            breakerSignalMode,
+            targetBreaker,
+            runtimeNMin,
+            timeline);
+
+        if (targetBreaker)
+        {
+            for (int i = 0; i < toBearCount; i++)
+            {
+                InsertZoneWithEviction(bearZones, ref bearZoneCount, maxZones, flippedToBear![i]);
+            }
+
+            for (int i = 0; i < toBullCount; i++)
+            {
+                InsertZoneWithEviction(bullZones, ref bullZoneCount, maxZones, flippedToBull![i]);
+            }
+        }
     }
 
     private static void EvaluateObBreakerBuffer(
@@ -559,7 +571,7 @@ public static partial class SmcAnalysisEngine
         var timeline = new PatternEventTimeline<SmcTimelineKey>(Math.Max(1, ctx.Count));
         bool ok = TryCreateOrderBlock(
             ctx,
-            analysis,
+            t > 0 ? analysis.ProtectedSwingBar[t - 1] : -1,
             in e,
             t,
             p,
@@ -582,7 +594,7 @@ public static partial class SmcAnalysisEngine
 
     private static bool TryCreateOrderBlock(
         PatternSeriesContext ctx,
-        StructureShiftAnalysis analysis,
+        int preProtectedBar,
         in StructureShiftEvent e,
         int t,
         CoreSmcOrderBlockParameterBase p,
@@ -606,7 +618,6 @@ public static partial class SmcAnalysisEngine
         }
 
         // DEC-2 Option A: preProtectedBar = analysis.ProtectedSwingBar[t - 1]
-        int preProtectedBar = analysis.ProtectedSwingBar[t - 1];
         int scanStart = (preProtectedBar >= 0 && preProtectedBar < t)
             ? Math.Max(preProtectedBar, t - p.MaxObLookbackBars)
             : Math.Max(0, t - p.MaxObLookbackBars);
@@ -786,103 +797,8 @@ public static partial class SmcAnalysisEngine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (!ctx.IsValid(t))
-                {
-                    continue;
-                }
-
-                CandleData bar = ctx[t];
-
-                // Step 3: Evaluate existing FVGs & IFVGs (reverse scan + staged cross-polarity inversions)
-                int toBearCount = 0;
-                int toBullCount = 0;
-
-                    EvaluateFvgIfvgBuffer(
-                        bullZones,
-                        ref bullZoneCount,
-                        flippedToBear,
-                        ref toBearCount,
-                        bar,
-                        t,
-                        p,
-                        fvgSignalMode,
-                        ifvgSignalMode,
-                        fillMode,
-                        targetIfvg,
-                        runtimeNMin,
-                        timeline);
-
-                    EvaluateFvgIfvgBuffer(
-                        bearZones,
-                        ref bearZoneCount,
-                        flippedToBull,
-                        ref toBullCount,
-                        bar,
-                        t,
-                        p,
-                        fvgSignalMode,
-                        ifvgSignalMode,
-                        fillMode,
-                        targetIfvg,
-                        runtimeNMin,
-                        timeline);
-
-                    if (targetIfvg)
-                    {
-                        for (int i = 0; i < toBearCount; i++)
-                        {
-                            InsertZoneWithEviction(bearZones, ref bearZoneCount, maxZones, flippedToBear![i]);
-                        }
-
-                        for (int i = 0; i < toBullCount; i++)
-                        {
-                            InsertZoneWithEviction(bullZones, ref bullZoneCount, maxZones, flippedToBull![i]);
-                        }
-                    }
-
-                // Step 4b + Step 7: Detect pure 3-bar FVG and commit to active buffer
-                if (TryDetectFvg(ctx, t, p.AtrPeriod, p.FvgMinAtrMultiplier, p.FvgMinPercent, out int fvgDir, out decimal fvgBot, out decimal fvgTop))
-                {
-                    bool isBullish = fvgDir > 0;
-                    var record = new SmcZoneRecord
-                    {
-                        ZoneId = nextZoneId++,
-                        Type = SmcZoneType.FairValueGap,
-                        Status = SmcZoneStatus.Active,
-                        Direction = isBullish ? SmcDirection.Bullish : SmcDirection.Bearish,
-                        OriginalTop = fvgTop,
-                        OriginalBottom = fvgBot,
-                        EffectiveTop = fvgTop,
-                        EffectiveBottom = fvgBot,
-                        OriginBarIndex = t - 1,
-                        ConfirmedAtIndex = t,
-                        FlippedAtIndex = -1,
-                        TouchCount = 0,
-                        WasInsidePrevBar = false,
-                        PrecededBySweepOrShift = false,
-                        ActiveSignalEventId = -1,
-                    };
-
-                    if (!targetIfvg && t + 1 >= runtimeNMin && fvgSignalMode == SmcFvgSignalMode.OnCreation)
-                    {
-                        EmitSingleHold(
-                            timeline,
-                            new SmcTimelineKey(TimelineKindFvg, record.ZoneId, 0),
-                            fvgDir,
-                            t,
-                            p.SignalPersistenceBars,
-                            ref record);
-                    }
-
-                    if (isBullish)
-                    {
-                        InsertZoneWithEviction(bullZones, ref bullZoneCount, maxZones, record);
-                    }
-                    else
-                    {
-                        InsertZoneWithEviction(bearZones, ref bearZoneCount, maxZones, record);
-                    }
-                }
+                AdvanceFvg(ctx, t, p, fvgSignalMode, ifvgSignalMode, fillMode, targetIfvg, runtimeNMin, maxZones,
+                    bullZones, ref bullZoneCount, bearZones, ref bearZoneCount, flippedToBear, flippedToBull, ref nextZoneId, timeline);
             }
         }
         finally
@@ -898,6 +814,111 @@ public static partial class SmcAnalysisEngine
             PatternEngineSupport.AllowsBearish(p.DirectionMode));
         PatternEngineSupport.ClearInconsistentBars(ctx, results);
         return results;
+    }
+
+    private static void AdvanceFvg(PatternSeriesContext ctx, int t, CoreSmcFvgParameterBase p,
+        SmcFvgSignalMode fvgSignalMode, SmcIfvgSignalMode ifvgSignalMode, SmcFvgFillMode fillMode, bool targetIfvg,
+        int runtimeNMin, int maxZones, SmcZoneRecord[] bullZones, ref int bullZoneCount,
+        SmcZoneRecord[] bearZones, ref int bearZoneCount, SmcZoneRecord[]? flippedToBear, SmcZoneRecord[]? flippedToBull,
+        ref int nextZoneId, PatternEventTimeline<SmcTimelineKey> timeline)
+    {
+        if (!ctx.IsValid(t))
+        {
+            return;
+        }
+
+        CandleData bar = ctx[t];
+
+        // Step 3: Evaluate existing FVGs & IFVGs (reverse scan + staged cross-polarity inversions)
+        int toBearCount = 0;
+        int toBullCount = 0;
+
+        EvaluateFvgIfvgBuffer(
+            bullZones,
+            ref bullZoneCount,
+            flippedToBear,
+            ref toBearCount,
+            bar,
+            t,
+            p,
+            fvgSignalMode,
+            ifvgSignalMode,
+            fillMode,
+            targetIfvg,
+            runtimeNMin,
+            timeline);
+
+        EvaluateFvgIfvgBuffer(
+            bearZones,
+            ref bearZoneCount,
+            flippedToBull,
+            ref toBullCount,
+            bar,
+            t,
+            p,
+            fvgSignalMode,
+            ifvgSignalMode,
+            fillMode,
+            targetIfvg,
+            runtimeNMin,
+            timeline);
+
+        if (targetIfvg)
+        {
+            for (int i = 0; i < toBearCount; i++)
+            {
+                InsertZoneWithEviction(bearZones, ref bearZoneCount, maxZones, flippedToBear![i]);
+            }
+
+            for (int i = 0; i < toBullCount; i++)
+            {
+                InsertZoneWithEviction(bullZones, ref bullZoneCount, maxZones, flippedToBull![i]);
+            }
+        }
+
+        // Step 4b + Step 7: Detect pure 3-bar FVG and commit to active buffer
+        if (TryDetectFvg(ctx, t, p.AtrPeriod, p.FvgMinAtrMultiplier, p.FvgMinPercent, out int fvgDir, out decimal fvgBot, out decimal fvgTop))
+        {
+            bool isBullish = fvgDir > 0;
+            var record = new SmcZoneRecord
+            {
+                ZoneId = nextZoneId++,
+                Type = SmcZoneType.FairValueGap,
+                Status = SmcZoneStatus.Active,
+                Direction = isBullish ? SmcDirection.Bullish : SmcDirection.Bearish,
+                OriginalTop = fvgTop,
+                OriginalBottom = fvgBot,
+                EffectiveTop = fvgTop,
+                EffectiveBottom = fvgBot,
+                OriginBarIndex = t - 1,
+                ConfirmedAtIndex = t,
+                FlippedAtIndex = -1,
+                TouchCount = 0,
+                WasInsidePrevBar = false,
+                PrecededBySweepOrShift = false,
+                ActiveSignalEventId = -1,
+            };
+
+            if (!targetIfvg && t + 1 >= runtimeNMin && fvgSignalMode == SmcFvgSignalMode.OnCreation)
+            {
+                EmitSingleHold(
+                    timeline,
+                    new SmcTimelineKey(TimelineKindFvg, record.ZoneId, 0),
+                    fvgDir,
+                    t,
+                    p.SignalPersistenceBars,
+                    ref record);
+            }
+
+            if (isBullish)
+            {
+                InsertZoneWithEviction(bullZones, ref bullZoneCount, maxZones, record);
+            }
+            else
+            {
+                InsertZoneWithEviction(bearZones, ref bearZoneCount, maxZones, record);
+            }
+        }
     }
 
     private static void EvaluateFvgIfvgBuffer(

@@ -1441,7 +1441,21 @@ public static class AiChartImageRenderer
             overlayValueSeries.Add(overlayLines[i].Values);
         }
 
-        (decimal priceMin, decimal priceMax) = AiChartPriceRange.Compute(candles, overlayValueSeries, pricePanel.HeightPx);
+        ValidateHorizontalLines(
+            request.HorizontalLines,
+            AiChartPrimarySeriesType.Candlestick,
+            ChartNormalizationMode.None,
+            chartType: null,
+            request.PriceScale,
+            hasRawPercent: false,
+            hasManualBounds: false);
+        bool hasExpandBounds = TryGetExpandRangeBounds(request.HorizontalLines, out decimal expandMin, out decimal expandMax);
+        (decimal priceMin, decimal priceMax) = AiChartPriceRange.Compute(
+            candles,
+            overlayValueSeries,
+            pricePanel.HeightPx,
+            extraMin: hasExpandBounds ? expandMin : null,
+            extraMax: hasExpandBounds ? expandMax : null);
         var priceTransform = new AiChartPlotTransform(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotWidthPx, pricePanel.HeightPx, priceMin, priceMax, candles.Count);
 
         AiChartPanelRect? volumePanel = request.IncludeVolume ? layout.Panels[1] : null;
@@ -1534,6 +1548,18 @@ public static class AiChartImageRenderer
             drawings,
             palette.SavedDrawing.ToSKColor(),
             cancellationToken, candles, request.PriceScale);
+        IReadOnlyList<AiChartHorizontalLinePlacement>? horizontalLinePlacements = DrawHorizontalLines(
+            canvas,
+            palette,
+            profile.TextPolicy,
+            layout,
+            pricePanel,
+            priceTransform,
+            priceMin,
+            priceMax,
+            request.PriceScale,
+            request.HorizontalLines,
+            cancellationToken);
         DrawMarkers(canvas, palette, pricePanel, bars, markers);
         for (int i = 0; i < oscillatorPanels.Count; i++)
         {
@@ -1577,7 +1603,7 @@ public static class AiChartImageRenderer
             pricePanel.BottomPx,
             AiChartPlotTransform.Snap(priceTransform.BarSpacingPx),
             bars[0].XPx);
-        return new AiChartImageResult(png, request.WidthPx, request.HeightPx, axes, panels, bars, legend, legendDrawn, drawings.Count > 0 ? placements : null, warnings);
+        return new AiChartImageResult(png, request.WidthPx, request.HeightPx, axes, panels, bars, legend, legendDrawn, drawings.Count > 0 ? placements : null, warnings, HorizontalLines: horizontalLinePlacements);
     }
 
     /// <summary>
@@ -1855,6 +1881,15 @@ public static class AiChartImageRenderer
         Func<SKSurface, byte[]>? encoder = null)
     {
         AiChartPanelRect pricePanel = layout.PricePanel;
+        PriceScaleType effectivePriceScale = presentation?.ExplicitPriceScale ?? request.PriceScale;
+        ValidateHorizontalLines(
+            request.HorizontalLines,
+            layoutOptions.SeriesType,
+            layoutOptions.Normalization,
+            request.TypedSeries?.Metadata.EffectiveParameters.ChartType ?? presentation?.Chart.ChartType,
+            effectivePriceScale,
+            presentation?.RawPercentReference is not null,
+            presentation?.Options.ManualBounds is not null);
         decimal logSourceMin = decimal.MaxValue;
         decimal logSourceMax = decimal.MinValue;
         if (presentation?.ExplicitPriceScale == PriceScaleType.Log)
@@ -1889,6 +1924,12 @@ public static class AiChartImageRenderer
                 logSourceMin = Math.Min(logSourceMin, baseline);
                 logSourceMax = Math.Max(logSourceMax, baseline);
             }
+
+            if (TryGetExpandRangeBounds(request.HorizontalLines, out decimal logExpandMin, out decimal logExpandMax))
+            {
+                logSourceMin = Math.Min(logSourceMin, logExpandMin);
+                logSourceMax = Math.Max(logSourceMax, logExpandMax);
+            }
         }
 
         IReadOnlyList<AiChartStyledLine> overlayLines = profile.SeriesAssigner.AssignOverlays(overlays);
@@ -1905,6 +1946,7 @@ public static class AiChartImageRenderer
                 overlayValueSeries.Add(updates);
         }
 
+        bool hasExpandBounds = TryGetExpandRangeBounds(request.HorizontalLines, out decimal expandMin, out decimal expandMax);
         bool usesCloseRange = layoutOptions.SeriesType is AiChartPrimarySeriesType.CloseLine or AiChartPrimarySeriesType.CloseArea;
         (decimal priceMin, decimal priceMax) = presentation?.Options.ManualBounds is { } manual
             ? (manual.Min, manual.Max)
@@ -1918,8 +1960,15 @@ public static class AiChartImageRenderer
                 isCompact,
                 layoutOptions.CompactVerticalPaddingPercent,
                 pricePanel.HeightPx,
-                overlaySeries: layoutOptions.Normalization == ChartNormalizationMode.None ? overlayValueSeries : null)
-            : AiChartPriceRange.Compute(candles, overlayValueSeries, pricePanel.HeightPx);
+                overlaySeries: layoutOptions.Normalization == ChartNormalizationMode.None ? overlayValueSeries : null,
+                extraMin: hasExpandBounds && layoutOptions.Normalization == ChartNormalizationMode.None ? expandMin : null,
+                extraMax: hasExpandBounds && layoutOptions.Normalization == ChartNormalizationMode.None ? expandMax : null)
+            : AiChartPriceRange.Compute(
+                candles,
+                overlayValueSeries,
+                pricePanel.HeightPx,
+                extraMin: hasExpandBounds ? expandMin : null,
+                extraMax: hasExpandBounds ? expandMax : null);
 
         if (request.TypedSeries?.Metadata is { EffectiveParameters.ChartType: ChartType.PointAndFigure, EffectiveSize: { } boxSize })
         {
@@ -1936,7 +1985,19 @@ public static class AiChartImageRenderer
             }
         }
         if (request.TypedSeries?.XYBounds is { } xy && xy.MaxPrice > xy.MinPrice)
+        {
             (priceMin, priceMax) = (xy.MinPrice, xy.MaxPrice);
+            if (TryGetExpandRangeBounds(request.HorizontalLines, out decimal xyExpandMin, out decimal xyExpandMax)
+                && (xyExpandMin < priceMin || xyExpandMax > priceMax))
+            {
+                (priceMin, priceMax) = AiChartPriceRange.ExpandRangeWithPadding(
+                    Math.Min(priceMin, xyExpandMin),
+                    Math.Max(priceMax, xyExpandMax),
+                    pricePanel.HeightPx,
+                    isCompact,
+                    layoutOptions.CompactVerticalPaddingPercent);
+            }
+        }
         if (request.TypedSeries?.Comparison is { } comparison)
             (priceMin, priceMax) = AiChartPriceRange.ComputeOscillator(
                 comparison.Series.Values.Select(x => (IReadOnlyList<decimal?>)x.Values).ToArray(),
@@ -2149,6 +2210,18 @@ public static class AiChartImageRenderer
                 canvas, pricePanel, priceTransform, savedObjects.Request, cancellationToken);
             placements = Array.Empty<AiChartDrawingPlacement>();
         }
+        IReadOnlyList<AiChartHorizontalLinePlacement>? horizontalLinePlacements = DrawHorizontalLines(
+            canvas,
+            palette,
+            profile.TextPolicy,
+            layout,
+            pricePanel,
+            priceTransform,
+            priceMin,
+            priceMax,
+            presentation?.ExplicitPriceScale ?? PriceScaleType.Linear,
+            request.HorizontalLines,
+            cancellationToken);
         DrawMarkers(canvas, palette, pricePanel, bars, markers);
 
         for (int i = 0; i < oscillatorPanels.Count; i++)
@@ -2236,7 +2309,8 @@ public static class AiChartImageRenderer
             warnings,
             normalizationBaseClose,
             resolvedBaseline,
-            typedMetadata);
+            typedMetadata,
+            HorizontalLines: horizontalLinePlacements);
     }
 
     private static (decimal Min, decimal Max) ValidateLogCloseValues(
@@ -2914,6 +2988,15 @@ public static class AiChartImageRenderer
             throw new ArgumentException($"The image size {request.WidthPx}x{request.HeightPx} does not hold {barCount} bars with these panels; check AiChartLayout.CheckSize first.", nameof(request));
         }
 
+        ValidateHorizontalLines(
+            request.HorizontalLines,
+            layoutOptions?.SeriesType ?? AiChartPrimarySeriesType.Candlestick,
+            layoutOptions?.Normalization ?? ChartNormalizationMode.None,
+            request.TypedSeries?.Metadata.EffectiveParameters.ChartType,
+            request.PriceScale,
+            hasRawPercent: false,
+            hasManualBounds: false);
+
         for (int i = 0; i < overlays.Count; i++)
         {
             AiChartOverlay overlay = overlays[i];
@@ -3527,6 +3610,220 @@ public static class AiChartImageRenderer
     /// <summary>
     /// Buy markers point up under the low of their bar, sell markers point down over the high; filled triangles of the style's side length in the signal colour, clipped to the price panel.
     /// </summary>
+    private static void ValidateHorizontalLines(
+        IReadOnlyList<AiChartHorizontalLine>? horizontalLines,
+        AiChartPrimarySeriesType seriesType,
+        ChartNormalizationMode normalization,
+        ChartType? chartType,
+        PriceScaleType priceScale,
+        bool hasRawPercent,
+        bool hasManualBounds)
+    {
+        if (!AiChartHorizontalLineValidator.ValidateAll(
+                horizontalLines,
+                hasComparisonSeries: false,
+                seriesType,
+                normalization,
+                chartType,
+                priceScale,
+                hasRawPercent,
+                hasManualBounds,
+                out string? errorMessage))
+        {
+            throw new ArgumentException(errorMessage);
+        }
+    }
+
+    private static bool TryGetExpandRangeBounds(
+        IReadOnlyList<AiChartHorizontalLine>? horizontalLines,
+        out decimal minPrice,
+        out decimal maxPrice)
+    {
+        minPrice = 0m;
+        maxPrice = 0m;
+        if (horizontalLines is null || horizontalLines.Count == 0)
+        {
+            return false;
+        }
+
+        bool found = false;
+        for (int i = 0; i < horizontalLines.Count; i++)
+        {
+            AiChartHorizontalLine line = horizontalLines[i];
+            if (line.OutOfRange != AiChartHorizontalLineOutOfRangeMode.ExpandRange)
+            {
+                continue;
+            }
+
+            if (!found)
+            {
+                minPrice = line.Price;
+                maxPrice = line.Price;
+                found = true;
+            }
+            else
+            {
+                if (line.Price < minPrice) minPrice = line.Price;
+                if (line.Price > maxPrice) maxPrice = line.Price;
+            }
+        }
+
+        return found;
+    }
+
+    private static IReadOnlyList<AiChartHorizontalLinePlacement>? DrawHorizontalLines(
+        SKCanvas canvas,
+        ChartRenderPalette palette,
+        IChartTextPolicy textPolicy,
+        AiChartLayout layout,
+        AiChartPanelRect pricePanel,
+        AiChartPlotTransform priceTransform,
+        decimal priceMin,
+        decimal priceMax,
+        PriceScaleType priceScale,
+        IReadOnlyList<AiChartHorizontalLine>? horizontalLines,
+        CancellationToken cancellationToken)
+    {
+        if (horizontalLines is null || horizontalLines.Count == 0)
+        {
+            return null;
+        }
+
+        var placements = new AiChartHorizontalLinePlacement[horizontalLines.Count];
+        bool isInverted = priceScale == PriceScaleType.Inverted;
+        SKColor defaultLineColor = palette.Signal.ToSKColor();
+        SKColor labelBg = palette.LegendFill.ToSKColor();
+        SKColor labelTextColor = palette.Text.ToSKColor();
+
+        using var linePaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = AiChartImageStyle.HorizontalLineWidthPx,
+            IsAntialias = false
+        };
+        using var pillPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Fill,
+            Color = labelBg,
+            IsAntialias = false
+        };
+        using SKPathEffect? dashedEffect = DashEffect(AiChartLineStyle.Dash);
+        using SKPathEffect? dottedEffect = DashEffect(AiChartLineStyle.Dot);
+
+        canvas.Save();
+        canvas.ClipRect(new SKRect(layout.PlotLeftPx, pricePanel.TopPx, layout.PlotRightPx, pricePanel.BottomPx));
+        try
+        {
+            for (int i = 0; i < horizontalLines.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                AiChartHorizontalLine line = horizontalLines[i];
+                bool inRange = line.Price >= priceMin && line.Price <= priceMax;
+                int row;
+                double yPx;
+                bool isVisible;
+                string? clipReason;
+
+                if (inRange)
+                {
+                    double snapped = AiChartPlotTransform.Snap(priceTransform.YPx(line.Price));
+                    row = Math.Clamp(AiChartPlotTransform.PixelOf(snapped), pricePanel.TopPx, Math.Max(pricePanel.TopPx, pricePanel.BottomPx - 1));
+                    yPx = snapped;
+                    isVisible = true;
+                    clipReason = null;
+                }
+                else if (line.OutOfRange == AiChartHorizontalLineOutOfRangeMode.Hide)
+                {
+                    yPx = AiChartPlotTransform.Snap(priceTransform.YPx(line.Price));
+                    isVisible = false;
+                    clipReason = line.Price > priceMax ? "AboveMax" : "BelowMin";
+                    placements[i] = new AiChartHorizontalLinePlacement(i, line.Price, yPx, isVisible, clipReason);
+                    continue;
+                }
+                else
+                {
+                    bool pinToTop = isInverted ? (line.Price < priceMin) : (line.Price > priceMax);
+                    int rawRow = pinToTop ? pricePanel.TopPx + 1 : pricePanel.BottomPx - 2;
+                    row = Math.Clamp(rawRow, pricePanel.TopPx, Math.Max(pricePanel.TopPx, pricePanel.BottomPx - 1));
+                    yPx = AiChartPlotTransform.Snap(row);
+                    isVisible = true;
+                    clipReason = pinToTop ? "PinnedTop" : "PinnedBottom";
+                }
+
+                placements[i] = new AiChartHorizontalLinePlacement(i, line.Price, yPx, isVisible, clipReason);
+
+                if (!string.IsNullOrWhiteSpace(line.ColorHex)
+                    && HexColorParser.TryParse(line.ColorHex, out IndicatorColor parsed, out _))
+                {
+                    linePaint.Color = new SKColor(parsed.R, parsed.G, parsed.B, parsed.A);
+                }
+                else
+                {
+                    linePaint.Color = defaultLineColor;
+                }
+
+                linePaint.PathEffect = line.LineStyle switch
+                {
+                    AiChartHorizontalLineStyle.Solid => null,
+                    AiChartHorizontalLineStyle.Dashed => dashedEffect,
+                    AiChartHorizontalLineStyle.Dotted => dottedEffect,
+                    _ => dashedEffect
+                };
+
+                float strokeY = row + AiChartImageStyle.PixelCentreOffsetPx;
+                canvas.DrawLine(layout.PlotLeftPx, strokeY, layout.PlotRightPx, strokeY, linePaint);
+
+                if (layout.PlotWidthPx >= 24 && pricePanel.HeightPx >= 12)
+                {
+                    string formattedPrice = FormatPrice(line.Price);
+                    string sanitizedLabel = string.IsNullOrEmpty(line.Label)
+                        ? string.Empty
+                        : textPolicy.Sanitize(line.Label);
+                    string coreText = string.IsNullOrEmpty(sanitizedLabel)
+                        ? formattedPrice
+                        : $"{sanitizedLabel} ({formattedPrice})";
+                    string fullText = clipReason switch
+                    {
+                        "PinnedTop" => "^ " + coreText,
+                        "PinnedBottom" => "v " + coreText,
+                        _ => coreText
+                    };
+
+                    const float padX = 4f;
+                    const float padY = 2f;
+                    float fontSize = AiChartImageStyle.FontSizePx;
+                    float maxBoxWidth = Math.Max(8f, layout.PlotWidthPx - 8f);
+                    float maxTextWidth = Math.Max(1f, maxBoxWidth - (padX * 2f));
+                    string displayText = textPolicy.MeasureText(fullText, fontSize) <= maxTextWidth
+                        ? fullText
+                        : textPolicy.TruncateWithEllipsis(fullText, fontSize, maxTextWidth);
+
+                    if (!string.IsNullOrEmpty(displayText))
+                    {
+                        float measuredWidth = textPolicy.MeasureText(displayText, fontSize);
+                        float boxWidth = Math.Min(maxBoxWidth, measuredWidth + (padX * 2f));
+                        float boxHeight = fontSize + (padY * 2f);
+                        float boxLeft = Math.Max(layout.PlotLeftPx + 2f, layout.PlotRightPx - boxWidth - 4f);
+                        float boxTop = row - boxHeight - 2f >= pricePanel.TopPx
+                            ? row - boxHeight - 2f
+                            : Math.Min(pricePanel.BottomPx - boxHeight - 1f, row + 3f);
+                        boxTop = Math.Clamp(boxTop, pricePanel.TopPx, Math.Max(pricePanel.TopPx, pricePanel.BottomPx - boxHeight));
+                        canvas.DrawRect(boxLeft, boxTop, boxWidth, boxHeight, pillPaint);
+                        float baselineY = boxTop + padY + (fontSize * 0.85f);
+                        textPolicy.DrawText(canvas, displayText, boxLeft + padX, baselineY, fontSize, labelTextColor);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            linePaint.PathEffect = null;
+            canvas.Restore();
+        }
+
+        return placements;
+    }
+
     private static void DrawMarkers(SKCanvas canvas, ChartRenderPalette palette, AiChartPanelRect panel, IReadOnlyList<AiChartBarPosition> bars, IReadOnlyList<AiChartMarker> markers)
     {
         if (markers.Count == 0)

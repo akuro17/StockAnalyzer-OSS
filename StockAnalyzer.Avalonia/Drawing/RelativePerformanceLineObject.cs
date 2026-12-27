@@ -106,6 +106,8 @@ public sealed class RelativePerformanceLineObject : IChartObject, IDisposable, I
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; }
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int ZIndex { get; set; }
     public int Priority { get; set; }
     public int AnchorPointIndex { get; set; }

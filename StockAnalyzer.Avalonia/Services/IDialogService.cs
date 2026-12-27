@@ -38,6 +38,23 @@ public interface IDialogService
     Task<Transaction?> ShowEditTransactionDialogAsync(EditTransactionDialogViewModel viewModel);
     Task<(string Text, double FontSize)?> ShowTextDialogAsync(string title, string defaultText = "", double defaultFontSize = 12);
     Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(StockAnalyzer.Avalonia.Drawing.IChartObject drawing, Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply = null, StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator = null, IReadOnlyList<CoreCandleData>? candles = null);
+    Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
+        StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
+        Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        IReadOnlyList<CoreCandleData>? candles,
+        Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService)
+        => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles);
+    Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
+        StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
+        Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        IReadOnlyList<CoreCandleData>? candles,
+        Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService,
+        StockAnalyzer.Avalonia.Drawing.DrawingViewportEligibilityContext? eligibilityContext)
+        => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles, transformResolver, layerService);
     Task<Color?> ShowColorPickerAsync(Color initialColor);
     Task ShowIndicatorSettingsDialogAsync(IEnumerable<CoreIndicatorSettings> currentIndicators, Action<IEnumerable<CoreIndicatorSettings>>? onApply = null);
     Task ShowIndicatorPropertiesDialogAsync(CoreIndicatorSettings indicator, Action<CoreIndicatorSettings>? onApply = null, IEnumerable<CoreIndicatorSettings>? allIndicators = null);

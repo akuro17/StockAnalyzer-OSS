@@ -234,6 +234,11 @@ public class WorkspaceSettings
     /// Does not include the built-in All Ticker/Watchlist/Portfolio categories, which are fixed.
     /// </summary>
     public List<TickerParentCategorySettings> CustomTickerCategories { get; set; } = new();
+
+    /// <summary>
+    /// Persistent workspace-level state of the main chart's Information HUD card.
+    /// </summary>
+    public Drawing.InformationHudSettings? InformationHud { get; set; }
 }
 
 /// <summary>
@@ -280,6 +285,11 @@ public class DetachedTabInfo
     /// Saved indicator settings for the window.
     /// </summary>
     public List<StockAnalyzer.Core.Models.CoreIndicatorSettings> Indicators { get; set; } = new();
+
+    /// <summary>
+    /// Persistent tab-level state of the Information HUD card.
+    /// </summary>
+    public Drawing.InformationHudSettings? InformationHud { get; set; }
 }
 
 /// <summary>
@@ -296,4 +306,5 @@ public class PanelChartSettings
     public bool IsMainWindowVisible { get; set; } = true;
     public bool IsSubWindowVisible { get; set; } = true;
     public List<StockAnalyzer.Core.Models.CoreIndicatorSettings> Indicators { get; set; } = new();
+    public Drawing.InformationHudSettings? InformationHud { get; set; }
 }

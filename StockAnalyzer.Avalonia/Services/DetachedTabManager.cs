@@ -155,6 +155,7 @@ namespace StockAnalyzer.Avalonia.Services
                                 cvm.ChartType = ct;
                             cvm.IsMainWindowVisible = det.IsMainWindowVisible;
                             cvm.IsSubWindowVisible = det.IsSubWindowVisible;
+                            cvm.ApplyInformationHud(det.InformationHud);
 
                             _ = cvm.LoadDataCommand.ExecuteAsync(null);
 
@@ -196,6 +197,7 @@ namespace StockAnalyzer.Avalonia.Services
                                     cvm.Indicators.Add(indicator);
                                 }
                             }
+                            cvm.ApplyInformationHud(det.InformationHud);
                         }
                     }
 
@@ -326,6 +328,7 @@ namespace StockAnalyzer.Avalonia.Services
                         info.IsSyncEnabled = cvm.IsSyncEnabled;
                         info.IsMainWindowVisible = cvm.IsMainWindowVisible;
                         info.IsSubWindowVisible = cvm.IsSubWindowVisible;
+                        info.InformationHud = cvm.CaptureInformationHud();
 
                         // Deep clone indicators with sync fallback
                         var sourceIndicators = cvm.Indicators.Count > 0

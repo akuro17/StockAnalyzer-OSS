@@ -305,10 +305,10 @@ public sealed class CatalogToolsTests
             Assert.Equal(distinct.Length >= 2 ? IndicatorOutputUnitCatalog.MixedUnitToken : distinct[0], unit);
         }
 
-        JsonElement map = Indicator(response, "LiquidityMap");
-        Assert.Equal("mixed", map.GetProperty("unit").GetString());
-        Assert.Equal(new[] { "BuyLevel:price", "SellLevel:price", "EqualHigh:boolean", "EqualLow:boolean", "Illiquidity:inverse_traded_value" },
-            map.GetProperty("seriesUnits").EnumerateObject().Select(p => p.Name + ":" + p.Value.GetString()));
+        JsonElement rangeImpulse = Indicator(response, "RangeImpulse");
+        Assert.Equal("mixed", rangeImpulse.GetProperty("unit").GetString());
+        Assert.Equal(new[] { "Equilibrium:price", "Position:ratio", "PremiumSide:dimensionless", "Impulse:signal" },
+            rangeImpulse.GetProperty("seriesUnits").EnumerateObject().Select(p => p.Name + ":" + p.Value.GetString()));
         Assert.Equal("dimensionless", Indicator(response, "AmihudIlliquidity").GetProperty("unit").GetString());
 
         JsonElement ssaCycle = Indicator(response, "SSACycle");

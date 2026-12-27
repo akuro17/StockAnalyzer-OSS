@@ -1009,8 +1009,14 @@ public sealed class DataToolsTests : IDisposable
         using var tickers = await CallAsync(dispatcher, "sa_list_tickers");
         using var candles = await CallAsync(dispatcher, "sa_get_candles", """{"symbol":"MSFT","timeFrame":"D1"}""");
 
-        Assert.Empty(Symbols(tickers));
-        Assert.Equal("SYMBOL_NOT_FOUND", McpTestSupport.ErrorCodeOf(candles));
+        Assert.True(McpTestSupport.IsError(tickers));
+        Assert.Equal("DATA_UNAVAILABLE", McpTestSupport.ErrorCodeOf(tickers));
+        Assert.Contains(nameof(MarketDataSettings.WeeklyDataPath), McpTestSupport.Structured(tickers).GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        Assert.True(McpTestSupport.IsError(candles));
+        Assert.Equal("DATA_UNAVAILABLE", McpTestSupport.ErrorCodeOf(candles));
+        Assert.Contains(nameof(MarketDataSettings.WeeklyDataPath), McpTestSupport.Structured(candles).GetProperty("message").GetString(), StringComparison.Ordinal);
+
         Assert.Equal(before, _fixture.Snapshot());
         Assert.False(Directory.Exists(_fixture.Settings.WeeklyDataPath));
     }
@@ -1157,8 +1163,54 @@ public sealed class DataToolsTests : IDisposable
         Assert.Contains("WARN The data folder is incomplete", startupLogs, StringComparison.Ordinal);
         Assert.Contains(nameof(MarketDataSettings.WeeklyDataPath), startupLogs, StringComparison.Ordinal);
         Assert.Contains(nameof(MarketDataSettings.MonthlyDataPath), startupLogs, StringComparison.Ordinal);
+        Assert.DoesNotContain(nameof(MarketDataSettings.TickerListPath), startupLogs, StringComparison.Ordinal);
         Assert.DoesNotContain(_fixture.Root, startupLogs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Data/Weekly", startupLogs, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(before, _fixture.Snapshot());
+    }
+
+    [Fact]
+    public async Task IncompleteDataFolder_ReturnsDataUnavailableWithOnlyRequiredMissingItems_NotSymbolNotFound()
+    {
+        Directory.Delete(_fixture.Settings.WeeklyDataPath!, recursive: true);
+        Directory.Delete(_fixture.Settings.MonthlyDataPath!, recursive: true);
+        Directory.Delete(_fixture.Settings.MetadataPath!, recursive: true);
+        File.Delete(_fixture.TickerListPath);
+        var before = _fixture.Snapshot();
+
+        var values = new Dictionary<string, string?>
+        {
+            ["MarketDataSettings:DailyDataPath"] = _fixture.Settings.DailyDataPath,
+            ["MarketDataSettings:WeeklyDataPath"] = _fixture.Settings.WeeklyDataPath,
+            ["MarketDataSettings:MonthlyDataPath"] = _fixture.Settings.MonthlyDataPath,
+            ["MarketDataSettings:MetadataPath"] = _fixture.Settings.MetadataPath,
+            ["MarketDataSettings:TickerListPath"] = _fixture.Settings.TickerListPath,
+        };
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var logBuffer = new StringWriter();
+        McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(logBuffer));
+        _runtimes.Add(runtime);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        foreach ((string tool, string args) in new[]
+        {
+            ("sa_render_chart_image", """{"symbol":"MSFT","timeFrame":"D1"}"""),
+            ("sa_get_candles", """{"symbol":"MSFT","timeFrame":"D1"}"""),
+            ("sa_list_tickers", """{}"""),
+        })
+        {
+            using var resp = await CallAsync(runtime.Dispatcher, tool, args);
+            Assert.True(McpTestSupport.IsError(resp));
+            JsonElement err = McpTestSupport.Structured(resp);
+            Assert.Equal("DATA_UNAVAILABLE", err.GetProperty("code").GetString());
+            string msg = err.GetProperty("message").GetString()!;
+            Assert.Contains(nameof(MarketDataSettings.WeeklyDataPath), msg, StringComparison.Ordinal);
+            Assert.Contains(nameof(MarketDataSettings.MonthlyDataPath), msg, StringComparison.Ordinal);
+            Assert.Contains(nameof(MarketDataSettings.MetadataPath), msg, StringComparison.Ordinal);
+            Assert.DoesNotContain(nameof(MarketDataSettings.TickerListPath), msg, StringComparison.Ordinal);
+            Assert.DoesNotContain(_fixture.Root, msg, StringComparison.OrdinalIgnoreCase);
+        }
+
         Assert.Equal(before, _fixture.Snapshot());
     }
 

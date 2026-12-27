@@ -451,6 +451,10 @@ def rewrite_links_and_validate(
                 resolved_orig = posixpath.normpath(posixpath.join(resolve_base_dir, path_part) if resolve_base_dir else path_part)
                 if resolved_src in all_md_keys or resolved_src in staged_assets or resolved_src == "README.md":
                     resolved = resolved_src
+                elif resolved_orig.startswith("..") and not resolved_src.startswith(".."):
+                    # Split-part depth (docs/<stem>/part_NN.md) can still reach the repo root
+                    # for links authored relative to docs/ja/ (e.g. ../../Source.cs).
+                    resolved = resolved_src
                 else:
                     resolved = resolved_orig
                 if resolved == "README.md":

@@ -213,6 +213,10 @@ public static class DrawingClipboardService
                 instance.IsVisible = true;
                 instance.IsLocked = false;
                 instance.PanelIndex = record.Panel.Kind == PanelKind.Main ? -1 : (record.Panel.OverlayPanelId ?? -1);
+                if (DrawingPlacementPolicy.IsMainVisibleStartEnabled(instance) && (timeOffset != TimeSpan.Zero || instance.PanelIndex != -1))
+                {
+                    DrawingPlacementPolicy.DisableMainVisibleStart(instance);
+                }
 
                 idMap[record.ObjectId] = instance.Id;
                 newObjects.Add(instance);

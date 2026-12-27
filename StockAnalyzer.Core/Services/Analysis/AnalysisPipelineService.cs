@@ -248,7 +248,8 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         CoreIndicatorSettings setting,
         Dictionary<string, IIndicatorResult> result,
         Dictionary<string, CoreIndicatorSettings> settingsById,
-        IReadOnlyList<CoreCandleData> candles)
+        IReadOnlyList<CoreCandleData> candles,
+        IReadOnlyDictionary<string, DynamicPeriodBinding>? periodBindings)
     {
         List<string>? chainWarnings = null;
 
@@ -301,59 +302,14 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         {
             if (result.TryGetValue(setting.DynamicPeriodIndicatorId, out var dynResult) && dynResult.IsSuccessful)
             {
-                string? dynSeriesName = !string.IsNullOrEmpty(setting.DynamicPeriodOutputSeriesName)
-                    ? setting.DynamicPeriodOutputSeriesName
-                    : (settingsById.TryGetValue(setting.DynamicPeriodIndicatorId, out var dynSetting)
-                        ? dynSetting.OutputSeriesName
-                        : null);
-
-                IReadOnlyList<decimal?> driverVals = !string.IsNullOrEmpty(dynSeriesName)
-                    ? dynResult.GetSeries(dynSeriesName)
-                    : dynResult.MainValues;
-
-                if (driverVals.Count == 0 && !string.IsNullOrEmpty(dynSeriesName) && dynSeriesName != IndicatorResult.MainSeriesName)
+                settingsById.TryGetValue(setting.DynamicPeriodIndicatorId, out var driverSetting);
+                DynamicPeriodBinding? binding = periodBindings != null && periodBindings.TryGetValue(setting.Id, out var member)
+                    ? member : null;
+                var resolution = DynamicPeriodSeriesResolver.Resolve(setting, driverSetting, dynResult, binding,
+                    () => PriceDataHelper.ExtractPriceSeries(candles, PriceType.Close));
+                if (resolution.Values.Count > 0)
                 {
-                    driverVals = dynResult.MainValues;
-                }
-
-                IndicatorType? driverType = settingsById.TryGetValue(setting.DynamicPeriodIndicatorId, out var driverSetting)
-                    ? driverSetting.TypeEnum
-                    : null;
-
-                // When Autocorrelation is used as a period-native driver and no specific series was chosen (or Main was chosen),
-                // automatically resolve to the "Period" / "DominantPeriod" series (bar count) instead of the main oscillator correlation (-1..+1).
-                if (driverType == IndicatorType.Autocorrelation && (string.IsNullOrEmpty(dynSeriesName) || dynSeriesName == IndicatorResult.MainSeriesName))
-                {
-                    var periodSeries = dynResult.GetSeries("Period");
-                    if (periodSeries.Count == 0)
-                    {
-                        periodSeries = dynResult.GetSeries("DominantPeriod");
-                    }
-                    if (periodSeries.Count > 0)
-                    {
-                        driverVals = periodSeries;
-                    }
-                }
-
-                if (driverVals.Count > 0)
-                {
-
-                    // Causality guard: Ichimoku ChikouSpan contains future price data (Close of t+Displacement placed at t).
-                    // Using it directly as a dynamic period driver introduces lookahead bias and leaves the most recent Displacement bars uncalculated (null).
-                    // Fallback safely to current bar Close price. (The series name is the indicator's own constant: the former literal "Chikou" never matched "ChikouSpan".)
-                    if (driverType is { } causalityCheckedDriver && StockAnalyzer.Core.Services.Backtest.Engine.BacktestIndicatorEligibility.IsNonCausalSeries(causalityCheckedDriver, dynSeriesName))
-                    {
-                        driverVals = PriceDataHelper.ExtractPriceSeries(candles, PriceType.Close);
-                    }
-
-                    IReadOnlyList<decimal?> rawDriver = AdaptiveSmoothingHelper.SmoothDriverSeries(driverVals);
-
-                    // Period-native drivers (Hilbert Transform, FFT Cycle) already output bar counts and are used as-is.
-                    // Other drivers (e.g. a price-scale SMA/EMA) must be normalized into a period range first, otherwise
-                    // their raw values saturate at the clamp bound and the "dynamic" period becomes effectively constant.
-                    dynamicPeriods = AdaptiveSmoothingHelper.IsPeriodNativeDriverType(driverType)
-                        ? rawDriver
-                        : AdaptiveSmoothingHelper.NormalizeDriverSeriesCausal(rawDriver);
+                    dynamicPeriods = resolution.CalculatePeriods();
                 }
                 else
                 {
@@ -378,6 +334,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         var result = new Dictionary<string, IIndicatorResult>();
         if (candles == null || settings == null || candles.Count == 0) return result;
 
+        var periodBindings = (settings as DynamicPeriodCalculationSettings)?.Bindings;
         var allSettings = ResolveAllSettings(settings);
         var orderedSettings = SortSettingsByDependency(allSettings, _logger);
         var settingsById = new Dictionary<string, CoreIndicatorSettings>();
@@ -466,6 +423,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                             result,
                             settingsById,
                             candles,
+                            periodBindings,
                             out chainWarnings,
                             CancellationToken.None);
                     }
@@ -689,6 +647,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         var dailyInput = explicitFrame ? candles as CanonicalDailyIndicatorInput<CoreCandleData> : null;
         candles = CanonicalDailyIndicatorInput<CoreCandleData>.Original(candles);
 
+        var periodBindings = (settings as DynamicPeriodCalculationSettings)?.Bindings;
         var allSettings = ResolveAllSettings(settings);
         var orderedSettings = SortSettingsByDependency(allSettings, _logger);
         var settingsById = new Dictionary<string, CoreIndicatorSettings>();
@@ -811,6 +770,7 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                             result,
                             settingsById,
                             candles,
+                            periodBindings,
                             cancellationToken,
                             indicatorWarnings).ConfigureAwait(false);
                         if (sourceSelections != null) sourceSelections[setting.Id] = chainedOutcome.SourceSeries;
@@ -1169,11 +1129,12 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         Dictionary<string, IIndicatorResult> priorResults,
         Dictionary<string, CoreIndicatorSettings> settingsById,
         IReadOnlyList<CoreCandleData> candles,
+        IReadOnlyDictionary<string, DynamicPeriodBinding>? periodBindings,
         out List<string>? chainWarnings,
         CancellationToken cancellationToken,
         ICollection<string>? diagnosticWarnings = null)
     {
-        var chained = ResolveChainedInputs(setting, priorResults, settingsById, candles);
+        var chained = ResolveChainedInputs(setting, priorResults, settingsById, candles, periodBindings);
         chainWarnings = chained.ChainWarnings;
 
         IIndicatorResult indicatorResult;
@@ -1196,10 +1157,11 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
         Dictionary<string, IIndicatorResult> priorResults,
         Dictionary<string, CoreIndicatorSettings> settingsById,
         IReadOnlyList<CoreCandleData> candles,
+        IReadOnlyDictionary<string, DynamicPeriodBinding>? periodBindings,
         CancellationToken cancellationToken,
         ICollection<string>? diagnosticWarnings = null)
     {
-        var chained = ResolveChainedInputs(setting, priorResults, settingsById, candles);
+        var chained = ResolveChainedInputs(setting, priorResults, settingsById, candles, periodBindings);
 
         IIndicatorResult indicatorResult;
         if (indicator is IProfileAwareIndicator profileAware && _performanceProfileService is not null)

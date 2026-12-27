@@ -252,4 +252,71 @@ public class SsaProjectionAnalysisTests
         Assert.Equal(0.95, SsaProjectionAnalysis.NuSquaredStabilityThreshold);
         Assert.Equal(1e-10, SsaProjectionAnalysis.DegenerateSeriesEpsilon);
     }
+
+    [Theory]
+    [InlineData(SsaForecastMode.Recurrent, 2, 40, 20, 1, 82, -27.401519569294244)]
+    [InlineData(SsaForecastMode.Vector, 5, 20, 10, 2, 2, 38.07248487379123)]
+    public void T10_ActualDivergenceRejectsOnlyBoundedAndKeepsDiagnostics(SsaForecastMode mode, int seed, int n, int l, int rank, int guard, double oldPrice)
+    {
+        var random = new Random(seed);
+        double[] samples = Enumerable.Range(0,n).Select(i => 1.0 + (i == n - 1 ? 10 : 0.005 * random.NextDouble())).ToArray();
+        DateTime[] dates = Enumerable.Range(0,n).Select(i => new DateTime(2020,1,1).AddDays(i)).ToArray();
+        var legacy = SsaProjectionAnalysis.CalculateProjection(samples, dates, 100, TimeSpan.FromDays(1), l, rank,
+            SsaDetrendMode.LeastSquaresLinear, true, 2m, mode, false, SsaRankSelectionMethod.CumulativeEnergy);
+        var refused = SsaProjectionAnalysis.CalculateProjection(samples, dates, guard, TimeSpan.FromDays(1), l, rank,
+            SsaDetrendMode.LeastSquaresLinear, true, 2m, mode, false, SsaRankSelectionMethod.CumulativeEnergy, System.Threading.CancellationToken.None);
+        var beforeGuard = SsaProjectionAnalysis.CalculateProjection(samples, dates, guard - 1, TimeSpan.FromDays(1), l, rank,
+            SsaDetrendMode.LeastSquaresLinear, true, 2m, mode, false, SsaRankSelectionMethod.CumulativeEnergy, System.Threading.CancellationToken.None);
+        Assert.Equal(oldPrice, legacy.ProjectedPoints[guard].Y, 12);
+        Assert.True(legacy.FallbackUsed);
+        Assert.Empty(refused.ProjectedPoints);
+        Assert.Empty(refused.UpperBandPoints);
+        Assert.Empty(refused.LowerBandPoints);
+        Assert.False(refused.FallbackUsed);
+        Assert.Equal(rank, refused.NumComponents);
+        Assert.Equal(legacy.NuSquared, refused.NuSquared);
+        Assert.False(refused.IsStable);
+        Assert.Equal(legacy.LrrCoeffs, refused.LrrCoeffs);
+        Assert.Equal(legacy.ProjectedPoints.Take(guard), beforeGuard.ProjectedPoints);
+        Assert.Equal(legacy.UpperBandPoints.Take(guard), beforeGuard.UpperBandPoints);
+        Assert.Equal(legacy.LowerBandPoints.Take(guard), beforeGuard.LowerBandPoints);
+        Assert.False(beforeGuard.FallbackUsed);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task T10_CancelActiveProjectionWithoutSleep()
+    {
+        using var cts = new System.Threading.CancellationTokenSource();
+        using var reached = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var samples = new GatedSamples(reached, release);
+        var dates = Enumerable.Range(0, samples.Count).Select(i => new DateTime(2020,1,1).AddDays(i)).ToArray();
+        var running = System.Threading.Tasks.Task.Run(() => SsaProjectionAnalysis.CalculateProjection(samples, dates, 10,
+            TimeSpan.FromDays(1), 128, 2, SsaDetrendMode.None, true, 2, SsaForecastMode.Recurrent,
+            false, SsaRankSelectionMethod.CumulativeEnergy, cts.Token));
+        try
+        {
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            cts.Cancel();
+        }
+        finally { release.Set(); }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        var values = Enumerable.Range(0, 100).Select(i => 100 + Math.Sin(i * .4)).ToArray();
+        Assert.NotEmpty(SsaProjectionAnalysis.CalculateProjection(values, dates.Take(100).ToArray()).ProjectedPoints);
+    }
+
+    private sealed class GatedSamples(System.Threading.ManualResetEventSlim reached, System.Threading.ManualResetEventSlim release) : IReadOnlyList<double>
+    {
+        public int Count => 2500;
+        public double this[int index]
+        {
+            get
+            {
+                if (index == 100) { reached.Set(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException(); }
+                return 100 + Math.Sin(index * .4);
+            }
+        }
+        public IEnumerator<double> GetEnumerator() { for (int i = 0; i < Count; i++) yield return this[i]; }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }

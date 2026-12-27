@@ -27,10 +27,19 @@ public sealed class DslCatalogRowTipConverter : global::Avalonia.Data.Converters
     public static readonly DslCatalogRowTipConverter Instance = new();
     public object? Convert(IList<object?> values, Type targetType, object? parameter, CultureInfo culture)
     {
-        if (values.Count != 2 || values[0] is not CalculatorFunctionInfo row || values[1] is not LocalizedDslFunctionCatalog catalog)
+        if (values.Count < 2 || values[0] is not CalculatorFunctionInfo row || values[1] is not LocalizedDslFunctionCatalog catalog)
             return null;
         var entry = catalog[row.Name];
-        return string.Concat(entry.Summary, Environment.NewLine, entry.Example);
+        string baseText = string.Concat(entry.Summary, Environment.NewLine, entry.Example);
+        if (values.Count >= 3 &&
+            values[2] is IReadOnlyDictionary<string, string> warnings &&
+            warnings.TryGetValue(row.Name, out string? warningText) &&
+            !string.IsNullOrEmpty(warningText))
+        {
+            return string.Concat(baseText, Environment.NewLine, warningText);
+        }
+
+        return baseText;
     }
 }
 
@@ -178,6 +187,12 @@ public sealed partial class DslExpressionRowItem : ObservableObject
     private string? _expressionError;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasExcelHint))]
+    private string? _excelHintText;
+
+    private DslExcelHintSpec? _lastExcelHintSpec;
+
+    [ObservableProperty]
     private string _summaryCountText = "0";
 
     [ObservableProperty]
@@ -197,6 +212,7 @@ public sealed partial class DslExpressionRowItem : ObservableObject
 
     public bool HasNameError => !string.IsNullOrEmpty(NameError);
     public bool HasExpressionError => !string.IsNullOrEmpty(ExpressionError);
+    public bool HasExcelHint => !string.IsNullOrEmpty(ExcelHintText);
 
     partial void OnNameChanged(string value) => NameError = null;
     partial void OnExpressionTextChanged(string value) => ExpressionError = null;
@@ -212,11 +228,15 @@ public sealed partial class DslExpressionRowItem : ObservableObject
         ResultText = string.Empty;
         DetailText = string.Empty;
         ExpressionError = null;
+        _lastExcelHintSpec = null;
+        ExcelHintText = null;
         ErrorHeaderText = string.Empty;
         ResetSummaryTexts();
     }
 
-    public void ApplyResult(ExpressionCalculator.CalculatorBatchResult result)
+    public void ApplyResult(
+        ExpressionCalculator.CalculatorBatchResult result,
+        Func<DslExcelHintSpec, string>? formatHint = null)
     {
         HasEvaluated = true;
         IsOk = result.IsOk;
@@ -235,12 +255,25 @@ public sealed partial class DslExpressionRowItem : ObservableObject
             ExpressionError = result.Error is { Position: >= 0 } errDetail
                 ? $"[{errDetail.Code} @ pos {errDetail.Position}] {ResultText}"
                 : ResultText;
+            if (formatHint is not null &&
+                DslExcelAliasCatalog.TryFormatErrorHint(result.Error, ExpressionText, out DslExcelHintSpec hintSpec))
+            {
+                _lastExcelHintSpec = hintSpec;
+                ExcelHintText = formatHint(hintSpec);
+            }
+            else
+            {
+                _lastExcelHintSpec = null;
+                ExcelHintText = null;
+            }
             ResetSummaryTexts();
             return;
         }
 
         StatusText = "OK";
         ExpressionError = null;
+        _lastExcelHintSpec = null;
+        ExcelHintText = null;
         ErrorHeaderText = string.Empty;
         if (!result.IsArray)
         {
@@ -272,6 +305,14 @@ public sealed partial class DslExpressionRowItem : ObservableObject
         {
             string head = string.Join(", ", vals.Take(DetailPreviewHeadCount).Select(v => v.ToString(CultureInfo.InvariantCulture)));
             DetailText = $"[{head}, ... ({vals.Count:N0} total elements)]";
+        }
+    }
+
+    internal void RefreshExcelHint(Func<DslExcelHintSpec, string> formatHint)
+    {
+        if (_lastExcelHintSpec is { } spec)
+        {
+            ExcelHintText = formatHint(spec);
         }
     }
 
@@ -375,6 +416,11 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         RefreshEffectiveDateInputObservers();
 
         LoadDisplayCatalog();
+        ExcelWarningTextsByFunction = BuildExcelWarningTexts();
+        if (_localizationService is null or LocalizationService)
+        {
+            LocalizationManager.Instance.LocaleChanged += OnAppLocaleChanged;
+        }
         AvailableFunctionCategories = BuildFunctionCategoryOptions();
         _selectedFunctionCategoryOption = AvailableFunctionCategories[0];
 
@@ -439,6 +485,8 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     public IReadOnlyList<TimeFrame> AvailableTimeFrames { get; } = DataServiceTimeFrames.Supported;
     public IReadOnlyList<DslSymbolSeriesField> AvailableSymbolFields { get; } = Enum.GetValues<DslSymbolSeriesField>();
     public IReadOnlyList<DslFunctionCategoryOption> AvailableFunctionCategories { get; }
+    public IReadOnlyDictionary<string, string> ExcelWarningTextsByFunction { get; private set; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
 
     [ObservableProperty]
     private CalculatorLimits _effectiveLimits = CalculatorLimits.Default;
@@ -464,6 +512,14 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
 
     public bool HasSelectedFunction => SelectedFunction is not null;
     public string SelectedFunctionSignature => SelectedFunction?.Signature ?? string.Empty;
+
+    public bool SelectedFunctionHasExcelWarning => SelectedFunction is not null &&
+        ExcelWarningTextsByFunction.ContainsKey(SelectedFunction.Name);
+
+    public string? SelectedFunctionExcelWarningText => SelectedFunction is not null &&
+        ExcelWarningTextsByFunction.TryGetValue(SelectedFunction.Name, out string? warning)
+            ? warning
+            : null;
 
     public string SelectedFunctionSummary => SelectedFunction is null ? string.Empty : DisplaySummary(SelectedFunction.Name);
 
@@ -696,6 +752,8 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(SelectedFunctionCategoryLabel));
         OnPropertyChanged(nameof(SelectedFunctionReturnKindLabel));
         OnPropertyChanged(nameof(SelectedFunctionArgCountText));
+        OnPropertyChanged(nameof(SelectedFunctionHasExcelWarning));
+        OnPropertyChanged(nameof(SelectedFunctionExcelWarningText));
     }
 
     partial void OnNewBindingVariableNameChanged(string value)
@@ -822,6 +880,8 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         LoadDisplayCatalog();
+        ExcelWarningTextsByFunction = BuildExcelWarningTexts();
+        OnPropertyChanged(nameof(ExcelWarningTextsByFunction));
         RefreshFunctionFilter();
         NotifySelectedFunctionDetailsChanged();
     }
@@ -835,28 +895,86 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
             SelectedFunction = null;
             return;
         }
-        DslFunctionCategory activeCategory = SelectedFunctionCategory;
-        string query = FunctionSearchText?.Trim() ?? string.Empty;
-        foreach (CalculatorFunctionInfo fn in ExpressionCalculator.Functions)
-        {
-            bool hasMetadata = DslFunctionMetadataCatalog.TryGetMetadata(fn.Name, out DslFunctionMetadata meta);
-            if (activeCategory != DslFunctionCategory.All && (!hasMetadata || meta.Category != activeCategory))
-            {
-                continue;
-            }
 
-            if (query.Length == 0 ||
-                fn.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                fn.Signature.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (hasMetadata && (DisplaySummary(fn.Name).Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || _displayCatalog[fn.Name].Example.Contains(query, StringComparison.OrdinalIgnoreCase))))
-            {
-                FilteredFunctions.Add(fn);
-            }
-        }
+        DslExcelAliasCatalog.FilterAndRankFunctions(
+            ExpressionCalculator.Functions,
+            SelectedFunctionCategory,
+            FunctionSearchText,
+            DisplaySummary,
+            name => _displayCatalog[name].Example,
+            FilteredFunctions);
+
         if (previous is not null)
             SelectedFunction = FilteredFunctions.FirstOrDefault(f => string.Equals(f.Name, previous.Name, StringComparison.Ordinal));
     }
+
+    private void OnAppLocaleChanged(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_dispatcherService is not null && !_dispatcherService.CheckAccess())
+        {
+            _dispatcherService.Post(static state => ((DslWorkbenchViewModel)state!).RefreshAppLocaleTexts(), this);
+            return;
+        }
+
+        RefreshAppLocaleTexts();
+    }
+
+    private void RefreshAppLocaleTexts()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ExcelWarningTextsByFunction = BuildExcelWarningTexts();
+        OnPropertyChanged(nameof(ExcelWarningTextsByFunction));
+        NotifySelectedFunctionDetailsChanged();
+        for (int i = 0; i < ExpressionRows.Count; i++)
+        {
+            ExpressionRows[i].RefreshExcelHint(FormatExcelHint);
+        }
+    }
+
+    private IReadOnlyDictionary<string, string> BuildExcelWarningTexts()
+    {
+        var map = new Dictionary<string, string>(
+            DslExcelAliasCatalog.SemanticWarningsByDslFunction.Count,
+            StringComparer.Ordinal);
+        foreach (KeyValuePair<string, DslExcelAliasEntry> kv in DslExcelAliasCatalog.SemanticWarningsByDslFunction)
+        {
+            if (!string.IsNullOrEmpty(kv.Value.WarningKey))
+            {
+                map[kv.Key] = GetLocalizedOrDefault(kv.Value.WarningKey, kv.Value.ReplacementHint ?? kv.Value.WarningKey);
+            }
+        }
+
+        return map;
+    }
+
+    private string FormatExcelHint(DslExcelHintSpec spec) => spec.HintKey switch
+    {
+        DslExcelAliasCatalog.HintUseFunctionKey => GetLocalizedFormat(
+            spec.HintKey,
+            "Excel '{0}' maps to DSL '{1}'.",
+            spec.ExcelName,
+            spec.DslFunctionName ?? string.Empty),
+        DslExcelAliasCatalog.HintUseSyntaxKey => GetLocalizedFormat(
+            spec.HintKey,
+            "Excel '{0}' maps to DSL '{1}' (syntax: {2}).",
+            spec.ExcelName,
+            spec.DslFunctionName ?? string.Empty,
+            spec.ReplacementHint ?? string.Empty),
+        _ => GetLocalizedFormat(
+            spec.HintKey,
+            "Excel '{0}' is not supported in DSL (alternative: {1}).",
+            spec.ExcelName,
+            spec.ReplacementHint ?? string.Empty),
+    };
 
     private IReadOnlyList<DslFunctionCategoryOption> BuildFunctionCategoryOptions()
     {
@@ -1046,7 +1164,7 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
                     rowResult = rowResult with { ArrayValues = Array.AsReadOnly(values as decimal[] ?? values.ToArray()) };
                 }
 
-                row.ApplyResult(rowResult);
+                row.ApplyResult(rowResult, FormatExcelHint);
                 if (EffectiveDateInputsChanged())
                 {
                     ReportEffectiveDateInputChangedDuringRun();
@@ -2063,6 +2181,11 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
         if (_performanceProfileService is not null)
         {
             _performanceProfileService.ActiveProfileChanged -= OnActiveProfileChanged;
+        }
+
+        if (_localizationService is null or LocalizationService)
+        {
+            LocalizationManager.Instance.LocaleChanged -= OnAppLocaleChanged;
         }
     }
 }

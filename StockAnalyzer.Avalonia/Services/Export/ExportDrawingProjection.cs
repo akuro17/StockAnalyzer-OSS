@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Drawing.Objects;
 using StockAnalyzer.Avalonia.Drawing.Serialization;
@@ -17,8 +19,40 @@ internal sealed class ExportDrawingProjection : IDisposable
     internal ChartObjectManager Manager { get; } = new();
     internal LayeredDrawingScene? Scene { get; private set; }
     private MaterializedDrawingDocument? _copy;
+    private readonly List<(IChartObject Source, ICoordinateTransform Transform)> _pinned = new();
+    private readonly List<(IChartObject Source, ICoordinateTransform Transform, DrawingViewportEligibilityContext Eligibility, bool IsEffectiveScreenSpace)> _tracked = new();
 
-    public void Dispose() => _copy?.Dispose();
+    internal async Task PreparePinnedAsync(SingleChartExportSource source, DrawingCalculationContext calculation,
+        List<string> exclusions, CancellationToken token)
+    {
+        var owner = source.Owner;
+        foreach (var (drawing, transform) in _pinned)
+        {
+            token.ThrowIfCancellationRequested();
+            source.Validate();
+            if (!await Manager.Projections.PrepareExportAsync(drawing, transform, calculation,
+                owner.SelectedTimeFrame, owner.IsApplyingRlReplay || owner.RlPresentation != null, token, owner.CalculateSpecialProjectionAsync))
+                exclusions.Add(SingleChartSceneBuilder.Exclusion(drawing.CustomName ?? drawing.Type.ToString(), "Drawing"));
+        }
+        foreach (var (drawing, transform, eligibility, isEffectiveScreenSpace) in _tracked)
+        {
+            token.ThrowIfCancellationRequested();
+            source.Validate();
+            if (!await Manager.Projections.PrepareMainVisibleStartExportAsync(
+                drawing, transform, calculation, eligibility, token,
+                isEffectiveScreenSpace: isEffectiveScreenSpace,
+                timeframe: owner.SelectedTimeFrame,
+                replay: owner.IsApplyingRlReplay || owner.RlPresentation != null,
+                special: owner.CalculateSpecialProjectionAsync))
+                exclusions.Add(SingleChartSceneBuilder.Exclusion(drawing.CustomName ?? drawing.Type.ToString(), "Drawing"));
+        }
+    }
+
+    public void Dispose()
+    {
+        Manager.Projections.Clear();
+        _copy?.Dispose();
+    }
 
     internal static ExportDrawingProjection Create(SingleChartExportSource source, ExportChartTypeContext chart,
         ReverseWatchCurveData? reverse, DrawingCalculationContext calculation, List<string> exclusions)
@@ -86,7 +120,7 @@ internal sealed class ExportDrawingProjection : IDisposable
                     }).ToList();
                     continue;
                 }
-                if (screen.Contains(obj.Id)) continue;
+                if (screen.Contains(obj.Id) || obj.IsPinnedToChart) continue;
                 var controls = obj switch
                 {
                     FreehandObject stroke => stroke.OriginalControls,
@@ -140,10 +174,36 @@ internal sealed class ExportDrawingProjection : IDisposable
             } while (prior != rejected.Count);
 
             projection.Manager.SwitchContext(context);
+            var subPanels = new SubWindowTransformCoordinator();
+            subPanels.UpdateTransforms(chart.Layout, chart.Snapshot, chart.Transform,
+                chart.Config.IsSubWindowVisible, chart.Config.InvertOscillator);
             foreach (var obj in objects)
             {
                 var id = copy.RuntimeToPersistentIds[obj.Id];
                 if (hidden.Contains(obj.Id) || !live.IsVisible(originals[id].Id)) continue;
+                bool isEffectiveScreen = screen.Contains(obj.Id) || obj.IsPinnedToChart;
+                if (!rejected.Contains(id) && DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj))
+                {
+                    if (obj.PanelIndex >= 0
+                        || !DrawingPlacementPolicy.IsSupportedTool(obj)
+                        || !DrawingViewportRangeResolver.IsSupportedChartType(chart.Type)
+                        || owner.IsSymbolSyntheticPublic)
+                    {
+                        rejected.Add(id);
+                    }
+                    else
+                    {
+                        var eligibility = new DrawingViewportEligibilityContext(
+                            chart.Type, chart.Transform.Metadata.IsMainWindowVisible, owner.IsSymbolSyntheticPublic, false);
+                        projection._tracked.Add((obj, chart.Transform, eligibility, isEffectiveScreen));
+                    }
+                }
+                else if (!rejected.Contains(id) && isEffectiveScreen && DrawingPinPolicy.NeedsProjection(obj))
+                {
+                    var target = obj.PanelIndex < 0 ? chart.Transform : subPanels.GetTransform(obj.PanelIndex);
+                    if (target == null) rejected.Add(id);
+                    else projection._pinned.Add((obj, target));
+                }
                 if (rejected.Contains(id))
                     exclusions.Add(SingleChartSceneBuilder.Exclusion(obj.CustomName ?? obj.Type.ToString(), "Drawing"));
                 else projection.Manager.AddObject(obj);

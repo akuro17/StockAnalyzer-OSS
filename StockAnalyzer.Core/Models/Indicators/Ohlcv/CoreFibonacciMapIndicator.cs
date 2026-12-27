@@ -5,7 +5,6 @@ using StockAnalyzer.Core.Services.Analysis.PatternEngines;
 
 namespace StockAnalyzer.Core.Models.Indicators.Ohlcv;
 
-[StockAnalyzerIndicator(IndicatorType.FibonacciMap)]
 public sealed class CoreFibonacciMapIndicator : CoreIndicatorBase
 {
     private IReadOnlyList<decimal?> _extension = Array.Empty<decimal?>(), _timeHit = Array.Empty<decimal?>();

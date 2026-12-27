@@ -13,8 +13,8 @@ namespace StockAnalyzer.McpServer.Tools;
 /// </summary>
 internal sealed class EvaluateExpressionsTool : IMcpTool
 {
-    // InputSchemaJson is intentionally unchanged since v12 (including v13) to preserve ToolsListBaselineTests byte-level SHA-256 stability.
-    private const int CalculatorVersion = 13;
+    // InputSchemaJson is intentionally unchanged since v12 (including v13/v14) to preserve ToolsListBaselineTests byte-level SHA-256 stability.
+    private const int CalculatorVersion = 14;
     private const string ArithmeticName = "System.Decimal";
     private const string VariablesArgument = "variables";
     private const string ArrayVariablesArgument = "arrayVariables";

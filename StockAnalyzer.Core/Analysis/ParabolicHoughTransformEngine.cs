@@ -48,7 +48,7 @@ public static class ParabolicHoughTransformEngine
         }
 
         // 1. Calculate ATR for noise-tolerant inlier banding
-        double atr = GeometricPatternDetector.ComputeATR(candles, startIndex, count);
+        double atr = GeometricPatternDetector.ComputeATR(candles, startIndex, endIndex);
         if (atr < 1e-6)
         {
             atr = (double)(candles[endIndex].Close * 0.01m);

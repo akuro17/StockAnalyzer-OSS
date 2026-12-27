@@ -102,9 +102,16 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
     internal static void SeedResidualChannel(ReadOnlyDataTreeFixture fixture, IReadOnlyList<decimal> closes)
     {
         // The G05 repro uses exact O=H=L=C, not the usual synthetic spread.
+        var start = new DateTime(2024, 1, 1);
+        var bars = closes.Select((c, i) => new CandleData(start.AddDays(i), c, c, c, c, 1000)).ToArray();
+        SeedDailyCandles(fixture, bars);
+    }
+
+    private static void SeedDailyCandles(ReadOnlyDataTreeFixture fixture, IReadOnlyList<CandleData> bars)
+    {
         string path = Path.Combine(fixture.DailyDirectory, "MSFT.parquet").Replace("\\", "/");
-        string values = string.Join(",", closes.Select((c, i) =>
-            FormattableString.Invariant($"(DATE '{new DateTime(2024,1,1).AddDays(i):yyyy-MM-dd}', {c}, {c}, {c}, {c}, 1000)")));
+        string values = string.Join(",", bars.Select(b => FormattableString.Invariant(
+            $"(DATE '{b.Timestamp:yyyy-MM-dd}', {b.Open}, {b.High}, {b.Low}, {b.Close}, {b.Volume})")));
         using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
         connection.Open();
         using var command = connection.CreateCommand();
@@ -120,96 +127,270 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
     [InlineData(IndicatorType.ReturnHistogram, 104, 101, "Count", -1)]
     public async Task G05FollowupSameCutoffKeepsEverySeries(IndicatorType type, int full, int window, string witness, int expected)
     {
-        int[] legs = [10,11,12,13,14,15,16,17,18,19,20,19,19,19,18,18,18,17,17,17,16,16,16,15,15,15,16,16,17,17,17,18,18,18,19,19,19,19,19,19,20];
-        (int Count, int Step)[] phases = [(14,3),(9,-2),(7,1),(8,-3),(12,4),(8,-5),(17,3),(8,-2),(10,3),(12,-4),(12,5),(13,-3),(8,2),(12,-3),(15,3),(15,-2)];
+        int[] legs = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 19, 19, 19, 18, 18, 18, 17, 17, 17, 16, 16, 16, 15, 15, 15, 16, 16, 17, 17, 17, 18, 18, 18, 19, 19, 19, 19, 19, 19, 20];
+        (int Count, int Step)[] phases = [(14, 3), (9, -2), (7, 1), (8, -3), (12, 4), (8, -5), (17, 3), (8, -2), (10, 3), (12, -4), (12, 5), (13, -3), (8, 2), (12, -3), (15, 3), (15, -2)];
         var levels = new List<decimal> { 100m };
         foreach (var phase in phases)
             for (int j = 0; j < phase.Count; j++) levels.Add(levels[^1] + phase.Step);
 
-        var bars = Enumerable.Range(0,full).Select(i =>
+        var bars = Enumerable.Range(0, full).Select(i =>
         {
-            decimal c = type switch {
-                IndicatorType.ThrustContinuity => 100+i,
+            decimal c = type switch
+            {
+                IndicatorType.ThrustContinuity => 100 + i,
                 IndicatorType.ConfirmedLegs => legs[i],
                 IndicatorType.ReturnHistogram => i is 0 or 2 ? 2m : i == 1 ? 24000000000000000000000000000m : 26000000000000000000000000000m,
                 _ => levels[i]
             };
             bool shaped = type is IndicatorType.RsiFailureSwing or IndicatorType.OscillatorConfirmation;
-            decimal o = shaped ? c + i%7 - 3 : c;
-            return new CandleData(new DateTime(2024,1,1).AddDays(i), o, shaped ? Math.Max(c,o)+i%4 : c,
-                shaped ? Math.Min(c,o)-i%5 : c,c, 1000+(shaped || type == IndicatorType.ThrustContinuity ? (i*13)%197 : 0));
+            decimal o = shaped ? c + i % 7 - 3 : c;
+            return new CandleData(new DateTime(2024, 1, 1).AddDays(i), o, shaped ? Math.Max(c, o) + i % 4 : c,
+                shaped ? Math.Min(c, o) - i % 5 : c, c, 1000 + (shaped || type == IndicatorType.ThrustContinuity ? (i * 13) % 197 : 0));
         }).ToArray();
         string path = Path.Combine(_fixture.DailyDirectory, "MSFT.parquet").Replace("\\", "/");
-        string rows = string.Join(",",bars.Select(b => FormattableString.Invariant($"(DATE '{b.Timestamp:yyyy-MM-dd}',{b.Open},{b.High},{b.Low},{b.Close},{b.Volume})")));
+        string rows = string.Join(",", bars.Select(b => FormattableString.Invariant($"(DATE '{b.Timestamp:yyyy-MM-dd}',{b.Open},{b.High},{b.Low},{b.Close},{b.Volume})")));
         using (var conn = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:"))
         {
             conn.Open();
-            using var cmd=conn.CreateCommand();
-            cmd.CommandText=$"COPY (SELECT date,open::DECIMAL(29,0) AS open,high::DECIMAL(29,0) AS high,low::DECIMAL(29,0) AS low,close::DECIMAL(29,0) AS close,volume FROM (VALUES {rows}) t(date,open,high,low,close,volume)) TO '{path}' (FORMAT PARQUET)";
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"COPY (SELECT date,open::DECIMAL(29,0) AS open,high::DECIMAL(29,0) AS high,low::DECIMAL(29,0) AS low,close::DECIMAL(29,0) AS close,volume FROM (VALUES {rows}) t(date,open,high,low,close,volume)) TO '{path}' (FORMAT PARQUET)";
             cmd.ExecuteNonQuery();
         }
 
-        var reference = Factory.Create(type)!.Calculate(bars.Select(b=>new CoreCandleData(b.Timestamp,b.Open,b.High,b.Low,b.Close,b.Volume)).ToArray());
+        var reference = Factory.Create(type)!.Calculate(bars.Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray());
         Assert.True(reference.IsSuccessful, reference.ErrorMessage);
-        var dispatcher=await StartAsync();
-        foreach (int count in new[] {full,window})
+        var dispatcher = await StartAsync();
+        foreach (int count in new[] { full, window })
         {
-            using var response=await CallAsync(dispatcher, Args($$"""[{"id":"x","type":"{{type}}"}]""",
-                extra:$",\"endDate\":\"{bars[^1].Timestamp:yyyy-MM-dd}\",\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
-            Assert.False(McpTestSupport.IsError(response),response.RootElement.ToString());
-            var r=Result(response,"x");
+            using var response = await CallAsync(dispatcher, Args($$"""[{"id":"x","type":"{{type}}"}]""",
+                extra: $",\"endDate\":\"{bars[^1].Timestamp:yyyy-MM-dd}\",\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
+            Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+            var r = Result(response, "x");
             if (type == IndicatorType.ReturnHistogram)
             {
                 Assert.All(reference.SeriesNamesList, n => Assert.Null(reference.GetSeries(n)[^1]));
-                Assert.False(r.GetProperty("isSuccessful").GetBoolean(),r.ToString());
+                Assert.False(r.GetProperty("isSuccessful").GetBoolean(), r.ToString());
                 Assert.Contains("every value is null", r.GetProperty("errorMessage").GetString());
                 continue;
             }
-            Assert.True(r.GetProperty("isSuccessful").GetBoolean(),r.ToString());
-            var series=r.GetProperty("series");
-            Assert.Equal((decimal?)expected,Values(series.GetProperty(witness)).Single());
+            Assert.True(r.GetProperty("isSuccessful").GetBoolean(), r.ToString());
+            var series = r.GetProperty("series");
+            Assert.Equal((decimal?)expected, Values(series.GetProperty(witness)).Single());
             var names = IndicatorOutputSeriesResolver.GetDisplayNames(type, Factory);
-            Assert.Equal(names,series.EnumerateObject().Select(p=>p.Name));
+            Assert.Equal(names, series.EnumerateObject().Select(p => p.Name));
             foreach (var name in names)
             {
-                Assert.True(IndicatorOutputSeriesResolver.TryResolveSeries(reference,type,name,Default(type).PriceSource,out var values));
-                Assert.Equal(values[^1],Values(series.GetProperty(name)).Single());
+                Assert.True(IndicatorOutputSeriesResolver.TryResolveSeries(reference, type, name, Default(type).PriceSource, out var values));
+                Assert.Equal(values[^1], Values(series.GetProperty(name)).Single());
             }
         }
     }
 
     [Fact]
+    public async Task MarketPhaseTransitionsUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        SeedResidualChannel(_fixture, Enumerable.Repeat(100m, 22).Append(106m).ToArray());
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"transition","type":"MarketPhaseTransitions"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":1,"outputTailCount":1,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "transition");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(1m, Assert.Single(Values(series.GetProperty("Changed"))));
+        Assert.Equal(0m, Assert.Single(Values(series.GetProperty("FromPhase"))));
+        Assert.Equal(2m, Assert.Single(Values(series.GetProperty("ToPhase"))));
+        Assert.Equal(2m, Assert.Single(Values(series.GetProperty("PriorBars"))));
+    }
+
+    [Fact]
+    public async Task SwingRetestLevelsUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        SeedResidualChannel(_fixture, new[] { 20m, 12m, 18m, 12m, 11m, 14m, 12m, 13m, 18m });
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"retest","type":"SwingRetestLevels"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":1,"outputTailCount":1,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "retest");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(-1m, Assert.Single(Values(series.GetProperty("Retest"))));
+        Assert.Equal(18m, Assert.Single(Values(series.GetProperty("TestedTop"))));
+        Assert.Equal(18m, Assert.Single(Values(series.GetProperty("TestedBottom"))));
+    }
+
+    [Fact]
+    public async Task DailyAmdRangeUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        var bars = Enumerable.Range(0, 12).Select(i => new CandleData(new DateTime(2024, 1, 1).AddDays(i), 102m, 105m, 100m, 102m, 1000)).ToArray();
+        bars[10] = new CandleData(new DateTime(2024, 1, 11), 100m, 104m, 99m, 100m, 1000);
+        bars[11] = new CandleData(new DateTime(2024, 1, 12), 106m, 106m, 101m, 106m, 1000);
+        SeedDailyCandles(_fixture, bars);
+
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"amdRange","type":"DailyAmdRange"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":2,"outputTailCount":2,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "amdRange");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(new decimal?[] { 105m, 105m }, Values(series.GetProperty("RangeHigh")));
+        Assert.Equal(new decimal?[] { 100m, 100m }, Values(series.GetProperty("RangeLow")));
+        Assert.Equal(new decimal?[] { 1m, 1m }, Values(series.GetProperty("PhaseAge")));
+    }
+
+    [Fact]
+    public async Task CalendarMarginalsUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        var bars = new[]
+        {
+            new CandleData(new DateTime(2024, 1, 1), 100m, 100m, 100m, 100m, 1000),
+            new CandleData(new DateTime(2024, 1, 2), 110m, 110m, 110m, 110m, 1000),
+            new CandleData(new DateTime(2024, 1, 3), 110m, 110m, 110m, 110m, 1000),
+            new CandleData(new DateTime(2024, 2, 6), 99m, 99m, 99m, 99m, 1000),
+        };
+        SeedDailyCandles(_fixture, bars);
+
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"marginals","type":"CalendarMarginals"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":2,"outputTailCount":2,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "marginals");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(new decimal?[] { 1m, 0m }, Values(series.GetProperty("MonthSamples")));
+        Assert.Equal(new decimal?[] { 0.1m, null }, Values(series.GetProperty("MonthMean")));
+        Assert.Equal(new decimal?[] { 1m, null }, Values(series.GetProperty("MonthWinRate")));
+        Assert.Equal(new decimal?[] { 0m, 1m }, Values(series.GetProperty("WeekdaySamples")));
+        Assert.Equal(new decimal?[] { null, 0.1m }, Values(series.GetProperty("WeekdayMean")));
+        Assert.Equal(new decimal?[] { null, 1m }, Values(series.GetProperty("WeekdayWinRate")));
+    }
+
+    [Fact]
+    public async Task SpreadVolumeEvidenceUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        var bars = Enumerable.Range(0, 20)
+            .Select(i => new CandleData(new DateTime(2024, 1, 1).AddDays(i), 100m, 105m, 95m, i == 19 ? 101m : 100m, 100))
+            .Append(new CandleData(new DateTime(2024, 1, 21), 100m, 103m, 97m, 100m, 50))
+            .ToArray();
+        SeedDailyCandles(_fixture, bars);
+
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"vsa","type":"SpreadVolumeEvidence"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":1,"outputTailCount":1,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "vsa");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(1m, Assert.Single(Values(series.GetProperty("Direction"))));
+        Assert.Equal(0.6m, Assert.Single(Values(series.GetProperty("SpreadRatio"))));
+        Assert.Equal(0.5m, Assert.Single(Values(series.GetProperty("VolumeRatio"))));
+        Assert.Equal(0.5m, Assert.Single(Values(series.GetProperty("CloseLocation"))));
+    }
+
+    [Fact]
+    public async Task ReversalContextUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        var bars = new CandleData[21];
+        for (int i = 0; i < 17; i++)
+        {
+            decimal c = i < 15 ? 102m : 100m;
+            bars[i] = new CandleData(new DateTime(2024, 1, 1).AddDays(i), c, c + 1m, c - 1m, c, 95);
+        }
+        bars[17] = new CandleData(new DateTime(2024, 1, 18), 92m, 93m, 89m, 90m, 95);
+        bars[18] = new CandleData(new DateTime(2024, 1, 19), 92m, 93m, 89m, 90m, 90);
+        bars[19] = new CandleData(new DateTime(2024, 1, 20), 92m, 93m, 89m, 90m, 200);
+        bars[20] = new CandleData(new DateTime(2024, 1, 21), 90m, 90m, 90m, 90m, 1);
+        SeedDailyCandles(_fixture, bars);
+
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"revCtx","type":"ReversalContext"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":1,"outputTailCount":1,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "revCtx");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(1m, Assert.Single(Values(series.GetProperty("Setup"))));
+        Assert.Equal(0m, Assert.Single(Values(series.GetProperty("Reversal"))));
+    }
+
+    [Fact]
+    public async Task OrderedStructureEvidenceUsesHiddenPredecessorOnFirstVisibleBar()
+    {
+        var random = new Random(102);
+        decimal close = 390m;
+        var baseBars = Enumerable.Range(0, 163).Select(t =>
+        {
+            decimal o = close + random.Next(-65, 66) / 10m;
+            close = Math.Max(50m, o + (t % 52 < 27 ? 1m : -1m) * random.Next(15, 101) / 10m + random.Next(-100, 101) / 10m);
+            return new CandleData(
+                new DateTime(2020, 1, 1).AddDays(t),
+                o,
+                Math.Max(o, close) + random.Next(1, 81) / 10m,
+                Math.Min(o, close) - random.Next(1, 81) / 10m,
+                close,
+                random.Next(2500));
+        }).ToArray();
+
+        var wickRng = new Random(102);
+        var bars = baseBars.Select(v =>
+        {
+            if (wickRng.Next(7) != 0) return v;
+            decimal pad = wickRng.Next(10, 65);
+            return wickRng.Next(2) == 0 ? v with { High = v.High + pad } : v with { Low = Math.Max(1m, v.Low - pad) };
+        }).ToArray();
+        SeedDailyCandles(_fixture, bars);
+
+        var dispatcher = await StartAsync();
+        const string indicators = """[{"id":"ordSmc","type":"OrderedStructureEvidence"}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: ""","lookbackBars":1,"outputTailCount":1,"includeSeries":true"""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        var result = Result(response, "ordSmc");
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), result.ToString());
+        var series = result.GetProperty("series");
+        Assert.Equal(1m, Assert.Single(Values(series.GetProperty("Event"))));
+        Assert.Equal(0m, Assert.Single(Values(series.GetProperty("Stage"))));
+    }
+
+    [Fact]
     public async Task ResidualChannelSameCutoffNeverRestartsAtShorterOutputWindow()
     {
-        SeedResidualChannel(_fixture, Enumerable.Repeat(1m, 21).Select((v,i) => i == 0 ? 1000000000000000m : v).ToArray());
+        SeedResidualChannel(_fixture, Enumerable.Repeat(1m, 21).Select((v, i) => i == 0 ? 1000000000000000m : v).ToArray());
         var dispatcher = await StartAsync();
         const string indicators = """[{"id":"p14","type":"ResidualChannel"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""";
-        foreach (int count in new[] {21,20})
+        foreach (int count in new[] { 21, 20 })
         {
             using var response = await CallAsync(dispatcher, Args(indicators, extra: $",\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
             Assert.False(McpTestSupport.IsError(response));
-            Assert.False(Result(response,"p14").GetProperty("isSuccessful").GetBoolean(), response.RootElement.ToString());
-            Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+            Assert.False(Result(response, "p14").GetProperty("isSuccessful").GetBoolean(), response.RootElement.ToString());
+            Assert.True(Result(response, "s").GetProperty("isSuccessful").GetBoolean());
         }
     }
 
     [Theory]
-    [InlineData(39,true)]
-    [InlineData(40,true)]
-    [InlineData(41,false)]
+    [InlineData(39, true)]
+    [InlineData(40, true)]
+    [InlineData(41, false)]
     public async Task ResidualChannelExistingCapBoundary(int stored, bool allowed)
     {
         SeedResidualChannel(_fixture, Enumerable.Repeat(1m, stored).ToArray());
-        var dispatcher = await StartAsync(("MaxCandlesPerRequest","40"),("DefaultCandleCount","20"),("MaxOutputTailBars","40"),("DefaultOutputTailBars","1"));
+        var dispatcher = await StartAsync(("MaxCandlesPerRequest", "40"), ("DefaultCandleCount", "20"), ("MaxOutputTailBars", "40"), ("DefaultOutputTailBars", "1"));
         using var response = await CallAsync(dispatcher, Args("""[{"id":"p14","type":"ResidualChannel"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""", extra: ""","lookbackBars":20,"outputTailCount":1,"includeSeries":true"""));
         Assert.False(McpTestSupport.IsError(response));
-        Assert.Equal(allowed,Result(response,"p14").GetProperty("isSuccessful").GetBoolean());
-        Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+        Assert.Equal(allowed, Result(response, "p14").GetProperty("isSuccessful").GetBoolean());
+        Assert.True(Result(response, "s").GetProperty("isSuccessful").GetBoolean());
         if (allowed)
-            foreach(string name in new[]{"Fit","Upper","Lower"})
-                Assert.Equal(new decimal?[]{1m},Values(Result(response,"p14").GetProperty("series").GetProperty(name)));
+            foreach (string name in new[] { "Fit", "Upper", "Lower" })
+                Assert.Equal(new decimal?[] { 1m }, Values(Result(response, "p14").GetProperty("series").GetProperty(name)));
         else
-            Assert.Contains("full history",Result(response,"p14").GetProperty("errorMessage").GetString()!);
+            Assert.Contains("full history", Result(response, "p14").GetProperty("errorMessage").GetString()!);
     }
 
     [Theory]
@@ -219,26 +400,26 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
     [InlineData("MN1", "2025-09-15", true)]
     public async Task ResidualChannelPeriodCutoffMatchesFullCoreWithoutLaterDailyRows(string frameName, string cutoff, bool complete)
     {
-        var closes = Enumerable.Range(0, 800).Select(i=> 100m + (i % 29) + i/10m).ToArray();
-        SeedResidualChannel(_fixture,closes);
-        var frame=Enum.Parse<TimeFrame>(frameName);
-        var date=DateTime.Parse(cutoff);
-        var source=closes.Select((c,i)=>new CandleData(new DateTime(2024,1,1).AddDays(i),c,c,c,c,1000))
-            .Where(b=>b.Timestamp <= date).ToArray();
-        var aggregated=TimeFrameAggregator.AggregateToPeriodStart(source,frame).ToList();
-        if(complete && TimeFrameAggregator.IsPartialPeriod(aggregated[^1].Timestamp,frame,date))
-            aggregated.RemoveAt(aggregated.Count-1);
-        var expected=Factory.Create(IndicatorType.ResidualChannel)!.Calculate(aggregated.Select(b=>new CoreCandleData(b.Timestamp,b.Open,b.High,b.Low,b.Close,b.Volume)).ToArray());
-        var dispatcher=await StartAsync();
-        foreach(int count in new[]{21,20})
+        var closes = Enumerable.Range(0, 800).Select(i => 100m + (i % 29) + i / 10m).ToArray();
+        SeedResidualChannel(_fixture, closes);
+        var frame = Enum.Parse<TimeFrame>(frameName);
+        var date = DateTime.Parse(cutoff);
+        var source = closes.Select((c, i) => new CandleData(new DateTime(2024, 1, 1).AddDays(i), c, c, c, c, 1000))
+            .Where(b => b.Timestamp <= date).ToArray();
+        var aggregated = TimeFrameAggregator.AggregateToPeriodStart(source, frame).ToList();
+        if (complete && TimeFrameAggregator.IsPartialPeriod(aggregated[^1].Timestamp, frame, date))
+            aggregated.RemoveAt(aggregated.Count - 1);
+        var expected = Factory.Create(IndicatorType.ResidualChannel)!.Calculate(aggregated.Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray());
+        var dispatcher = await StartAsync();
+        foreach (int count in new[] { 21, 20 })
         {
-            using var response=await CallAsync(dispatcher,Args("""[{"id":"p14","type":"ResidualChannel"}]""",timeFrame:frameName,
-                extra:$",\"endDate\":\"{cutoff}\",\"completeBarsOnly\":{complete.ToString().ToLowerInvariant()},\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
+            using var response = await CallAsync(dispatcher, Args("""[{"id":"p14","type":"ResidualChannel"}]""", timeFrame: frameName,
+                extra: $",\"endDate\":\"{cutoff}\",\"completeBarsOnly\":{complete.ToString().ToLowerInvariant()},\"lookbackBars\":{count},\"outputTailCount\":1,\"includeSeries\":true"));
             Assert.False(McpTestSupport.IsError(response));
-            var result=Result(response,"p14");
-            Assert.True(result.GetProperty("isSuccessful").GetBoolean(),response.RootElement.ToString());
-            foreach(string name in new[]{"Fit","Upper","Lower"})
-                Assert.Equal(new[]{expected.GetSeries(name)![^1]},Values(result.GetProperty("series").GetProperty(name)));
+            var result = Result(response, "p14");
+            Assert.True(result.GetProperty("isSuccessful").GetBoolean(), response.RootElement.ToString());
+            foreach (string name in new[] { "Fit", "Upper", "Lower" })
+                Assert.Equal(new[] { expected.GetSeries(name)![^1] }, Values(result.GetProperty("series").GetProperty(name)));
         }
     }
 
@@ -247,67 +428,67 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
     [InlineData("MN1", "2026-01-15")]
     public async Task ResidualChannelOwnPeriodUsesFullHistoryAndClosedPeriodAlignment(string frameName, string cutoff)
     {
-        SeedResidualChannel(_fixture,Enumerable.Repeat(1m,800).ToArray());
-        var dispatcher=await StartAsync();
-        var indicators=$$$"""[{"id":"p14","type":"ResidualChannel","timeFrame":"{{{frameName}}}"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""";
-        using var response=await CallAsync(dispatcher,Args(indicators,
-            extra:$",\"endDate\":\"{cutoff}\",\"lookbackBars\":20,\"outputTailCount\":1,\"includeSeries\":true"));
+        SeedResidualChannel(_fixture, Enumerable.Repeat(1m, 800).ToArray());
+        var dispatcher = await StartAsync();
+        var indicators = $$$"""[{"id":"p14","type":"ResidualChannel","timeFrame":"{{{frameName}}}"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""";
+        using var response = await CallAsync(dispatcher, Args(indicators,
+            extra: $",\"endDate\":\"{cutoff}\",\"lookbackBars\":20,\"outputTailCount\":1,\"includeSeries\":true"));
         Assert.False(McpTestSupport.IsError(response));
-        Assert.True(Result(response,"p14").GetProperty("isSuccessful").GetBoolean(),response.RootElement.ToString());
-        foreach(string name in new[]{"Fit","Upper","Lower"})
-            Assert.Equal(new decimal?[]{1m},Values(Result(response,"p14").GetProperty("series").GetProperty(name)));
-        Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
+        Assert.True(Result(response, "p14").GetProperty("isSuccessful").GetBoolean(), response.RootElement.ToString());
+        foreach (string name in new[] { "Fit", "Upper", "Lower" })
+            Assert.Equal(new decimal?[] { 1m }, Values(Result(response, "p14").GetProperty("series").GetProperty(name)));
+        Assert.True(Result(response, "s").GetProperty("isSuccessful").GetBoolean());
     }
 
     [Theory]
-    [InlineData("W1","2024-07-17",false)]
-    [InlineData("W1","2024-07-17",true)]
-    [InlineData("MN1","2025-09-15",false)]
-    [InlineData("MN1","2025-09-15",true)]
-    public async Task G05FollowupPeriodCutoffAndOwnFrame(string frameName,string cutoff,bool complete)
+    [InlineData("W1", "2024-07-17", false)]
+    [InlineData("W1", "2024-07-17", true)]
+    [InlineData("MN1", "2025-09-15", false)]
+    [InlineData("MN1", "2025-09-15", true)]
+    public async Task G05FollowupPeriodCutoffAndOwnFrame(string frameName, string cutoff, bool complete)
     {
-        var date=DateTime.ParseExact(cutoff,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
-        var start=new DateTime(2024,1,1);
-        var closes=Enumerable.Range(0,800).Select(i=>start.AddDays(i)<=date ? 100m+i : 1m).ToArray();
-        SeedResidualChannel(_fixture,closes);
-        var source=closes.Select((c,i)=>new CandleData(start.AddDays(i),c,c,c,c,1000)).Where(b=>b.Timestamp<=date).ToArray();
-        var frame=Enum.Parse<TimeFrame>(frameName);
-        var full=TimeFrameAggregator.AggregateToPeriodStart(source,frame).ToList();
-        var dispatcher=await StartAsync();
-        foreach(bool own in new[]{false,true})
+        var date = DateTime.ParseExact(cutoff, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var start = new DateTime(2024, 1, 1);
+        var closes = Enumerable.Range(0, 800).Select(i => start.AddDays(i) <= date ? 100m + i : 1m).ToArray();
+        SeedResidualChannel(_fixture, closes);
+        var source = closes.Select((c, i) => new CandleData(start.AddDays(i), c, c, c, c, 1000)).Where(b => b.Timestamp <= date).ToArray();
+        var frame = Enum.Parse<TimeFrame>(frameName);
+        var full = TimeFrameAggregator.AggregateToPeriodStart(source, frame).ToList();
+        var dispatcher = await StartAsync();
+        foreach (bool own in new[] { false, true })
         {
-            string ind=own ? $$"""[{"id":"x","type":"ThrustContinuity","timeFrame":"{{frameName}}"}]""" : """[{"id":"x","type":"ThrustContinuity"}]""";
-            using var response=await CallAsync(dispatcher,Args(ind,timeFrame:own ? "D1":frameName,
-                extra:$",\"endDate\":\"{cutoff}\",\"completeBarsOnly\":{complete.ToString().ToLowerInvariant()},\"lookbackBars\":5,\"outputTailCount\":1,\"includeSeries\":true"));
-            Assert.False(McpTestSupport.IsError(response),response.RootElement.ToString());
-            var item=Result(response,"x");
-            Assert.True(item.GetProperty("isSuccessful").GetBoolean(),item.ToString());
-            int last=full.Count-1;
-            if(own || (complete && TimeFrameAggregator.IsPartialPeriod(full[^1].Timestamp,frame,date))) last--;
+            string ind = own ? $$"""[{"id":"x","type":"ThrustContinuity","timeFrame":"{{frameName}}"}]""" : """[{"id":"x","type":"ThrustContinuity"}]""";
+            using var response = await CallAsync(dispatcher, Args(ind, timeFrame: own ? "D1" : frameName,
+                extra: $",\"endDate\":\"{cutoff}\",\"completeBarsOnly\":{complete.ToString().ToLowerInvariant()},\"lookbackBars\":5,\"outputTailCount\":1,\"includeSeries\":true"));
+            Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+            var item = Result(response, "x");
+            Assert.True(item.GetProperty("isSuccessful").GetBoolean(), item.ToString());
+            int last = full.Count - 1;
+            if (own || (complete && TimeFrameAggregator.IsPartialPeriod(full[^1].Timestamp, frame, date))) last--;
             // Every completed period makes a strictly higher close than the preceding high.
-            Assert.Equal((decimal?)last,Values(item.GetProperty("series").GetProperty("UpRun")).Single());
+            Assert.Equal((decimal?)last, Values(item.GetProperty("series").GetProperty("UpRun")).Single());
         }
     }
 
     [Theory]
-    [InlineData(39,true)]
-    [InlineData(40,true)]
-    [InlineData(41,false)]
-    public async Task G05FollowupCapRejectsOnlyDependentIndicator(int count,bool permitted)
+    [InlineData(39, true)]
+    [InlineData(40, true)]
+    [InlineData(41, false)]
+    public async Task G05FollowupCapRejectsOnlyDependentIndicator(int count, bool permitted)
     {
-        SeedResidualChannel(_fixture,Enumerable.Range(0,count).Select(i=>100m+i).ToArray());
-        var dispatcher=await StartAsync(("MaxCandlesPerRequest","40"),("DefaultCandleCount","20"),("MaxOutputTailBars","40"),("DefaultOutputTailBars","1"));
-        using var response=await CallAsync(dispatcher, Args("""[{"id":"x","type":"ThrustContinuity"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""",
-            extra:""","lookbackBars":20,"outputTailCount":1,"includeSeries":true"""));
-        Assert.True(Result(response,"s").GetProperty("isSuccessful").GetBoolean());
-        var item=Result(response,"x");
-        Assert.Equal(permitted,item.GetProperty("isSuccessful").GetBoolean());
-        if(permitted) Assert.Equal((decimal?)count-1,Values(item.GetProperty("series").GetProperty("UpRun")).Single());
+        SeedResidualChannel(_fixture, Enumerable.Range(0, count).Select(i => 100m + i).ToArray());
+        var dispatcher = await StartAsync(("MaxCandlesPerRequest", "40"), ("DefaultCandleCount", "20"), ("MaxOutputTailBars", "40"), ("DefaultOutputTailBars", "1"));
+        using var response = await CallAsync(dispatcher, Args("""[{"id":"x","type":"ThrustContinuity"},{"id":"s","type":"SMA","parameters":{"Period":3}}]""",
+            extra: ""","lookbackBars":20,"outputTailCount":1,"includeSeries":true"""));
+        Assert.True(Result(response, "s").GetProperty("isSuccessful").GetBoolean());
+        var item = Result(response, "x");
+        Assert.Equal(permitted, item.GetProperty("isSuccessful").GetBoolean());
+        if (permitted) Assert.Equal((decimal?)count - 1, Values(item.GetProperty("series").GetProperty("UpRun")).Single());
         else
         {
-            string error=item.GetProperty("errorMessage").GetString()!;
-            Assert.Contains("full history",error);
-            Assert.DoesNotContain("Residual Channel",error);
+            string error = item.GetProperty("errorMessage").GetString()!;
+            Assert.Contains("full history", error);
+            Assert.DoesNotContain("Residual Channel", error);
         }
     }
 
@@ -316,9 +497,9 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
     [InlineData(20, false)]
     public async Task G05FollowupOwnFrameChainUsesProvenUpstreamOrRefusesDependents(int cap, bool permitted)
     {
-        SeedResidualChannel(_fixture, Enumerable.Range(0,180).Select(i => 100m+i).ToArray());
-        var dispatcher = await StartAsync(("MaxCandlesPerRequest",cap.ToString()),("DefaultCandleCount","20"),
-            ("MaxOutputTailBars",Math.Min(cap,40).ToString()),("DefaultOutputTailBars","1"));
+        SeedResidualChannel(_fixture, Enumerable.Range(0, 180).Select(i => 100m + i).ToArray());
+        var dispatcher = await StartAsync(("MaxCandlesPerRequest", cap.ToString()), ("DefaultCandleCount", "20"),
+            ("MaxOutputTailBars", Math.Min(cap, 40).ToString()), ("DefaultOutputTailBars", "1"));
         const string indicators = """
             [{"id":"grand","type":"SMA","timeFrame":"W1","parameters":{"Period":2},"sourceIndicatorId":"child"},
              {"id":"child","type":"SMA","timeFrame":"W1","parameters":{"Period":3},"sourceIndicatorId":"up","sourceOutputSeriesName":"UpRun"},
@@ -327,47 +508,47 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
              {"id":"plainD1","type":"SMA","parameters":{"Period":3}}]
             """;
         using var response = await CallAsync(dispatcher, Args(indicators, extra:
-            $",\"lookbackBars\":{Math.Min(cap,40)},\"outputTailCount\":1,\"includeSeries\":true,\"endDate\":\"2024-06-28\""));
-        Assert.False(McpTestSupport.IsError(response),response.RootElement.ToString());
-        foreach (var id in new[] {"up","child","grand"})
+            $",\"lookbackBars\":{Math.Min(cap, 40)},\"outputTailCount\":1,\"includeSeries\":true,\"endDate\":\"2024-06-28\""));
+        Assert.False(McpTestSupport.IsError(response), response.RootElement.ToString());
+        foreach (var id in new[] { "up", "child", "grand" })
         {
-            var result = Result(response,id);
-            Assert.Equal(permitted,result.GetProperty("isSuccessful").GetBoolean());
-            if (!permitted) Assert.Contains("full history",result.GetProperty("errorMessage").GetString());
+            var result = Result(response, id);
+            Assert.Equal(permitted, result.GetProperty("isSuccessful").GetBoolean());
+            if (!permitted) Assert.Contains("full history", result.GetProperty("errorMessage").GetString());
         }
         if (permitted)
         {
-            Assert.Equal(24m,Values(Result(response,"up").GetProperty("series").GetProperty("UpRun")).Single());
-            Assert.Equal(23m,Values(Result(response,"child").GetProperty("series").EnumerateObject().Single().Value).Single());
-            Assert.Equal(22.5m,Values(Result(response,"grand").GetProperty("series").EnumerateObject().Single().Value).Single());
+            Assert.Equal(24m, Values(Result(response, "up").GetProperty("series").GetProperty("UpRun")).Single());
+            Assert.Equal(23m, Values(Result(response, "child").GetProperty("series").EnumerateObject().Single().Value).Single());
+            Assert.Equal(22.5m, Values(Result(response, "grand").GetProperty("series").EnumerateObject().Single().Value).Single());
         }
-        Assert.Equal(267m,Values(Result(response,"plain").GetProperty("series").EnumerateObject().Single().Value).Single());
-        Assert.Equal(278m,Values(Result(response,"plainD1").GetProperty("series").EnumerateObject().Single().Value).Single());
+        Assert.Equal(267m, Values(Result(response, "plain").GetProperty("series").EnumerateObject().Single().Value).Single());
+        Assert.Equal(278m, Values(Result(response, "plainD1").GetProperty("series").EnumerateObject().Single().Value).Single());
     }
 
     [Fact]
     public async Task G05FollowupRejectsUnprovenChainAndHonorsCancellation()
     {
-        var pipeline=(ITimeFrameAwareIndicatorCalculation)new AnalysisPipelineService(indicatorFactory:Factory);
-        var parent=Default(IndicatorType.ThrustContinuity);parent.IsEnabled=true;
-        var child=Default(IndicatorType.SMA);child.IsEnabled=true;child.SourceIndicatorId=parent.Id;
-        var independent=Default(IndicatorType.SMA);independent.IsEnabled=true;
-        var history=Enumerable.Range(0,180).Select(i=>new CoreCandleData(new DateTime(2024,1,1).AddDays(i),
-            100+i,100+i,100+i,100+i,1000)).ToArray();
-        var window=history[^40..];
-        var cutoff=DateOnly.FromDateTime(history[^1].Timestamp);
-        var proof=FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window,history,this,"MSFT",TimeFrame.D1,cutoff);
-        var rejected=await pipeline.CalculateIndicatorsAsync(proof,new[]{parent,child,independent},null,TimeFrame.D1,cutoff.AddDays(1));
+        var pipeline = (ITimeFrameAwareIndicatorCalculation)new AnalysisPipelineService(indicatorFactory: Factory);
+        var parent = Default(IndicatorType.ThrustContinuity); parent.IsEnabled = true;
+        var child = Default(IndicatorType.SMA); child.IsEnabled = true; child.SourceIndicatorId = parent.Id;
+        var independent = Default(IndicatorType.SMA); independent.IsEnabled = true;
+        var history = Enumerable.Range(0, 180).Select(i => new CoreCandleData(new DateTime(2024, 1, 1).AddDays(i),
+            100 + i, 100 + i, 100 + i, 100 + i, 1000)).ToArray();
+        var window = history[^40..];
+        var cutoff = DateOnly.FromDateTime(history[^1].Timestamp);
+        var proof = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window, history, this, "MSFT", TimeFrame.D1, cutoff);
+        var rejected = await pipeline.CalculateIndicatorsAsync(proof, new[] { parent, child, independent }, null, TimeFrame.D1, cutoff.AddDays(1));
         Assert.False(rejected[parent.Id].IsSuccessful);
         Assert.False(rejected[child.Id].IsSuccessful);
         Assert.True(rejected[independent.Id].IsSuccessful);
-        parent.SourceIndicatorId=independent.Id;
-        rejected=await pipeline.CalculateIndicatorsAsync(proof,new[]{parent,child,independent},null,TimeFrame.D1,cutoff);
-        Assert.Contains("full history",rejected[parent.Id].ErrorMessage);
+        parent.SourceIndicatorId = independent.Id;
+        rejected = await pipeline.CalculateIndicatorsAsync(proof, new[] { parent, child, independent }, null, TimeFrame.D1, cutoff);
+        Assert.Contains("full history", rejected[parent.Id].ErrorMessage);
         Assert.False(rejected[child.Id].IsSuccessful);
         Assert.True(rejected[independent.Id].IsSuccessful);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>pipeline.CalculateIndicatorsAsync(proof,
-            new[]{parent},null,TimeFrame.D1,cutoff,new CancellationToken(true)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pipeline.CalculateIndicatorsAsync(proof,
+            new[] { parent }, null, TimeFrame.D1, cutoff, new CancellationToken(true)));
     }
 
     // ---- parity ---------------------------------------------------------------------------------------------------
@@ -660,6 +841,7 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
             .ToArray();
 
         var failed = new List<string>();
+        var allNull = new List<string>();
         int succeeded = 0;
         foreach (string[] batch in types.Chunk(16))
         {
@@ -677,12 +859,38 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
                 {
                     failed.Add($"{type}: {result.GetProperty("errorMessage").GetString()}");
                 }
+                else
+                {
+                    allNull.Add(type);
+                }
             }
         }
 
-        // The synthetic fixture bars are flat zig-zags, so a few signal-type indicators legitimately report nothing (all null); any other failure is a defect.
+        string[] expectedAllNullOnUniformZigZag =
+        [
+            nameof(IndicatorType.AscendingTriangle),
+            nameof(IndicatorType.BoundaryBreakout),
+            nameof(IndicatorType.DarvasBoxSignal),
+            nameof(IndicatorType.DescendingTriangle),
+            nameof(IndicatorType.DowConfirmation),
+            nameof(IndicatorType.FallingWedge),
+            nameof(IndicatorType.MarketStructureShift),
+            nameof(IndicatorType.NominalCycles),
+            nameof(IndicatorType.Pennant),
+            nameof(IndicatorType.Rectangle),
+            nameof(IndicatorType.RisingWedge),
+            nameof(IndicatorType.SSACycle),
+            nameof(IndicatorType.SwingChannel),
+            nameof(IndicatorType.SwingRetestLevels),
+            nameof(IndicatorType.SymmetricTriangle),
+            nameof(IndicatorType.TripleReversal),
+        ];
+
+        // The synthetic fixture bars are uniform +1.0/-0.5 zig-zags (below 5% pivot swings), so only these pattern/pivot types legitimately return all null; any unexpected AllNull failure fails this check.
         Assert.Empty(failed);
-        Assert.True(succeeded > types.Length - 10, $"{succeeded} of {types.Length} produced values");
+        allNull.Sort(StringComparer.Ordinal);
+        Assert.Equal(expectedAllNullOnUniformZigZag, allNull);
+        Assert.Equal(types.Length - expectedAllNullOnUniformZigZag.Length, succeeded);
     }
 
     // ---- arguments, limits, symbols -------------------------------------------------------------------------------

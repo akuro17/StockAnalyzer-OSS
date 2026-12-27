@@ -248,12 +248,12 @@ public sealed partial class DslExecutionService : IDslExecutionService, IDslEffe
         return resolvedArrays;
     }
 
-    private static decimal[] ExtractChronologicalSeries(
+    internal static decimal[] ExtractChronologicalSeries(
         IReadOnlyList<CandleData> candles,
         int maxBars,
         DslSymbolSeriesField field)
     {
-        if (candles.Count == 0)
+        if (candles.Count == 0 || maxBars <= 0)
         {
             return Array.Empty<decimal>();
         }
@@ -261,6 +261,42 @@ public sealed partial class DslExecutionService : IDslExecutionService, IDslEffe
         int count = Math.Min(candles.Count, maxBars);
         int startIndex = candles.Count - count;
         var series = new decimal[count];
+
+        if (field == DslSymbolSeriesField.DateSerial)
+        {
+            int cachedYear = 0;
+            int cachedMonth = 0;
+            int cachedDay = 0;
+            decimal cachedSerial = 0m;
+            bool hasCachedDate = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                DateTime ts = candles[startIndex + i].Timestamp;
+                int year = ts.Year;
+                int month = ts.Month;
+                int day = ts.Day;
+                if (!hasCachedDate || year != cachedYear || month != cachedMonth || day != cachedDay)
+                {
+                    MathResult<decimal> serialRes = DslQuantAndInfoMath.DateSerial(year, month, day);
+                    if (!serialRes.IsOk)
+                    {
+                        throw new InvalidOperationException(
+                            $"Failed to convert candle timestamp '{ts:yyyy-MM-dd}' to DSL serial date: {serialRes.Error}.");
+                    }
+
+                    cachedYear = year;
+                    cachedMonth = month;
+                    cachedDay = day;
+                    cachedSerial = serialRes.Value;
+                    hasCachedDate = true;
+                }
+
+                series[i] = cachedSerial;
+            }
+
+            return series;
+        }
 
         for (int i = 0; i < count; i++)
         {

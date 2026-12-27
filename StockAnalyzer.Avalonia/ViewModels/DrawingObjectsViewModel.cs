@@ -799,7 +799,8 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                     var newVM = new DrawingObjectItemViewModel(model, manager, () => NotifySelectedProperties(), m => OpenSettingsForModelAsync(m), _iconDrawingService, layerService, () => _chartViewModel?.DrawingEditCoordinator,
                         CanLinkAsParent, LinkAsParent, CanUnlink, Unlink, GetLinkRole,
                         () => _chartViewModel?.CreateDrawingCalculationContext() ?? StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext.Empty,
-                        clone => _chartViewModel?.OnDrawingFinished(clone));
+                        clone => _chartViewModel?.OnDrawingFinished(clone),
+                        panelIndex => _chartViewModel?.ResolvePanelTransform(panelIndex));
                     Items.Insert(targetIndex, newVM);
                     itemMap[model.Id] = newVM;
                 }
@@ -891,7 +892,10 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                             },
                             layerItem => OnDeleteLayerRequestedAsync(layerItem),
                             () => _chartViewModel?.DrawingEditCoordinator,
-                            panelDisplayName);
+                            panelDisplayName,
+                            id => ObjectManager?.GetObject(id),
+                            panelIndex => _chartViewModel?.ResolvePanelTransform(panelIndex),
+                            panelKey => Drawing.DrawingPanelResolver.TryGetPanelIndex(panelKey, _chartViewModel?.Indicators, _chartViewModel?.EffectiveIsSubWindowVisible ?? false));
                         Layers.Insert(layerTargetIndex, layerVM);
                         layerMap[record.LayerId] = layerVM;
                     }
@@ -1069,7 +1073,8 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                 DrawingLinkEligibility.IsLinkableType(item.Model),
                 item.EffectiveEditAllowed,
                 panel,
-                manager?.GetLinkRole(item.Id) ?? LinkRole.None));
+                manager?.GetLinkRole(item.Id) ?? LinkRole.None,
+                Drawing.ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(item.Model, layerService)));
         }
         return candidates;
     }
@@ -1152,7 +1157,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         foreach (var childId in childIds)
         {
             var child = manager.GetObject(childId);
-            if (child != null) children.Add(child);
+            if (child != null && !DrawingPlacementPolicy.IsMainVisibleStartEnabled(child)) children.Add(child);
         }
 
         AnchorPointSnapper.SnapChildrenToParent(parent, children, () => _chartViewModel?.Candles?
@@ -1264,11 +1269,12 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
             editTarget = liveObject;
         }
 
-        if (editTarget is StockAnalyzer.Avalonia.Drawing.Objects.InformationObject infoTarget && infoTarget.Snapshot == null && _chartViewModel?.Candles != null && _chartViewModel.Candles.Count > 0)
+        if (editTarget is StockAnalyzer.Avalonia.Drawing.Objects.InformationObject infoTarget && _chartViewModel?.Candles != null && _chartViewModel.Candles.Count > 0)
         {
+            var inspectTime = infoTarget.Snapshot?.Timestamp ?? _chartViewModel.Candles.Last().Timestamp;
             infoTarget.Snapshot = Drawing.ChartInformationDataProvider.Extract(
                 _chartViewModel,
-                _chartViewModel.Candles.Last().Timestamp,
+                inspectTime,
                 _chartViewModel.Candles.Last().Close);
         }
 
@@ -1299,7 +1305,9 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
             }
             _chartViewModel?.RequestRender(RenderReason.DataChanged);
             SyncFromManager();
-        }, coordinator: _chartViewModel?.DrawingEditCoordinator, candles: _chartViewModel?.Candles);
+        }, coordinator: _chartViewModel?.DrawingEditCoordinator, candles: _chartViewModel?.Candles,
+           transformResolver: panelIndex => _chartViewModel?.ResolvePanelTransform(panelIndex), layerService: LayerService,
+           eligibilityContext: _chartViewModel?.CreateViewportEligibilityContext());
         if (result == DrawingSettingsResult.Deleted)
         {
             var coord = _chartViewModel?.DrawingEditCoordinator;
@@ -1368,7 +1376,10 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
                 _presetService.NotifyPresetModified(tool);
             },
             coordinator: _chartViewModel.DrawingEditCoordinator,
-            candles: _chartViewModel.Candles);
+            candles: _chartViewModel.Candles,
+            transformResolver: panelIndex => _chartViewModel.ResolvePanelTransform(panelIndex),
+            layerService: LayerService,
+            eligibilityContext: _chartViewModel.CreateViewportEligibilityContext());
 
         if (result == DrawingSettingsResult.Changed)
         {

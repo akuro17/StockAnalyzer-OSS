@@ -379,6 +379,16 @@ namespace StockAnalyzer.Core.Tests
             Assert.All(indicator.Values.Take(251), v => Assert.Null(v));
             Assert.All(indicator.Values.Skip(251).Take(12), v => Assert.True(v.HasValue && v.Value > 0m && v.Value < 100m));
             Assert.All(indicator.Values.Skip(263), v => Assert.Null(v));
+
+            var expected = indicator.Values.ToArray();
+            var bounded = indicator.CalculateBounded(candles.Select(c =>
+                new CandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray(), default);
+            Assert.Equal(expected, bounded.MainValues);
+            var summary = Assert.IsType<EgarchRunSummary>(bounded.CustomData);
+            Assert.True(summary.Valid);
+            Assert.False(summary.FallbackUsed);
+            Assert.Equal(1, summary.UnstableRefitCount);
+            Assert.Null(bounded.MainValues[^1]);
         }
 
         [Fact]

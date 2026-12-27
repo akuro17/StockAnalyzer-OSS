@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.ElliottWave;
 using StockAnalyzer.Core.Models.MarketStructure;
@@ -33,6 +34,8 @@ public class AutoElliottWaveObject : IChartObject, IDisposable, IDrawingCalculat
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;

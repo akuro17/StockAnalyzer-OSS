@@ -195,29 +195,18 @@
 
 
     <Grid RowDefinitions="56,Auto,*,Auto,Auto">
-        <!-- CUSTOM TITLEBAR HEADER (SA_UI_SUBWINDOW_STANDARD §1.1) -->
+        <!-- CUSTOM TITLEBAR HEADER (Menu, Load, Ticker Selector, Chart Type) -->
         <Border Grid.Row="0"
                 Background="{DynamicResource Brush.Background.Tertiary}"
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
                 BorderThickness="0,0,0,1"
-                Padding="16,0"
+                Padding="12,0,0,0"
+                ClipToBounds="True"
                 PointerPressed="OnHeaderPointerPressed">
             <!-- Column 1 (140px) reserves the safe zone for native OS Minimize/Maximize/Close caption buttons -->
             <Grid ColumnDefinitions="*,140">
-                <Image Grid.Column="0"
-                       Source="/Assets/avalonia-logo.ico"
-                       Width="20" Height="20"
-                       HorizontalAlignment="Left"
-                       RenderOptions.BitmapInterpolationMode="HighQuality"
-                       VerticalAlignment="Center"/>
-            </Grid>
-        </Border>
-
-        <!-- TOOLBAR HEADER -->
-        <Border Grid.Row="1" Background="{DynamicResource Brush.Background.Header}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,4">
-            <!-- Menu Area with Inline Load Button and Chart Type -->
-            <Grid Background="{DynamicResource Brush.Background.Tertiary}" ColumnDefinitions="Auto,Auto,Auto,*">
-                <Menu Grid.Column="0" Background="Transparent" VerticalAlignment="Center">
+                <Grid Grid.Column="0" ColumnDefinitions="Auto,Auto,Auto,Auto,*" ClipToBounds="True">
+                    <Menu Grid.Column="0" Background="Transparent" VerticalAlignment="Center">
                     <MenuItem Header="{l:Localize Menu_File}" AutomationProperties.AutomationId="Menu_File">
                         <MenuItem Header="{l:Localize Menu_LoadWorkspace}" Command="{Binding LoadWorkspaceCommand}"/>
                         <MenuItem Header="{l:Localize Menu_SaveWorkspace}" Command="{Binding SaveWorkspaceCommand}"/>
@@ -337,13 +326,14 @@
                     </AutoCompleteBox.ItemTemplate>
                 </AutoCompleteBox>
 
-                <!-- Inline Max Candle Count & Presets -->
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8" Margin="12,0">
-                    <ComboBox SelectedValue="{Binding ChartViewModel.ChartType, Mode=TwoWay}"
+                    <!-- Chart Type ComboBox -->
+                    <ComboBox Grid.Column="3"
+                              SelectedValue="{Binding ChartViewModel.ChartType, Mode=TwoWay}"
                               SelectedValueBinding="{Binding Tag, x:DataType=ComboBoxItem}"
                               AutomationProperties.AutomationId="ChartTypeComboBox"
                               Width="150" Height="28"
                               VerticalAlignment="Center"
+                              Margin="0,0,8,0"
                               BorderBrush="{DynamicResource Brush.Border}"
                               BorderThickness="1"
                               CornerRadius="4">
@@ -362,8 +352,18 @@
                         <ComboBoxItem Content="{l:Localize ChartType_Invisible}" Tag="{x:Static models:ChartType.Invisible}"/>
                     </ComboBox>
 
+                    <!-- Explicit transparent spacer so remaining Row 0 space acts as window drag / double-click target -->
+                    <Border Grid.Column="4" Background="Transparent"/>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- TOOLBAR HEADER -->
+        <Border Grid.Row="1" Background="{DynamicResource Brush.Background.Header}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,4" ClipToBounds="True">
+            <!-- Inline Presets & Max Candle Count -->
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8" Margin="12,0">
                     <!-- Modern Segmented Pill Control for Timeframe Presets -->
-                    <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="8" Padding="4" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="8" Padding="4" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <RadioButton Content="D" GroupName="TimeframePresets" Theme="{StaticResource SegmentedCapsuleRadioButton}" Command="{Binding SetTimeframeCommand}" CommandParameter="Daily" IsChecked="{Binding SelectedTimeframe, Converter={StaticResource EnumToBoolConverter}, ConverterParameter=Daily, Mode=OneWay}" ToolTip.Tip="{l:Localize Timeframe_Day}" AutomationProperties.AutomationId="Timeframe_Daily" Height="28" Padding="12,4"/>
                             <RadioButton Content="W" GroupName="TimeframePresets" Theme="{StaticResource SegmentedCapsuleRadioButton}" Command="{Binding SetTimeframeCommand}" CommandParameter="Weekly" IsChecked="{Binding SelectedTimeframe, Converter={StaticResource EnumToBoolConverter}, ConverterParameter=Weekly, Mode=OneWay}" ToolTip.Tip="{l:Localize Timeframe_Week}" AutomationProperties.AutomationId="Timeframe_Weekly" Height="28" Padding="12,4"/>
@@ -396,8 +396,7 @@
                                    VerticalAlignment="Center"
                                    Margin="4,0"
                                    FormatString="N0"/>
-                </StackPanel>
-            </Grid>
+            </StackPanel>
         </Border>
 
         <!-- MAIN CONTENT: Sidebar + LeftPanel + TopPanel + Chart + RightPanel + BottomPanel -->

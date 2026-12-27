@@ -26,10 +26,24 @@ internal sealed class SymbolResolver
     private const int MaxNamesListed = 10;
 
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
+    private readonly ReadOnlyDataTree? _dataTree;
 
-    public SymbolResolver(IReadOnlyStockAnalyzerGateway gateway)
+    public SymbolResolver(IReadOnlyStockAnalyzerGateway gateway, ReadOnlyDataTree? dataTree = null)
     {
         _gateway = gateway;
+        _dataTree = dataTree;
+    }
+
+    private void EnsureDataDirectoriesComplete()
+    {
+        if (_dataTree is { AreDataDirectoriesComplete: false })
+        {
+            string missing = string.Join(", ", _dataTree.MissingRequiredDataDirectoryItems);
+            throw new ToolException(
+                ToolErrorCodes.DataUnavailable,
+                $"The data folder is incomplete (missing: {missing}). Market data tools cannot read stored data until all required folders exist.",
+                hint: "Ensure DailyDataPath, WeeklyDataPath, MonthlyDataPath, and MetadataPath exist in MarketDataSettings, then restart the server.");
+        }
     }
 
     /// <summary>Validates the shape of the symbol and returns its canonical form, without a lookup.</summary>
@@ -84,6 +98,7 @@ internal sealed class SymbolResolver
             return scoped;
         }
 
+        EnsureDataDirectoriesComplete();
         IReadOnlyList<string> available = await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false);
         return new SymbolLookupSnapshot(available);
     }
@@ -91,6 +106,7 @@ internal sealed class SymbolResolver
     /// <summary>Canonical symbol that is also in the ticker list; otherwise SYMBOL_NOT_FOUND.</summary>
     public async Task<string> ResolveAsync(string symbol, string parameter, CancellationToken cancellationToken, bool allowSynthetic = true)
     {
+        EnsureDataDirectoriesComplete();
         string validated = ValidateShapePreservingAmbiguous(symbol, parameter, allowSynthetic);
         SymbolLookupSnapshot snapshot = await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SymbolClassification classification = allowSynthetic
@@ -152,6 +168,7 @@ internal sealed class SymbolResolver
     /// </summary>
     public async Task<ResolvedSymbol> ResolveStoredAsync(string symbol, string parameter, CancellationToken cancellationToken, bool allowSynthetic = true)
     {
+        EnsureDataDirectoriesComplete();
         string validated = ValidateShapePreservingAmbiguous(symbol, parameter, allowSynthetic);
         SymbolLookupSnapshot snapshot = await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SymbolClassification classification = allowSynthetic
@@ -207,6 +224,7 @@ internal sealed class SymbolResolver
     public async Task<SymbolRegistrationStatus> ClassifyRegistrationAsync(
         string symbol, string parameter, CancellationToken cancellationToken)
     {
+        EnsureDataDirectoriesComplete();
         _ = ValidateShapePreservingAmbiguous(symbol, parameter, allowSynthetic: true);
         SymbolLookupSnapshot snapshot = await GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SymbolClassification classification = snapshot.Classify(symbol);
@@ -249,6 +267,7 @@ internal sealed class SymbolResolver
     /// <summary>SYMBOL_NOT_FOUND unless the (canonical) symbol has stored daily bars.</summary>
     public async Task RequireStoredBarsAsync(string canonicalSymbol, string parameter, CancellationToken cancellationToken)
     {
+        EnsureDataDirectoriesComplete();
         if (!await HasStoredBarsAsync(canonicalSymbol, cancellationToken).ConfigureAwait(false))
         {
             throw NotStored(canonicalSymbol, parameter);

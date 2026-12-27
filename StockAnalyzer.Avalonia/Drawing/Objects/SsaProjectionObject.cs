@@ -7,13 +7,14 @@ using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Avalonia.Drawing.Objects;
 
-public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvider, IComputationalCostAware
+public class SsaProjectionObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IComputationalCostAware
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -31,6 +32,8 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -142,16 +145,97 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
     [System.Text.Json.Serialization.JsonIgnore]
     public int SampleCount { get; set; }
 
-    private readonly StockAnalyzer.Avalonia.Drawing.Renderers.SsaProjectionRenderer _renderer = new();
+    private readonly StockAnalyzer.Avalonia.Drawing.Renderers.SsaProjectionRenderer? _renderer;
+    private long _boundedRequestRevision;
+    private bool _boundedPending;
+    private bool _completedWindow;
+    private bool _nondegenerateWindow;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsBoundedResultCurrent => !_boundedPending;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequestedDimensionTruncated { get; private set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int EffectiveEmbeddingDimension { get; private set; }
 
     public SsaProjectionObject()
     {
+        _renderer = new();
+    }
+
+    // A private calculation has no renderer and no ownership of the live object's paths.
+    private SsaProjectionObject(SsaRequestScheduling scheduling) { }
+
+    internal SsaPreparedRequest? PrepareBoundedRequest(IReadOnlyList<CoreCandleData> candles, SsaRequestScheduling scheduling)
+    {
+        long revision = ++_boundedRequestRevision;
+        _boundedPending = true;
+        int requested = EmbeddingDimension;
+        if (!SsaPreparedRequest.TrySelectDimension(candles, Points, requested, scheduling, out int dimension, out bool truncated))
+            return null;
+        return CreatePreparedRequest(scheduling, revision, requested, dimension, truncated);
+    }
+
+    private SsaPreparedRequest CreatePreparedRequest(SsaRequestScheduling scheduling,
+        long revision, int requested, int dimension, bool truncated)
+    {
+        var stage = new SsaProjectionObject(scheduling)
+        {
+            EmbeddingDimension = dimension,
+            FutureSteps = FutureSteps,
+            NumComponents = NumComponents,
+            DetrendMethod = DetrendMethod,
+            ForecastMode = ForecastMode,
+            AutoRank = AutoRank,
+            RankMethod = RankMethod,
+            PriceSource = PriceSource,
+            ShowConfidenceBand = ShowConfidenceBand,
+            ConfidenceMultiplier = ConfidenceMultiplier,
+        };
+        stage.Points.AddRange(Points);
+        return new(this, stage.Recalculate, () =>
+        {
+            if (revision != _boundedRequestRevision || requested != EmbeddingDimension
+                || FutureSteps != stage.FutureSteps
+                || NumComponents != stage.NumComponents
+                || DetrendMethod != stage.DetrendMethod
+                || ForecastMode != stage.ForecastMode
+                || AutoRank != stage.AutoRank
+                || RankMethod != stage.RankMethod
+                || PriceSource != stage.PriceSource
+                || ShowConfidenceBand != stage.ShowConfidenceBand
+                || ConfidenceMultiplier != stage.ConfidenceMultiplier
+                || !Points.SequenceEqual(stage.Points) || !stage._completedWindow)
+                return false;
+            ProjectedPath = stage.ProjectedPath;
+            UpperBandPath = stage.UpperBandPath;
+            LowerBandPath = stage.LowerBandPath;
+            ReconstructedPath = stage.ReconstructedPath;
+            Components = stage.Components;
+            ResidualStdDev = stage.ResidualStdDev;
+            CumulativeVarianceRatio = stage.CumulativeVarianceRatio;
+            NuSquared = stage.NuSquared;
+            IsStable = stage.IsStable;
+            SampleCount = stage.SampleCount;
+            SeparabilityScore = stage.SeparabilityScore;
+            _completedWindow = stage._completedWindow;
+            _nondegenerateWindow = stage._nondegenerateWindow;
+            EffectiveEmbeddingDimension = stage.EffectiveEmbeddingDimension;
+            RequestedDimensionTruncated = truncated;
+            _boundedPending = false;
+            _renderer?.InvalidateCache();
+            return true;
+        });
     }
 
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
-        _renderer.Render(canvas, this, transform, IsSelected);
+        if (!_boundedPending) _renderer?.Render(canvas, this, transform, IsSelected);
     }
+
+    public void InvalidateCache() { _boundedRequestRevision++; _renderer?.InvalidateCache(); }
+
+    public void Dispose() { _boundedRequestRevision++; _renderer?.Dispose(); }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)
     {
@@ -234,6 +318,12 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
     /// </summary>
     public void Recalculate(IReadOnlyList<CoreCandleData>? candles, TimeSpan timeframeSpan = default)
     {
+        _boundedRequestRevision++;
+        _boundedPending = false;
+        _completedWindow = false;
+        _nondegenerateWindow = false;
+        RequestedDimensionTruncated = false;
+        EffectiveEmbeddingDimension = 0;
         if (candles == null || candles.Count == 0 || Points.Count < 2)
         {
             ProjectedPath?.Clear();
@@ -339,6 +429,10 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
         IsStable = result.IsStable;
         SampleCount = result.SampleCount;
 
+        _completedWindow = true;
+        _nondegenerateWindow = result.SampleCount > 0 && SsaCalculatedValueRows.HasNondegenerateResidual(samples, DetrendMethod);
+        EffectiveEmbeddingDimension = result.EmbeddingDimension;
+
         // Compute SSA Separability Score across extracted components
         int l = SsaDecompositionEngine.ClampEmbeddingDimension(EmbeddingDimension, count);
         int k = count - l + 1;
@@ -391,7 +485,9 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
 
     public IReadOnlyList<DrawingCalculatedValue> GetCalculatedValues(DateTime timestamp, decimal? currentPrice = null)
     {
-        if (Components == null || Components.Count == 0) return Array.Empty<DrawingCalculatedValue>();
+        if (_boundedPending) return Array.Empty<DrawingCalculatedValue>();
+        if (Components == null || Components.Count == 0) return _completedWindow
+            ? new[] { HilbertPolarCalculatedValueRows.Status(false, false, false) } : Array.Empty<DrawingCalculatedValue>();
 
         var color = new IndicatorColor(Color.A, Color.R, Color.G, Color.B);
         var list = new List<DrawingCalculatedValue>();
@@ -416,10 +512,10 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
 
         if (Components.Count > 1)
         {
-            list.Add(SsaCalculatedValueRows.Separability(SeparabilityScore));
+            list.Add(SsaCalculatedValueRows.GuardedSeparability(SeparabilityScore));
         }
 
-        list.Add(SsaCalculatedValueRows.Stability(NuSquared, IsStable));
+        list.Add(SsaCalculatedValueRows.GuardedStability(NuSquared, IsStable));
 
         if (SampleCount > 0 && FutureSteps > 0)
         {
@@ -453,6 +549,7 @@ public class SsaProjectionObject : IChartObject, IDrawingCalculatedValuesProvide
                 color));
         }
 
+        if (_completedWindow) list.Add(HilbertPolarCalculatedValueRows.Status(false, false, _completedWindow && _nondegenerateWindow && double.IsFinite(ResidualStdDev) && double.IsFinite(CumulativeVarianceRatio) && double.IsFinite(NuSquared) && double.IsFinite(SeparabilityScore)));
         return list;
     }
 }

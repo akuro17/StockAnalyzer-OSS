@@ -17,6 +17,19 @@ namespace StockAnalyzer.Core.Models;
 public static class DefaultCoreIndicatorSettings
 {
     /// <summary>
+    /// Single source of truth for legacy combined indicator types hidden from the Indicator Manager
+    /// "Add Indicator" catalog (in favor of their split successors) while staying registered for
+    /// existing saved workspaces, Core, Screener, Backtest, and MCP compatibility.
+    /// Consumed by <c>IndicatorSettingsDialogViewModel.BuildCatalog()</c> and <c>AllIndicatorsInteractionTests</c>.
+    /// </summary>
+    public static readonly System.Collections.Frozen.FrozenSet<IndicatorType> HiddenLegacyIndicatorTypes =
+        System.Collections.Frozen.FrozenSet.ToFrozenSet(
+        [
+            IndicatorType.SkewnessKurtosis,
+            IndicatorType.BoundaryBreakout,
+        ]);
+
+    /// <summary>
     /// The default setting of a block chart overlay (Renko, Point and Figure, Kagi, Three Line Break on a time-series chart): a step line "Close" coloured by the direction of the chart, plus dots for
     /// "Reversal" and, for Renko and Point and Figure only, "Update". Kagi and Three Line Break have no Update entry (the series does not exist). The helper series IsUpTrend has no colour entry
     /// (unrendered diagnostic series: it is suppressed in <see cref="IndicatorChartSuppression"/>). Colours by role; the up / down colours are those of the chart types.
@@ -2430,11 +2443,28 @@ public static class DefaultCoreIndicatorSettings
         defaults.Add(new Indicators.Ohlcv.CoreCausalHaarIndicator().GetDefaultSettings());
         defaults.Add(new Indicators.Ohlcv.CoreCalendarReturnsIndicator().GetDefaultSettings());
         defaults.Add(new Indicators.Ohlcv.CoreSwingChannelIndicator().GetDefaultSettings());
-        defaults.Add(new Indicators.Ohlcv.CoreFibonacciMapIndicator().GetDefaultSettings());
-        defaults.Add(new Indicators.Ohlcv.CoreGannMapIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreDailyAmdIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreNominalCyclesIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreStructureConfluenceIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreReversalEvidenceIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreMarketPhasesIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreDowConfirmationIndicator().GetDefaultSettings());
         defaults.Add(new Indicators.Ohlcv.CoreRangeImpulseIndicator().GetDefaultSettings());
         defaults.Add(new Indicators.Ohlcv.CoreBoundaryBreakoutIndicator().GetDefaultSettings());
-        defaults.Add(new Indicators.Ohlcv.CoreLiquidityMapIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreRectangleIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreRisingWedgeIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreFallingWedgeIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreAscendingTriangleIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreDescendingTriangleIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreSymmetricTriangleIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CorePennantIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreMarketPhaseTransitionsIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreSwingRetestLevelsIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreDailyAmdRangeIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreCalendarMarginalsIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreSpreadVolumeEvidenceIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreReversalContextIndicator().GetDefaultSettings());
+        defaults.Add(new Indicators.Ohlcv.CoreOrderedStructureEvidenceIndicator().GetDefaultSettings());
         return defaults;
     }
 
@@ -2482,6 +2512,11 @@ public static class DefaultCoreIndicatorSettings
         return settings;
     }
 
+    // Keep the established exception type and reason; the store must distinguish this refusal from corrupt JSON.
+    private static readonly object LegacyTypeConflictKey = new();
+    internal static bool IsLegacyTypeConflict(Exception error) =>
+        error is InvalidOperationException && error.Data.Contains(LegacyTypeConflictKey);
+
     /// <summary>
     /// Auto-heals an indicator that was loaded from an older layout version,
     /// ensuring it has the correct default SeriesColors if missing, backfilling a fixed-range
@@ -2490,6 +2525,21 @@ public static class DefaultCoreIndicatorSettings
     /// </summary>
     public static void AutoHeal(CoreIndicatorSettings indicator)
     {
+        // These three persisted pairs alone prove a pre-release type-number collision.
+        string? legacyName = (indicator.TypeEnum, indicator.ParameterObject) switch
+        {
+            (IndicatorType.Rectangle, CoreCupHandleParameter) => nameof(IndicatorType.CupHandle),
+            (IndicatorType.RisingWedge, CoreFailedSwingZoneParameter) => nameof(IndicatorType.FailedSwingZone),
+            (IndicatorType.FallingWedge, CoreDailyAmdParameter) => nameof(IndicatorType.DailyAmd),
+            _ => null,
+        };
+        if (legacyName is not null)
+        {
+            var error = new InvalidOperationException($"Stored indicator type conflicts with its parameter type (legacy {legacyName}); automatic migration is not supported.");
+            error.Data[LegacyTypeConflictKey] = true;
+            throw error;
+        }
+
         // Backfill a missing ParameterObject for indicators persisted before the reflection-based
         // fallback (IndicatorFactory.Create(type).GetDefaultSettings().ParameterObject, see
         // CoreIndicatorBase.GetDefaultSettings) was wired into every catalog-select path (e.g. CMO,
@@ -2598,6 +2648,42 @@ public static class DefaultCoreIndicatorSettings
         if (defaultSettings.SeriesColors == null || defaultSettings.SeriesColors.Count == 0)
             return;
 
+        // Remove saved diagnostics before the empty-list check so orphan-only layouts recover their visible styles.
+        if (indicator.SeriesColors is { Count: > 0 } savedColors)
+        {
+            if (indicator.TypeEnum == IndicatorType.FailedSwingZone)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreFailedSwingZoneIndicator.Retest));
+            else if (indicator.TypeEnum == IndicatorType.SwingRetestLevels)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreSwingRetestLevelsIndicator.Retest));
+            else if (indicator.TypeEnum == IndicatorType.DailyAmdRange)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreDailyAmdRangeIndicator.PhaseAge));
+            else if (indicator.TypeEnum == IndicatorType.CalendarMarginals)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreCalendarMarginalsIndicator.MonthMean),
+                    nameof(Indicators.Ohlcv.CoreCalendarMarginalsIndicator.MonthWinRate),
+                    nameof(Indicators.Ohlcv.CoreCalendarMarginalsIndicator.WeekdayMean),
+                    nameof(Indicators.Ohlcv.CoreCalendarMarginalsIndicator.WeekdayWinRate));
+            else if (indicator.TypeEnum == IndicatorType.SpreadVolumeEvidence)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreSpreadVolumeEvidenceIndicator.SpreadRatio),
+                    nameof(Indicators.Ohlcv.CoreSpreadVolumeEvidenceIndicator.VolumeRatio),
+                    nameof(Indicators.Ohlcv.CoreSpreadVolumeEvidenceIndicator.CloseLocation));
+            else if (indicator.TypeEnum == IndicatorType.ReversalContext)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreReversalContextIndicator.Reversal));
+            else if (indicator.TypeEnum == IndicatorType.OrderedStructureEvidence)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreOrderedStructureEvidenceIndicator.Stage));
+            else if (indicator.TypeEnum == IndicatorType.NominalCycles)
+                RemoveOrphanSeries(savedColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreNominalCyclesIndicator.ObservedPeriod),
+                    nameof(Indicators.Ohlcv.CoreNominalCyclesIndicator.Phase),
+                    nameof(Indicators.Ohlcv.CoreNominalCyclesIndicator.Signal));
+        }
+
         if (indicator.SeriesColors == null || indicator.SeriesColors.Count == 0)
         {
             indicator.SeriesColors = new System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig>();
@@ -2679,11 +2765,45 @@ public static class DefaultCoreIndicatorSettings
             {
                 RemoveOrphanSeries(indicator.SeriesColors, CoreJohansenCointegrationIndicator.CointegrationSpreadZScoreSeriesName);
             }
+            if (indicator.TypeEnum == IndicatorType.IchimokuProjections)
+            {
+                RemoveOrphanSeries(indicator.SeriesColors, StringComparison.OrdinalIgnoreCase, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreIchimokuProjectionsIndicator.Wave),
+                    nameof(Indicators.Ohlcv.CoreIchimokuProjectionsIndicator.TimeHit));
+            }
+            if (indicator.TypeEnum == IndicatorType.DowConfirmation)
+            {
+                RemoveOrphanSeries(indicator.SeriesColors, IndicatorResult.MainSeriesName, nameof(Indicators.Ohlcv.CoreDowConfirmationIndicator.VolumeConfirmed));
+            }
+            if (indicator.TypeEnum == IndicatorType.MarketPhaseTransitions)
+            {
+                RemoveOrphanSeries(indicator.SeriesColors, IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreMarketPhaseTransitionsIndicator.FromPhase),
+                    nameof(Indicators.Ohlcv.CoreMarketPhaseTransitionsIndicator.ToPhase),
+                    nameof(Indicators.Ohlcv.CoreMarketPhaseTransitionsIndicator.PriorBars));
+            }
+            if (indicator.TypeEnum == IndicatorType.MarketPhases)
+            {
+                RemoveOrphanSeries(indicator.SeriesColors, IndicatorResult.MainSeriesName, nameof(Indicators.Ohlcv.CoreMarketPhasesIndicator.BarsInState));
+            }
+            if (indicator.TypeEnum == IndicatorType.ReversalEvidence)
+            {
+                RemoveOrphanSeries(
+                    indicator.SeriesColors,
+                    IndicatorResult.MainSeriesName,
+                    nameof(Indicators.Ohlcv.CoreReversalEvidenceIndicator.Reversal));
+            }
         }
     }
 
     private static void RemoveOrphanSeries(
         System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig> seriesColors,
+        params string[] orphanNames)
+        => RemoveOrphanSeries(seriesColors, StringComparison.Ordinal, orphanNames);
+
+    private static void RemoveOrphanSeries(
+        System.Collections.ObjectModel.ObservableCollection<SeriesColorConfig> seriesColors,
+        StringComparison comparison,
         params string[] orphanNames)
     {
         for (int i = seriesColors.Count - 1; i >= 0; i--)
@@ -2691,7 +2811,7 @@ public static class DefaultCoreIndicatorSettings
             string name = seriesColors[i].Name;
             for (int j = 0; j < orphanNames.Length; j++)
             {
-                if (name == orphanNames[j])
+                if (string.Equals(name, orphanNames[j], comparison))
                 {
                     seriesColors.RemoveAt(i);
                     break;

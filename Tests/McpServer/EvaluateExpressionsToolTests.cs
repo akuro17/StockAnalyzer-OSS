@@ -491,7 +491,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 
@@ -531,7 +531,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal("System.Decimal", root.GetProperty("arithmetic").GetString());
         Assert.Equal("IEEE-754 binary64 narrowed via ToDecimalOrNull (|x| < 7.9e27)", root.GetProperty("transcendentalArithmetic").GetString());
         Assert.Equal(7, root.GetProperty("okCount").GetInt32());
@@ -636,7 +636,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(4, root.GetProperty("okCount").GetInt32());
         Assert.Equal(2, root.GetProperty("errorCount").GetInt32());
 
@@ -789,7 +789,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(2, root.GetProperty("arrayVariables").GetArrayLength());
         Assert.Equal(7, root.GetProperty("okCount").GetInt32());
         Assert.Equal(2, root.GetProperty("errorCount").GetInt32());
@@ -957,7 +957,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(15, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 
@@ -996,7 +996,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement structured = McpTestSupport.Structured(resp);
-        Assert.Equal(13, structured.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, structured.GetProperty("calculatorVersion").GetInt32());
         JsonElement item = structured.GetProperty("results")[0];
         Assert.Equal("Ok", item.GetProperty("status").GetString());
         Assert.Equal((decimal)expectedValue, item.GetProperty("value").GetDecimal());
@@ -1032,7 +1032,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
         JsonElement results = root.GetProperty("results");
@@ -1073,7 +1073,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(8, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -1116,7 +1116,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(optInResp));
         JsonElement root = McpTestSupport.Structured(optInResp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(5, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -1263,7 +1263,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(7, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -1351,7 +1351,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(4, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -1372,7 +1372,7 @@ public sealed class EvaluateExpressionsToolTests
 
         Assert.False(McpTestSupport.IsError(resp), McpTestSupport.Structured(resp).ToString());
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(13, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(8, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 

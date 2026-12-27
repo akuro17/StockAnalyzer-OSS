@@ -91,15 +91,19 @@ public partial class DataWindowViewModel : ViewModelBase,
             if (_chartViewModel.ObjectManager != null)
             {
                 _chartViewModel.ObjectManager.Synced -= OnObjectManagerSynced;
+                _chartViewModel.ObjectManager.Projections.Changed -= OnObjectManagerSynced;
             }
         }
         _chartViewModel = chartViewModel;
+        InvalidateCache();
+        _lastCrosshairData = null;
         if (_chartViewModel != null)
         {
             _chartViewModel.PropertyChanged += ChartViewModel_PropertyChanged;
             if (_chartViewModel.ObjectManager != null)
             {
                 _chartViewModel.ObjectManager.Synced += OnObjectManagerSynced;
+                _chartViewModel.ObjectManager.Projections.Changed += OnObjectManagerSynced;
             }
             UpdateComparisonColors(_chartViewModel.ThemeManager?.CurrentTheme?.IsDark ?? true);
             UpdatePropertiesInternal();
@@ -122,7 +126,8 @@ public partial class DataWindowViewModel : ViewModelBase,
                 vm.UpdatePropertiesInternal();
             }, this);
         }
-        else if (e.PropertyName == nameof(ChartViewModel.ChartType))
+        else if (e.PropertyName == nameof(ChartViewModel.ChartType) || e.PropertyName == nameof(ChartViewModel.HilbertDiagnosticsRevision)
+            || e.PropertyName == nameof(ChartViewModel.SelectedTimeFrame) || e.PropertyName == nameof(ChartViewModel.IsSameAxisComparisonEnabled))
         {
             _dispatcherService.Post(static vm => vm.UpdatePropertiesInternal(), this);
         }
@@ -322,6 +327,7 @@ public partial class DataWindowViewModel : ViewModelBase,
             if (_chartViewModel.ObjectManager != null)
             {
                 _chartViewModel.ObjectManager.Synced += OnObjectManagerSynced;
+                _chartViewModel.ObjectManager.Projections.Changed += OnObjectManagerSynced;
             }
         }
 
@@ -420,7 +426,7 @@ public partial class DataWindowViewModel : ViewModelBase,
         UpdateBasicProperties(isHovering ? candle : null, isHovering, hoveredPosition);
         UpdateTrendDates(isHovering, hoveredPosition);
         UpdateSpecializedProperties(ResolveConvertedIndex(isHovering, hoveredPosition), isHovering ? candle : null);
-        UpdateIndicatorItems(_chartViewModel.Indicators, _chartViewModel.IndicatorResults ?? new Dictionary<string, IIndicatorResult>());
+        UpdateIndicatorItemsForPublication();
         UpdateDrawingItems(candle);
         OnPropertyChanged(nameof(HasItems));
 
@@ -435,7 +441,7 @@ public partial class DataWindowViewModel : ViewModelBase,
     {
         InvalidateCache();
         // Update items immediately to reflect metadata/color changes without waiting for calculation
-        UpdateIndicatorItems(_chartViewModel.Indicators, _chartViewModel.IndicatorResults ?? new Dictionary<string, IIndicatorResult>());
+        UpdateIndicatorItemsForPublication();
     }
 
     [RelayCommand]
@@ -1055,6 +1061,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                     removed.PropertyChanged -= vm.Item_PropertyChanged;
                     parentItem.Children.RemoveAt(parentItem.Children.Count - 1);
                 }
+                vm.CompleteHilbertSuffix(parentItem, childIndex, Settings, Result, lookupIndex);
             }
             else
             {
@@ -1154,6 +1161,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                 }
                 parentItem.Children.RemoveAt(parentItem.Children.Count - 1);
             }
+            vm.CompleteGroupedHilbertSuffix(parentItem, childIndex, Items);
         }
     }
 
@@ -1195,9 +1203,23 @@ public partial class DataWindowViewModel : ViewModelBase,
         return string.Compare(nameX, nameY, StringComparison.OrdinalIgnoreCase);
     };
 
+    private bool _preparingHilbertRows;
+
+    private void UpdateIndicatorItemsForPublication()
+    {
+        _preparingHilbertRows = true;
+        try { UpdateIndicatorItems(_chartViewModel.Indicators, _chartViewModel.IndicatorResults ?? new Dictionary<string, IIndicatorResult>()); }
+        finally { _preparingHilbertRows = false; }
+    }
+
     private void UpdateIndicatorItems(IEnumerable<CoreIndicatorSettings>? settings, IReadOnlyDictionary<string, IIndicatorResult>? results)
     {
         if (_isSyncing || _chartViewModel == null || settings == null || results == null) return;
+
+        // Never allow positional reconciliation to reuse diagnostic VMs as ordinary rows.
+        // Historical hover touches only the handles already attached to this collection.
+        for (int i = 0; i < IndicatorItems.Count; i++)
+            if (!IndicatorItems[i].InformationalChildren.DetachPrepared(_preparingHilbertRows)) return;
 
         // Guard against flickering in specialized modes where right panel is managed by mouse-move
         // Specification: Do not show indicators in Comparison or Reverse Watch modes
@@ -1363,6 +1385,78 @@ public partial class DataWindowViewModel : ViewModelBase,
         {
             _isSyncing = false;
         }
+    }
+
+    private bool IsLatestHilbertIndex(int index)
+    {
+        var candles = _chartViewModel.Candles;
+        return candles.Count > 0 && index == candles.Count - 1
+            && (_lastCrosshairData is not { HoveredCandle: { } hovered, CandleIndex: >= 0 } || hovered.Timestamp == candles[index].Timestamp);
+    }
+
+    // Only publication/layout preparation can allocate these informational VMs. They
+    // have no checkbox and no ordinary child PropertyChanged subscription.
+    private void PrepareHilbertGroup(ref List<DataWindowItemViewModel>? children, CoreIndicatorSettings setting,
+        IIndicatorResult? result)
+    {
+        if (setting.TypeEnum != IndicatorType.HilbertTransform) return;
+        var rows = _chartViewModel.GetHilbertDiagnosticRows(setting, result, _chartViewModel.Candles.Count - 1);
+        if (rows == null) return;
+        children ??= new();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            children.Add(new DataWindowItemViewModel
+            {
+                Name = row.Label, Value = row.FormattedText, Color = row.Color, UseCustomColor = true,
+                ShowCheckbox = false, AssociateId = setting.Id, IsEnabled = setting.IsEnabled,
+                OpenSettingsCommand = OpenSettingsCommand
+            });
+        }
+    }
+
+    private void CompleteHilbertSuffix(DataWindowItemViewModel parent, int ordinaryCount, CoreIndicatorSettings setting,
+        IIndicatorResult? result, int index)
+    {
+        if (_preparingHilbertRows)
+        {
+            List<DataWindowItemViewModel>? rows = null;
+            PrepareHilbertGroup(ref rows, setting, result);
+            if (rows != null) parent.InformationalChildren.Prepare(ordinaryCount, _chartViewModel.HilbertDiagnosticsRevision, rows);
+        }
+        // Historical hover exits before even looking at the newer calculation's payload.
+        if (setting.TypeEnum == IndicatorType.HilbertTransform && IsLatestHilbertIndex(index)
+            && parent.InformationalChildren.PreparedCount > 0 &&
+            _chartViewModel.GetHilbertDiagnosticRows(setting, result, index) is { } proven &&
+            proven.Count == parent.InformationalChildren.PreparedCount &&
+            parent.InformationalChildren.MatchesPreparedGroup(0, proven.Count, setting.Id))
+            parent.InformationalChildren.AttachPrepared(ordinaryCount, _chartViewModel.HilbertDiagnosticsRevision);
+    }
+
+    private void CompleteGroupedHilbertSuffix(DataWindowItemViewModel parent, int ordinaryCount,
+        List<(CoreIndicatorSettings Settings, IIndicatorResult Result, List<string> ValidSeries, int ResultIndex)> items)
+    {
+        if (_preparingHilbertRows)
+        {
+            List<DataWindowItemViewModel>? rows = null;
+            foreach (var (setting, result, _, _) in items) PrepareHilbertGroup(ref rows, setting, result);
+            if (rows != null) parent.InformationalChildren.Prepare(ordinaryCount, _chartViewModel.HilbertDiagnosticsRevision, rows);
+        }
+        int preparedCount = parent.InformationalChildren.PreparedCount;
+        if (preparedCount == 0) return;
+        int count = 0;
+        foreach (var (setting, result, _, index) in items)
+        {
+            if (setting.TypeEnum != IndicatorType.HilbertTransform || !IsLatestHilbertIndex(index)) continue;
+            var rows = _chartViewModel.GetHilbertDiagnosticRows(setting, result, index);
+            if (rows != null)
+            {
+                if (!parent.InformationalChildren.MatchesPreparedGroup(count, rows.Count, setting.Id)) return;
+                count += rows.Count;
+            }
+        }
+        if (count == preparedCount)
+            parent.InformationalChildren.AttachPrepared(ordinaryCount, _chartViewModel.HilbertDiagnosticsRevision);
     }
 
     private int RenderExtremeRows(DataWindowItemViewModel parent, int next, CoreIndicatorSettings setting,
@@ -1886,7 +1980,7 @@ public partial class DataWindowViewModel : ViewModelBase,
         foreach (var obj in manager.Objects)
         {
             if (!obj.IsVisible) continue;
-            if (obj is not IDrawingCalculatedValuesProvider provider) continue;
+            if (Drawing.PinnedDrawingProjection.Resolve(obj) is not IDrawingCalculatedValuesProvider provider) continue;
 
             var values = provider.GetCalculatedValues(timestamp, currentPrice);
             if (values == null || values.Count == 0) continue;
@@ -1995,6 +2089,7 @@ public partial class DataWindowViewModel : ViewModelBase,
             if (_chartViewModel.ObjectManager != null)
             {
                 _chartViewModel.ObjectManager.Synced -= OnObjectManagerSynced;
+                _chartViewModel.ObjectManager.Projections.Changed -= OnObjectManagerSynced;
             }
         }
 

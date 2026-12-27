@@ -18,6 +18,7 @@ public enum DslSymbolSeriesField : byte
     High = 2,
     Low = 3,
     Volume = 4,
+    DateSerial = 5,
 }
 
 /// <summary>

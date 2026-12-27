@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.MarketStructure;
 
@@ -20,6 +21,11 @@ public static class StructuralDtwMath
     /// low-frequency cut. The result is clamped to [min period, n / divisor].
     /// </summary>
     public static int EstimateDominantPeriod(ReadOnlySpan<double> midPrices)
+        => EstimateDominantPeriodCore(midPrices, null);
+
+    private static double InfinityAsNaN(double value) => double.IsInfinity(value) ? double.NaN : value;
+
+    private static int EstimateDominantPeriodCore(ReadOnlySpan<double> midPrices, Func<double, double>? normalizeInput)
     {
         int n = midPrices.Length;
         int order = IndicatorDefaultConstants.StructuralDtwMesaOrder;
@@ -34,7 +40,8 @@ public static class StructuralDtwMath
         double mean = 0.0;
         for (int i = 0; i < windowLength; i++)
         {
-            data[i] = midPrices[n - windowLength + i];
+            double price = midPrices[n - windowLength + i];
+            data[i] = ReadInput(price, normalizeInput);
             mean += data[i];
         }
         mean /= Math.Max(windowLength, 1);
@@ -183,19 +190,66 @@ public static class StructuralDtwMath
         int futureSteps,
         int warpingRadius)
     {
-        int n = closes.Length;
+        if (ValidateHistoryShape(closes.Length, midPrices.Length, volatility.Length) is { } failure) return failure;
+        futureSteps = Math.Max(futureSteps, 0);
+        int dominantPeriod = EstimateDominantPeriod(midPrices);
+        return Search(closes, volatility, topK, threshold, futureSteps, warpingRadius, dominantPeriod,
+            static (p, q, r, _) => DtwMath.Calculate(p, q, r), CancellationToken.None);
+    }
+
+    /// <summary>Structural search with a logical budget per evaluated query/candidate pair, not per history.</summary>
+    public static StructuralDtwResult CalculateBounded(
+        ReadOnlySpan<double> closes,
+        ReadOnlySpan<double> midPrices,
+        ReadOnlySpan<double> volatility,
+        int topK,
+        double threshold,
+        int futureSteps,
+        int warpingRadius,
+        CancellationToken cancellationToken)
+    {
+        if (ValidateHistoryShape(closes.Length, midPrices.Length, volatility.Length) is { } failure) return failure;
+        if (warpingRadius < DtwMath.UnconstrainedRadius)
+            throw new ArgumentException("Invalid Sakoe-Chiba radius.", nameof(warpingRadius));
+
+        cancellationToken.ThrowIfCancellationRequested();
+        futureSteps = Math.Max(futureSteps, 0);
+        int window = EstimateDominantPeriodCore(midPrices, InfinityAsNaN);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // All evaluated pairs are equal-length windows. Preflight before preparing their scratch arrays;
+        // each evaluated pair also uses the bounded DTW operation itself.
+        if (closes.Length - window - window - futureSteps > 0)
+            MathBufferLimits.ValidateDtwMatrixBudget(window, window);
+
+        // Classify only the values actually read by the search; no history-sized scratch or mutation.
+        return Search(closes, volatility, topK, threshold, futureSteps,
+            warpingRadius, window, DtwMath.CalculateBounded, cancellationToken, InfinityAsNaN);
+    }
+
+    private static StructuralDtwResult? ValidateHistoryShape(int n, int midLength, int volatilityLength)
+    {
         if (n < IndicatorDefaultConstants.StructuralDtwMinCandles)
         {
             return StructuralDtwResult.Failure($"Insufficient data: need >= {IndicatorDefaultConstants.StructuralDtwMinCandles} candles, got {n}");
         }
 
-        if (midPrices.Length != n || volatility.Length != n)
+        if (midLength != n || volatilityLength != n)
         {
             return StructuralDtwResult.Failure("Price and volatility series must have the same length.");
         }
+        return null;
+    }
 
-        futureSteps = Math.Max(futureSteps, 0);
-        int dominantPeriod = EstimateDominantPeriod(midPrices);
+    private delegate double PairDistance(ReadOnlySpan<double> query, ReadOnlySpan<double> candidate, int radius, CancellationToken cancellationToken);
+
+    private static StructuralDtwResult Search(
+        ReadOnlySpan<double> closes, ReadOnlySpan<double> volatility, int topK, double threshold,
+        int futureSteps, int warpingRadius, int dominantPeriod, PairDistance calculateDistance, CancellationToken cancellationToken,
+        Func<double, double>? normalizeInput = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        int n = closes.Length;
         int window = dominantPeriod;
         int queryStart = n - window;
         if (queryStart < 0)
@@ -205,8 +259,8 @@ public static class StructuralDtwMath
 
         int radius = warpingRadius >= 0 ? warpingRadius : DtwMath.UnconstrainedRadius;
         var queryZ = new double[window];
-        NormalizeSegment(closes.Slice(queryStart, window), queryZ, flatSigmaReplacement: 1.0);
-        double queryVolatility = Mean(volatility.Slice(queryStart));
+        NormalizeSegment(closes.Slice(queryStart, window), queryZ, flatSigmaReplacement: 1.0, normalizeInput);
+        double queryVolatility = Mean(volatility.Slice(queryStart), normalizeInput);
 
         var segmentZ = new double[window];
         var candidates = new List<(double Distance, SimilarPatternResult Pattern)>();
@@ -215,14 +269,15 @@ public static class StructuralDtwMath
 
         for (int start = 0; start < queryStart - window - futureSteps; start += stride)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int end = start + window;
-            if (!NormalizeSegment(closes.Slice(start, window), segmentZ, flatSigmaReplacement: null))
+            if (!NormalizeSegment(closes.Slice(start, window), segmentZ, flatSigmaReplacement: null, normalizeInput))
             {
                 continue;
             }
 
-            double rmse = DtwMath.Calculate(queryZ, segmentZ, radius) / sqrtWindow;
-            double segmentVolatility = Mean(volatility.Slice(start, window));
+            double rmse = calculateDistance(queryZ, segmentZ, radius, cancellationToken) / sqrtWindow;
+            double segmentVolatility = Mean(volatility.Slice(start, window), normalizeInput);
             double ratio = Math.Max(queryVolatility, segmentVolatility)
                 / Math.Max(Math.Min(queryVolatility, segmentVolatility), IndicatorDefaultConstants.StructuralDtwVolatilityFloor);
             // ratio >= 1, so log(ratio) is the former log1p(ratio - 1): 0 for identical regimes, growing with the divergence.
@@ -239,11 +294,11 @@ public static class StructuralDtwMath
                 continue;
             }
 
-            double basePrice = closes[end - 1];
+            double basePrice = ReadInput(closes[end - 1], normalizeInput);
             var futurePath = new double[futureEnd - end];
             for (int i = 0; i < futurePath.Length; i++)
             {
-                futurePath[i] = Round((closes[end + i] / basePrice - 1.0) * IndicatorDefaultConstants.StructuralDtwPercentFactor);
+                futurePath[i] = Round((ReadInput(closes[end + i], normalizeInput) / basePrice - 1.0) * IndicatorDefaultConstants.StructuralDtwPercentFactor);
             }
 
             double distance = Round(structuralRmse);
@@ -259,29 +314,33 @@ public static class StructuralDtwMath
 
         // Stable ordering on the rounded distance keeps ties in chronological order, as the Python sort did.
         var matches = candidates.OrderBy(c => c.Distance).Take(Math.Max(topK, 0)).Select(c => c.Pattern).ToList();
+        cancellationToken.ThrowIfCancellationRequested();
         return StructuralDtwResult.Success(dominantPeriod, window, Round(queryVolatility), matches);
     }
 
     private static double Round(double value) => Math.Round(value, IndicatorDefaultConstants.StructuralDtwResultDecimals, MidpointRounding.ToEven);
 
-    private static double Mean(ReadOnlySpan<double> values)
+    private static double ReadInput(double value, Func<double, double>? normalizeInput)
+        => normalizeInput is null ? value : normalizeInput(value);
+
+    private static double Mean(ReadOnlySpan<double> values, Func<double, double>? normalizeInput = null)
     {
         double sum = 0.0;
         for (int i = 0; i < values.Length; i++)
         {
-            sum += values[i];
+            sum += ReadInput(values[i], normalizeInput);
         }
 
         return sum / values.Length;
     }
 
-    private static double PopulationStandardDeviation(ReadOnlySpan<double> values)
+    private static double PopulationStandardDeviation(ReadOnlySpan<double> values, Func<double, double>? normalizeInput = null)
     {
-        double mean = Mean(values);
+        double mean = Mean(values, normalizeInput);
         double squares = 0.0;
         for (int i = 0; i < values.Length; i++)
         {
-            double d = values[i] - mean;
+            double d = ReadInput(values[i], normalizeInput) - mean;
             squares += d * d;
         }
 
@@ -292,10 +351,10 @@ public static class StructuralDtwMath
     /// Z-normalizes with the population sigma. A flat segment (sigma at or below the floor) either uses <paramref name="flatSigmaReplacement"/> as its
     /// sigma (the query) or is rejected with false (<c>null</c>).
     /// </summary>
-    private static bool NormalizeSegment(ReadOnlySpan<double> input, Span<double> output, double? flatSigmaReplacement)
+    private static bool NormalizeSegment(ReadOnlySpan<double> input, Span<double> output, double? flatSigmaReplacement, Func<double, double>? normalizeInput)
     {
-        double mean = Mean(input);
-        double sigma = PopulationStandardDeviation(input);
+        double mean = Mean(input, normalizeInput);
+        double sigma = PopulationStandardDeviation(input, normalizeInput);
         if (sigma < IndicatorDefaultConstants.StructuralDtwSigmaFloor)
         {
             if (flatSigmaReplacement is null)
@@ -308,7 +367,7 @@ public static class StructuralDtwMath
 
         for (int i = 0; i < input.Length; i++)
         {
-            output[i] = (input[i] - mean) / sigma;
+            output[i] = (ReadInput(input[i], normalizeInput) - mean) / sigma;
         }
 
         return true;

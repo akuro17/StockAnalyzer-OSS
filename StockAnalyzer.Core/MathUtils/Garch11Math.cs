@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Threading;
+using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Core.MathUtils;
 
@@ -98,7 +101,11 @@ public static class Garch11Math
     /// a result that violates the constraints, is non-finite or did not converge is replaced by the initial point.
     /// </summary>
     public static bool TryFit(double[] returns, int start, int length, int maxIterations, out Garch11Fit fit)
+        => TryFit(returns, start, length, maxIterations, out fit, CancellationToken.None);
+
+    public static bool TryFit(double[] returns, int start, int length, int maxIterations, out Garch11Fit fit, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         fit = default;
         if (!TryComputeWindowMoments(returns, start, length, out double mean, out double s2))
         {
@@ -111,7 +118,7 @@ public static class Garch11Math
         NelderMeadResult result = NelderMeadOptimizer.Minimize(
             p => NegativeLogLikelihood(returns, start, length, mean, s2, p[0], p[1], out _),
             x,
-            NelderMeadOptions.Default with { MaxIterations = maxIterations });
+            NelderMeadOptions.Default with { MaxIterations = maxIterations }, cancellationToken);
 
         double alpha = x[0];
         double beta = x[1];
@@ -121,6 +128,7 @@ public static class Garch11Math
             beta = InitialBeta;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         double objective = NegativeLogLikelihood(returns, start, length, mean, s2, alpha, beta, out double nextVariance);
         if (objective >= double.MaxValue)
         {
@@ -201,7 +209,11 @@ public static class Garch11Math
     /// Falls back to initial coefficients (alpha = 0.05, beta = 0.85, gamma = 0.10) when optimization fails constraints or does not converge.
     /// </summary>
     public static bool TryFitGjr(double[] returns, int start, int length, int maxIterations, out GjrGarchFit fit)
+        => TryFitGjr(returns, start, length, maxIterations, out fit, CancellationToken.None);
+
+    public static bool TryFitGjr(double[] returns, int start, int length, int maxIterations, out GjrGarchFit fit, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         fit = default;
         if (!TryComputeWindowMoments(returns, start, length, out double mean, out double s2))
         {
@@ -216,7 +228,7 @@ public static class Garch11Math
         NelderMeadResult result = NelderMeadOptimizer.Minimize(
             p => NegativeLogLikelihoodGjr(returns, start, length, mean, s2, p[0], p[1], p[2], out _),
             x,
-            NelderMeadOptions.Default with { MaxIterations = maxIterations });
+            NelderMeadOptions.Default with { MaxIterations = maxIterations }, cancellationToken);
 
         double alpha = x[0];
         double beta = x[1];
@@ -228,6 +240,7 @@ public static class Garch11Math
             gamma = Models.IndicatorDefaultConstants.GjrGarchInitialGamma;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         double objective = NegativeLogLikelihoodGjr(returns, start, length, mean, s2, alpha, beta, gamma, out double nextVariance);
         if (objective >= double.MaxValue)
         {
@@ -271,5 +284,52 @@ public static class Garch11Math
 
         s2 = squares / length;
         return s2 > 0.0 && double.IsFinite(s2);
+    }
+}
+
+internal static class RollingVolatilityRequest
+{
+    // Both schedules use inclusive firstFit and exclude the warmup. Period and interval have already been validated.
+    internal static long CountRefits(int count, long firstFit, int interval) =>
+        count <= firstFit ? 0 : 1L + (count - 1L - firstFit) / interval;
+
+    internal static IIndicatorResult Run(
+        IReadOnlyList<CandleData> candles, PriceType priceSource, long firstFit, int interval,
+        Func<IIndicatorResult?> validateParameters, Func<double[], IIndicatorResult> calculate, CancellationToken token)
+    {
+        if (candles is null) return IndicatorResult.Failure("Candles data is null.");
+        int count = candles.Count;
+        if (count == 0)
+        {
+            token.ThrowIfCancellationRequested();
+            return IndicatorResult.Empty();
+        }
+
+        if (validateParameters() is { } failure) return failure;
+        token.ThrowIfCancellationRequested();
+        if (count > MathBufferLimits.VolatilityMaxRequestBars)
+            throw new ArgumentOutOfRangeException(nameof(candles), count, $"At most {MathBufferLimits.VolatilityMaxRequestBars} bars are allowed.");
+        long fits = CountRefits(count, firstFit, interval);
+        if (fits > MathBufferLimits.VolatilityMaxRequestRefits)
+            throw new ArgumentOutOfRangeException(nameof(candles), fits, $"At most {MathBufferLimits.VolatilityMaxRequestRefits} refits are allowed.");
+
+        try
+        {
+            var prices = PriceDataHelper.ExtractNonNullablePriceSeries(candles, priceSource);
+            var returns = new double[count];
+            returns[0] = double.NaN;
+            for (int i = 1; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                returns[i] = EgarchMath.PercentLogReturn((double)prices[i - 1], (double)prices[i]);
+            }
+
+            token.ThrowIfCancellationRequested();
+            return calculate(returns);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return IndicatorResult.Failure($"Calculation error: {ex.Message}");
+        }
     }
 }

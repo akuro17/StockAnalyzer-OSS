@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace StockAnalyzer.Core.MathUtils;
@@ -34,6 +35,26 @@ public static class ArimaMath
     private const double AiccCoefAbsMax = 1.5;
     private const double AiccImproveTolerance = 1e-9;
     private const int MaxStepwiseSearchIterations = 16;
+
+    // Exact population variance comparison in squared price units, at the common decimal scale.
+    public static bool IsFlatProjectionWindow(ReadOnlySpan<decimal> closes)
+    {
+        if (closes.IsEmpty) return false;
+        const int scale = 28;
+        BigInteger sum = BigInteger.Zero, sumSq = BigInteger.Zero;
+        Span<int> bits = stackalloc int[4];
+        foreach (decimal close in closes)
+        {
+            decimal.GetBits(close, bits);
+            BigInteger x = (BigInteger)(uint)bits[0] | ((BigInteger)(uint)bits[1] << 32) | ((BigInteger)(uint)bits[2] << 64);
+            x *= BigInteger.Pow(10, scale - ((bits[3] >> 16) & 0xff));
+            if (bits[3] < 0) x = -x;
+            sum += x;
+            sumSq += x * x;
+        }
+        BigInteger n = closes.Length;
+        return BigInteger.Pow(10, 12) * (n * sumSq - sum * sum) <= n * n * BigInteger.Pow(10, 2 * scale);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsValidOrderSpec(int p, int d, int q)
@@ -503,7 +524,15 @@ public static class ArimaMath
         Span<double> errorVariances,
         out double innovationVariance,
         out double residualStdDev)
+        => EstimateArimaMultiStepForecast(window, p, d, q, futureSteps, forecastedPrices, errorVariances,
+            out innovationVariance, out residualStdDev, out _, out _);
+
+    internal static bool EstimateArimaMultiStepForecast(ReadOnlySpan<double> window, int p, int d, int q,
+        int futureSteps, Span<double> forecastedPrices, Span<double> errorVariances, out double innovationVariance,
+        out double residualStdDev, out bool solved, out bool fallbackUsed)
     {
+        solved = false;
+        fallbackUsed = false;
         int w = window.Length;
         int steps = Math.Clamp(futureSteps, 1, MaxLegacyProjectionHorizon);
 
@@ -546,6 +575,7 @@ public static class ArimaMath
             errorVariances.Slice(0, steps).Clear();
             innovationVariance = ZeroVarianceTolerance;
             residualStdDev = Math.Sqrt(ZeroVarianceTolerance);
+            fallbackUsed = true;
             return true;
         }
 
@@ -643,6 +673,8 @@ public static class ArimaMath
 
             innovationVariance = sigmaSq;
             residualStdDev = Math.Sqrt(Math.Max(0.0, sigmaSq));
+            // The stabilized and legacy estimators both complete noniterative solves.
+            solved = true;
             return true;
         }
         finally

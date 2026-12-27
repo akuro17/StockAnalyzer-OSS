@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Indicators.Ohlcv;
 using StockAnalyzer.Core.Models.Indicators.Trend;
 using StockAnalyzer.Core.Models.Parameters;
 
@@ -91,8 +92,9 @@ public static class AiChartSeriesSelector
     }
 
     /// <summary>
-    /// The values of the histogram of an oscillator for the drawn window: the first series of the result whose name contains "Histogram" that the chart does not suppress
-    /// (<see cref="IndicatorChartSuppression"/>), or null when there is none or it has no value in the window. These are the series <see cref="Select"/> leaves out of the lines.
+    /// The values of the histogram of an oscillator for the drawn window: the first series of the result drawn as histogram bars
+    /// that the chart does not suppress (<see cref="IndicatorChartSuppression"/>), or null when there is none or it has no value in the window.
+    /// These are the series <see cref="Select"/> leaves out of the lines.
     /// </summary>
     public static IReadOnlyList<decimal?>? SelectHistogram(IndicatorType type, IIndicatorResult result, int windowStart, int windowCount, CoreIndicatorParameterBase? parameters = null)
     {
@@ -103,7 +105,7 @@ public static class AiChartSeriesSelector
 
         foreach (string name in result.SeriesNames)
         {
-            if (!name.Contains("Histogram", StringComparison.OrdinalIgnoreCase) || IndicatorChartSuppression.IsSuppressed(type, name, parameters))
+            if (!IsHistogramSeries(type, name) || IndicatorChartSuppression.IsSuppressed(type, name, parameters))
             {
                 continue;
             }
@@ -122,8 +124,13 @@ public static class AiChartSeriesSelector
     public static bool IsLeftOut(IndicatorType type, string seriesName, CoreIndicatorParameterBase? parameters = null)
         => seriesName == IndicatorSeriesNames.UpTrendFlag
            || IndicatorSeriesNames.IsSignalSeries(seriesName)
-           || seriesName.Contains("Histogram", StringComparison.OrdinalIgnoreCase)
+           || IsHistogramSeries(type, seriesName)
            || IndicatorChartSuppression.IsSuppressed(type, seriesName, parameters);
+
+    private static bool IsHistogramSeries(IndicatorType type, string seriesName)
+        => seriesName.Contains("Histogram", StringComparison.OrdinalIgnoreCase)
+           || (CoreBoundaryPatternIndicatorBase.IsBoundaryPatternType(type)
+               && string.Equals(seriesName, nameof(CoreBoundaryPatternIndicatorBase.Breakout), StringComparison.Ordinal));
 
     private static IReadOnlyList<decimal?> Window(IReadOnlyList<decimal?> series, int start, int count)
     {

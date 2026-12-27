@@ -916,13 +916,13 @@
                                                  text width, so a long unbroken ShortName grows this virtualized row and
                                                  the star column past its share, which then stops DisplayName ellipsising.
                                                  Mirrors FeatureChannelPickerView's catalog template. -->
-                                            <StackPanel Spacing="4">
+                                            <StackPanel Spacing="4" ToolTip.Tip="{Binding CatalogToolTip}">
                                                 <TextBlock Text="{Binding ShortName}"
                                                            FontWeight="SemiBold"
                                                            FontSize="{DynamicResource DetailFontSize}"
                                                            Foreground="{DynamicResource Brush.Text.Primary}"
                                                            TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding DisplayName}"
+                                                <TextBlock Text="{Binding CatalogCaption}"
                                                            FontSize="{DynamicResource HelperFontSize}"
                                                            Foreground="{DynamicResource Brush.Text.Secondary}"
                                                            TextTrimming="CharacterEllipsis"/>

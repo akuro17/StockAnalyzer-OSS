@@ -156,7 +156,7 @@ internal static class ChartExportCliRunner
                 var catalogProvider = new ScreenerCatalogProvider();
                 var catalog = new IndicatorCatalog(factory, catalogProvider);
                 var indicatorBinder = new IndicatorSettingsBinder(catalogProvider, factory);
-                var symbols = new SymbolResolver(gateway);
+                var symbols = new SymbolResolver(gateway, services.GetRequiredService<ReadOnlyDataTree>());
                 var resolvedWorkspaceSource = services.GetRequiredService<IReadOnlyWorkspaceSource>();
                 var groupResolver = services.GetService<ITickerGroupResolver>() ?? new TickerGroupResolver(gateway, resolvedWorkspaceSource);
 

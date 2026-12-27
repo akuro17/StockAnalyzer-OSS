@@ -237,6 +237,9 @@
                                                     <Border IsVisible="{Binding IsDormant}" Background="{DynamicResource Brush.Background.Primary}" CornerRadius="4" Padding="4,0" VerticalAlignment="Center">
                                                         <TextBlock Text="{l:Localize Objects_LayerDormant}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Tertiary}"/>
                                                     </Border>
+                                                    <Border IsVisible="{Binding IsScreenSpace}" Background="{DynamicResource Brush.Background.Primary}" CornerRadius="4" Padding="4,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{l:Localize Objects_LayerPinnedBadge}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                                                    </Border>
                                                     <PathIcon Data="{StaticResource LockIcon}" IsVisible="{Binding IsEditLocked}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" VerticalAlignment="Center"/>
                                                 </StackPanel>
                                             </Button>
@@ -246,8 +249,16 @@
                                                      KeyDown="OnRenameTextBoxKeyDown" LostFocus="OnRenameTextBoxLostFocus" Loaded="OnRenameTextBoxLoaded"/>
                                         </Panel>
 
-                                        <!-- Right: Layer Action Buttons (Visibility, Lock, Move Up, Move Down, Delete) -->
+                                        <!-- Right: Layer Action Buttons (Pin, Visibility, Lock, Move Up, Move Down, Delete) -->
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="0" VerticalAlignment="Center">
+                                            <!-- Screen-Space Pin Toggle -->
+                                            <Button Classes="ItemActionBtn" Command="{Binding ToggleScreenSpaceCommand}" ToolTip.Tip="{l:Localize Objects_LayerPinScreen}">
+                                                <Panel Width="14" Height="14">
+                                                    <PathIcon Data="{x:Static c:SharedIconGeometries.Pin}" IsVisible="{Binding IsScreenSpace}" Width="12" Height="12" Foreground="{DynamicResource Brush.Accent.Primary}"/>
+                                                    <PathIcon Data="{x:Static c:SharedIconGeometries.PinOff}" IsVisible="{Binding !IsScreenSpace}" Width="12" Height="12" Foreground="{DynamicResource Brush.Text.Primary}" Opacity="0.35"/>
+                                                </Panel>
+                                            </Button>
+
                                             <!-- Visibility Toggle -->
                                             <Button Classes="ItemActionBtn" Command="{Binding ToggleVisibilityCommand}" ToolTip.Tip="{l:Localize Objects_LayerShow}">
                                                 <Panel Width="14" Height="14">

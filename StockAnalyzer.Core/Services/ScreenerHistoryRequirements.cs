@@ -120,15 +120,17 @@ public static class ScreenerHistoryRequirements
     }
 
     // A bounded output window is not a valid starting point for this stateful subset.
-    internal static bool NeedsVerifiedHistory(IndicatorType? type) => type is
+    internal static bool NeedsVerifiedHistory(IndicatorType? type) =>
+        Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.IsBoundaryPatternType(type) ||
+        type is
         IndicatorType.ThrustContinuity or IndicatorType.RsiFailureSwing or IndicatorType.ConfirmedLegs or
-        IndicatorType.OscillatorConfirmation or IndicatorType.ResidualChannel or IndicatorType.ReturnHistogram or IndicatorType.CausalHaar or IndicatorType.SwingChannel or IndicatorType.FibonacciMap or IndicatorType.GannMap or IndicatorType.RangeImpulse or IndicatorType.TripleReversal or IndicatorType.BoundaryBreakout or IndicatorType.LiquidityMap;
+        IndicatorType.OscillatorConfirmation or IndicatorType.ResidualChannel or IndicatorType.ReturnHistogram or IndicatorType.CausalHaar or IndicatorType.SwingChannel or IndicatorType.FailedSwingZone or IndicatorType.SwingRetestLevels or IndicatorType.FibonacciMap or IndicatorType.GannMap or IndicatorType.RangeImpulse or IndicatorType.TripleReversal or IndicatorType.BoundaryBreakout or IndicatorType.LiquidityMap or IndicatorType.StructureConfluence or IndicatorType.OrderedStructureEvidence or IndicatorType.ReversalEvidence or IndicatorType.ReversalContext or IndicatorType.MarketPhases or IndicatorType.MarketPhaseTransitions or IndicatorType.DowConfirmation or IndicatorType.IchimokuProjections;
 
     private static bool CheckSideRequiresFullHistory(ScreenerIndicatorSideConfig? side, bool includeDailyOnly)
     {
         if (side == null) return false;
         // BreakoutPersistence warms up in 40 bars, but a past arithmetic reset changes its output.
-        if (IsDailyOnly(side)) return includeDailyOnly && side.IndicatorType is IndicatorType.GapRecovery or IndicatorType.BreakoutPersistence or IndicatorType.CalendarReturns or IndicatorType.SpreadVolume;
+        if (IsDailyOnly(side)) return includeDailyOnly && side.IndicatorType is IndicatorType.GapRecovery or IndicatorType.BreakoutPersistence or IndicatorType.CalendarReturns or IndicatorType.CalendarMarginals or IndicatorType.SpreadVolume or IndicatorType.SpreadVolumeEvidence or IndicatorType.CupHandle or IndicatorType.DailyAmd or IndicatorType.DailyAmdRange or IndicatorType.NominalCycles;
 
         var type = side.IndicatorType;
         if (type == IndicatorType.AnchoredVWAP ||

@@ -174,7 +174,12 @@ public static class AiChartPriceRange
     /// conversion, so the result always has a positive width, also for zero and negative values.
     /// The caller passes only values that are drawn and inside the drawn window (no warm-up values, no series left out of the image): rule R-3 of plan 15.
     /// </summary>
-    public static (decimal Min, decimal Max) Compute(IReadOnlyList<CandleData> candles, IEnumerable<IReadOnlyList<decimal?>>? drawnSeries, int plotHeightPx)
+    public static (decimal Min, decimal Max) Compute(
+        IReadOnlyList<CandleData> candles,
+        IEnumerable<IReadOnlyList<decimal?>>? drawnSeries,
+        int plotHeightPx,
+        decimal? extraMin = null,
+        decimal? extraMax = null)
     {
         if (candles.Count == 0)
         {
@@ -202,6 +207,16 @@ public static class AiChartPriceRange
                     }
                 }
             }
+        }
+
+        if (extraMin is { } eMin)
+        {
+            min = Math.Min(min, eMin);
+        }
+
+        if (extraMax is { } eMax)
+        {
+            max = Math.Max(max, eMax);
         }
 
         decimal halfSpan = SafeSubtract(max / 2m, min / 2m);
@@ -296,7 +311,9 @@ public static class AiChartPriceRange
         bool isCompact,
         decimal compactVerticalPaddingPercent,
         int plotHeightPx,
-        IEnumerable<IReadOnlyList<decimal?>>? overlaySeries = null)
+        IEnumerable<IReadOnlyList<decimal?>>? overlaySeries = null,
+        decimal? extraMin = null,
+        decimal? extraMax = null)
     {
         if (values.IsEmpty)
         {
@@ -329,6 +346,16 @@ public static class AiChartPriceRange
         {
             if (b < vMin) vMin = b;
             if (b > vMax) vMax = b;
+        }
+
+        if (extraMin is { } eMin)
+        {
+            if (eMin < vMin) vMin = eMin;
+        }
+
+        if (extraMax is { } eMax)
+        {
+            if (eMax > vMax) vMax = eMax;
         }
 
         return ApplyPaddingAndPrecisionGuard(vMin, vMax, baseline, isCompact, compactVerticalPaddingPercent, plotHeightPx);
@@ -479,6 +506,14 @@ public static class AiChartPriceRange
             }
         }
     }
+
+    internal static (decimal Min, decimal Max) ExpandRangeWithPadding(
+        decimal min,
+        decimal max,
+        int plotHeightPx,
+        bool isCompact = false,
+        decimal compactVerticalPaddingPercent = 0m)
+        => ApplyPaddingAndPrecisionGuard(min, max, baseline: null, isCompact, compactVerticalPaddingPercent, plotHeightPx);
 
     private static (decimal Min, decimal Max) ApplyPaddingAndPrecisionGuard(
         decimal vMin,

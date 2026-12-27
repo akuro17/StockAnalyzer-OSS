@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Models;
 using Xunit;
@@ -286,5 +287,39 @@ public class HmmProjectionAnalysisTests
         // State means should be in ascending order (canonical ordering: State 0 < State 1 < State 2)
         Assert.True(result.StateMeans[0] <= result.StateMeans[1]);
         Assert.True(result.StateMeans[1] <= result.StateMeans[2]);
+    }
+
+    [Fact]
+    public void T10_EmConvergenceRequiresTheActualBreak()
+    {
+        double[] data = System.Linq.Enumerable.Repeat(100.0, 40).ToArray();
+        var dates = System.Linq.Enumerable.Range(0,40).Select(i => new DateTime(2020,1,1).AddDays(i)).ToArray();
+        var exhausted = HmmProjectionAnalysis.CalculateProjection(data, dates, maxIterations: 1);
+        var converged = HmmProjectionAnalysis.CalculateProjection(data, dates, maxIterations: 30);
+        Assert.False(exhausted.IsConverged);
+        Assert.True(converged.IsConverged);
+        Assert.False(converged.FallbackUsed);
+        data[5] = 1e-12;
+        Assert.Same(HmmProjectionResult.Empty, HmmProjectionAnalysis.CalculateProjection(data, dates));
+    }
+
+    [Fact]
+    public void T10_ObservedModelSubstitutionIsNotTheOrdinaryVarianceFloor()
+    {
+        // Measured deterministic fixture: one rare jump after a long near-constant interval
+        // triggers the existing alternative model/state path (not the ordinary emission floor).
+        var rng = new Random(380);
+        double[] data = new double[76];
+        data[0] = 100;
+        for (int i=1; i<data.Length; i++)
+        {
+            double r = rng.NextDouble()<.1 ? 50*(rng.NextDouble()*2-1) : .001*rng.NextDouble();
+            data[i] = Math.Clamp(data[i-1]*Math.Exp(r),1e-11,1e27);
+        }
+        DateTime[] dates=Enumerable.Range(0,data.Length).Select(i=>new DateTime(2020,1,1).AddDays(i)).ToArray();
+        var observed=HmmProjectionAnalysis.CalculateProjection(data,dates,1,TimeSpan.FromDays(1),3,30,1e-4);
+        Assert.NotEmpty(observed.ProjectedPoints);
+        Assert.True(observed.FallbackUsed);
+        Assert.True(observed.IsConverged);
     }
 }

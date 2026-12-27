@@ -53,22 +53,23 @@ public static class InformationRenderer
     }
 
     /// <summary>
-    /// Calculates the top-left pinned position for the information card, clamped safely within the chart area.
+    /// Clamps a card's top-left position safely inside the given viewport bounds without altering anchor coordinates.
     /// </summary>
-    public static SKPoint CalculateCardPosition(global::Avalonia.Rect chartArea, float cardWidth, float cardHeight)
+    public static SKPoint ClampCardPosition(global::Avalonia.Rect chartArea, float desiredX, float desiredY, float cardWidth, float cardHeight, float margin = 0f)
     {
-        float boxX = (float)chartArea.Left + 10f;
-        float boxY = (float)chartArea.Top + 10f;
+        float minX = (float)chartArea.Left + margin;
+        float minY = (float)chartArea.Top + margin;
+        float maxX = Math.Max(minX, (float)chartArea.Right - cardWidth - margin);
+        float maxY = Math.Max(minY, (float)chartArea.Bottom - cardHeight - margin);
 
-        if (boxX + cardWidth > chartArea.Right)
-        {
-            boxX = Math.Max((float)chartArea.Left + 5f, (float)chartArea.Right - cardWidth - 5f);
-        }
-        if (boxY + cardHeight > chartArea.Bottom)
-        {
-            boxY = Math.Max((float)chartArea.Top + 5f, (float)chartArea.Bottom - cardHeight - 5f);
-        }
-
+        float boxX = float.IsFinite(desiredX) ? Math.Clamp(desiredX, minX, maxX) : minX;
+        float boxY = float.IsFinite(desiredY) ? Math.Clamp(desiredY, minY, maxY) : minY;
         return new SKPoint(boxX, boxY);
     }
+
+    /// <summary>
+    /// Legacy helper preserved for tests/callers computing default top-left clamped position.
+    /// </summary>
+    public static SKPoint CalculateCardPosition(global::Avalonia.Rect chartArea, float cardWidth, float cardHeight)
+        => ClampCardPosition(chartArea, (float)chartArea.Left + 10f, (float)chartArea.Top + 10f, cardWidth, cardHeight, 5f);
 }

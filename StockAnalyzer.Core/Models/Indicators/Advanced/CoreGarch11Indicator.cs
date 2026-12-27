@@ -82,6 +82,69 @@ public class CoreGarch11Indicator : CoreProfileAwareIndicatorBase
         _values.Clear();
         GjrGamma.Clear();
 
+        if (ValidateCalculation(resources, warnings) is { } failure) return failure;
+
+        int count = candles?.Count ?? 0;
+        if (count == 0)
+        {
+            return EnableGjrLeverage
+                ? IndicatorResult.Success(new Dictionary<string, IReadOnlyList<decimal?>>
+                {
+                    [IndicatorResult.MainSeriesName] = _values,
+                    [GjrGammaSeriesName] = GjrGamma
+                })
+                : IndicatorResult.Success(_values);
+        }
+
+        decimal[] prices = ArrayPool<decimal>.Shared.Rent(count);
+        double[] returns = ArrayPool<double>.Shared.Rent(count);
+        try
+        {
+            PriceDataHelper.FillPrices(candles!, 0, prices.AsSpan(0, count), PriceSource);
+
+            // returns[k] = 100 ln(P_k / P_(k-1)) in percent; NaN when a price is not positive (returns[0] has no predecessor).
+            returns[0] = double.NaN;
+            for (int k = 1; k < count; k++)
+            {
+                returns[k] = EgarchMath.PercentLogReturn((double)prices[k - 1], (double)prices[k]);
+            }
+
+            double annualFactor = IndicatorCalculationHelper.AnnualizationFactor(Annualize, PeriodsPerYear);
+            int firstFitBar = Period;
+            return EnableGjrLeverage
+                ? CalculateGjrSeries(returns, count, firstFitBar, annualFactor, cancellationToken, _values, GjrGamma)
+                : CalculateStandardSeries(returns, count, firstFitBar, annualFactor, cancellationToken, _values);
+        }
+        finally
+        {
+            ArrayPool<decimal>.Shared.Return(prices);
+            ArrayPool<double>.Shared.Return(returns);
+        }
+    }
+
+    /// <summary>Runs an explicitly bounded request. The unrestricted and resource-profile operations retain their own limits.</summary>
+    public IIndicatorResult CalculateBounded(IReadOnlyList<CandleData> candles, CancellationToken cancellationToken)
+    {
+        _values.Clear();
+        GjrGamma.Clear();
+        return RollingVolatilityRequest.Run(candles, PriceSource, Period, RefitInterval, () => ValidateCalculation(null, null), returns =>
+        {
+            // Do not expose a partially computed list if a fit or a later bar is cancelled.
+            var main = new List<decimal?>(returns.Length);
+            double annualFactor = IndicatorCalculationHelper.AnnualizationFactor(Annualize, PeriodsPerYear);
+            List<decimal?>? gamma = EnableGjrLeverage ? new(returns.Length) : null;
+            var result = gamma is null
+                ? CalculateStandardSeries(returns, returns.Length, Period, annualFactor, cancellationToken, main)
+                : CalculateGjrSeries(returns, returns.Length, Period, annualFactor, cancellationToken, main, gamma);
+            cancellationToken.ThrowIfCancellationRequested();
+            _values.AddRange(main);
+            if (gamma is not null) GjrGamma.AddRange(gamma);
+            return result;
+        }, cancellationToken);
+    }
+
+    private IIndicatorResult? ValidateCalculation(ResolvedPerformanceResources? resources, ICollection<string>? warnings)
+    {
         var parameters = new CoreGarch11Parameter
         {
             Period = Period,
@@ -119,46 +182,10 @@ public class CoreGarch11Indicator : CoreProfileAwareIndicatorBase
         {
             return IndicatorResult.Failure(budgetError!);
         }
-
-        int count = candles?.Count ?? 0;
-        if (count == 0)
-        {
-            return EnableGjrLeverage
-                ? IndicatorResult.Success(new Dictionary<string, IReadOnlyList<decimal?>>
-                {
-                    [IndicatorResult.MainSeriesName] = _values,
-                    [GjrGammaSeriesName] = GjrGamma
-                })
-                : IndicatorResult.Success(_values);
-        }
-
-        decimal[] prices = ArrayPool<decimal>.Shared.Rent(count);
-        double[] returns = ArrayPool<double>.Shared.Rent(count);
-        try
-        {
-            PriceDataHelper.FillPrices(candles!, 0, prices.AsSpan(0, count), PriceSource);
-
-            // returns[k] = 100 ln(P_k / P_(k-1)) in percent; NaN when a price is not positive (returns[0] has no predecessor).
-            returns[0] = double.NaN;
-            for (int k = 1; k < count; k++)
-            {
-                returns[k] = EgarchMath.PercentLogReturn((double)prices[k - 1], (double)prices[k]);
-            }
-
-            double annualFactor = IndicatorCalculationHelper.AnnualizationFactor(Annualize, PeriodsPerYear);
-            int firstFitBar = Period;
-            return EnableGjrLeverage
-                ? CalculateGjrSeries(returns, count, firstFitBar, annualFactor, cancellationToken)
-                : CalculateStandardSeries(returns, count, firstFitBar, annualFactor, cancellationToken);
-        }
-        finally
-        {
-            ArrayPool<decimal>.Shared.Return(prices);
-            ArrayPool<double>.Shared.Return(returns);
-        }
+        return null;
     }
 
-    private IIndicatorResult CalculateStandardSeries(double[] returns, int count, int firstFitBar, double annualFactor, CancellationToken cancellationToken)
+    private IIndicatorResult CalculateStandardSeries(double[] returns, int count, int firstFitBar, double annualFactor, CancellationToken cancellationToken, List<decimal?> main)
     {
         bool hasEstimate = false;
         Garch11Fit fit = default;
@@ -169,13 +196,13 @@ public class CoreGarch11Indicator : CoreProfileAwareIndicatorBase
             cancellationToken.ThrowIfCancellationRequested();
             if (j < firstFitBar)
             {
-                _values.Add(null);
+                main.Add(null);
                 continue;
             }
 
             if ((j - firstFitBar) % RefitInterval == 0)
             {
-                hasEstimate = Garch11Math.TryFit(returns, j - Period + 1, Period, MaxIterations, out fit);
+                hasEstimate = Garch11Math.TryFit(returns, j - Period + 1, Period, MaxIterations, out fit, cancellationToken);
                 if (hasEstimate)
                 {
                     variance = fit.NextVariance;
@@ -196,13 +223,13 @@ public class CoreGarch11Indicator : CoreProfileAwareIndicatorBase
                 }
             }
 
-            _values.Add(hasEstimate ? IndicatorCalculationHelper.ToDecimalOrNull(Math.Sqrt(variance) * annualFactor) : null);
+            main.Add(hasEstimate ? IndicatorCalculationHelper.ToDecimalOrNull(Math.Sqrt(variance) * annualFactor) : null);
         }
 
-        return IndicatorResult.Success(_values);
+        return IndicatorResult.Success(main);
     }
 
-    private IIndicatorResult CalculateGjrSeries(double[] returns, int count, int firstFitBar, double annualFactor, CancellationToken cancellationToken)
+    private IIndicatorResult CalculateGjrSeries(double[] returns, int count, int firstFitBar, double annualFactor, CancellationToken cancellationToken, List<decimal?> main, List<decimal?> gamma)
     {
         bool hasEstimate = false;
         GjrGarchFit fit = default;
@@ -213,14 +240,14 @@ public class CoreGarch11Indicator : CoreProfileAwareIndicatorBase
             cancellationToken.ThrowIfCancellationRequested();
             if (j < firstFitBar)
             {
-                _values.Add(null);
-                GjrGamma.Add(null);
+                main.Add(null);
+                gamma.Add(null);
                 continue;
             }
 
             if ((j - firstFitBar) % RefitInterval == 0)
             {
-                hasEstimate = Garch11Math.TryFitGjr(returns, j - Period + 1, Period, MaxIterations, out fit);
+                hasEstimate = Garch11Math.TryFitGjr(returns, j - Period + 1, Period, MaxIterations, out fit, cancellationToken);
                 if (hasEstimate)
                 {
                     variance = fit.NextVariance;
@@ -243,20 +270,20 @@ public class CoreGarch11Indicator : CoreProfileAwareIndicatorBase
 
             if (hasEstimate)
             {
-                _values.Add(IndicatorCalculationHelper.ToDecimalOrNull(Math.Sqrt(variance) * annualFactor));
-                GjrGamma.Add(IndicatorCalculationHelper.ToDecimalOrNull(fit.Gamma));
+                main.Add(IndicatorCalculationHelper.ToDecimalOrNull(Math.Sqrt(variance) * annualFactor));
+                gamma.Add(IndicatorCalculationHelper.ToDecimalOrNull(fit.Gamma));
             }
             else
             {
-                _values.Add(null);
-                GjrGamma.Add(null);
+                main.Add(null);
+                gamma.Add(null);
             }
         }
 
         return IndicatorResult.Success(new Dictionary<string, IReadOnlyList<decimal?>>
         {
-            [IndicatorResult.MainSeriesName] = _values,
-            [GjrGammaSeriesName] = GjrGamma
+            [IndicatorResult.MainSeriesName] = main,
+            [GjrGammaSeriesName] = gamma
         });
     }
 }

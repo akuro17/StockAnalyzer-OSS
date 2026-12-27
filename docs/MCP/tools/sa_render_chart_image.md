@@ -112,7 +112,7 @@ Each successful response also includes additive metadata describing what was act
 - `/inputSchema/properties/yAxisScaleMode/description`: Standalone indicator Y-axis: IndicatorAuto or PriceRange.
 - `/inputSchema/properties/minimal/description`: Chrome visibility and outer padding options.
 
-Direct `tools/list` summarizes the baseline and overlay parents and externalizes exactly these 33 input annotations. Types, validation keywords and examples remain on the wire. For the complete current registered schema, use `sa_search_tools` with the exact tool name and `includeSchema: true` in progressive mode. This reference is also available via `resources/read` at `stockanalyzer://docs/tools/sa_render_chart_image`.
+Direct `tools/list` summarizes the baseline and overlay parents and externalizes these 33 nested input annotations (`baseline`, `minimal`, `overlays`, `oscillators`) alongside the additional top-level descriptions listed below. Types, validation keywords and examples remain on the wire. For the complete current registered schema, use `sa_search_tools` with the exact tool name and `includeSchema: true` in progressive mode. This reference is also available via `resources/read` at `stockanalyzer://docs/tools/sa_render_chart_image`.
 
 - `/inputSchema/properties/baseline/properties/mode/description`: Baseline mode: Off, Auto, FirstClose, or Value.
 - `/inputSchema/properties/baseline/properties/value/description`: Explicit baseline value when mode is Value (|value| <= 1e15).
@@ -147,6 +147,17 @@ Direct `tools/list` summarizes the baseline and overlay parents and externalizes
 - `/inputSchema/properties/oscillators/items/properties/dynamicPeriodOutputSeriesName/description`: Adaptive period output series name.
 - `/inputSchema/properties/oscillators/items/properties/color/description`: Hex color (#RRGGBB or #AARRGGBB).
 - `/inputSchema/properties/oscillators/items/properties/seriesColors/description`: Series-to-hex color map.
+- `/inputSchema/properties/aspectRatioPer100/description`: Aspect ratio R: Width 100 : Height R.
+- `/inputSchema/properties/background/description`: Background: White, LightGray, Transparent, or #RRGGBB (UserSettings).
+- `/inputSchema/properties/style/description`: Chart style. Default AiRecognitionV1.
+- `/inputSchema/properties/themeMode/description`: Theme for UserSettings. Default Current.
+- `/inputSchema/properties/includeHeader/description`: Draw header band (UserSettings default true).
+- `/inputSchema/properties/includeVolume/description`: Draw volume panel. Default true (false for Sparkline/None).
+- `/inputSchema/properties/preset/description`: Layout preset (Sparkline; UserSettings only).
+- `/inputSchema/properties/minBarsToRender/description`: Minimum bars for normalized series.
+- `/inputSchema/properties/compactVerticalPaddingPercent/description`: Compact vertical padding percent.
+- `/inputSchema/properties/horizontalLines/description`: Optional horizontal price guide lines on the price panel.
+- `/inputSchema/properties/bars/description`: Optional inline OHLCV bars to render without reading stored market data.
 
 Other extended explanations and examples:
 
@@ -154,11 +165,8 @@ The compact catalog keeps operational constraints on the wire. Longer descriptio
 
 - `/inputSchema/properties/symbol/description`: Ticker symbol ('.' and '-' interchangeable).
 - `/inputSchema/properties/timeFrame/description`: Bar timeframe: D1, W1, MN1.
-- `/inputSchema/properties/aspectRatioPer100/description`: Aspect ratio R as Width 100 : Height R (10..1000).
 - Legacy guidance for seriesType: Primary series: Candlestick, CloseLine, CloseArea, None.
 - Legacy guidance for normalize: Normalization: None, Index100, PercentChange.
-- `/inputSchema/properties/minBarsToRender/description`: Minimum bars for normalized series (2..60).
-- `/inputSchema/properties/compactVerticalPaddingPercent/description`: Compact vertical padding percent (0..20).
 - `/inputSchema/properties/overlays/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB).
 - `/inputSchema/properties/overlays/items/properties/seriesColors/description`: Optional series-to-hex color map.
 - `/inputSchema/properties/oscillators/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB).

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
@@ -27,6 +28,8 @@ public class HoughAutoLinesObject : IChartObject, IDisposable, IDrawingCalculate
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -195,7 +198,7 @@ public class HoughAutoLinesObject : IChartObject, IDisposable, IDrawingCalculate
             slice[i] = new CandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume);
         }
 
-        CalculatedResult = HoughTransformEngine.DetectLinesFromCandles(
+        var details = HoughTransformEngine.DetectLinesFromCandlesDetailed(
             slice,
             lookback: count,
             pivotWindow: PivotWindow,
@@ -203,6 +206,7 @@ public class HoughAutoLinesObject : IChartObject, IDisposable, IDrawingCalculate
             maxLines: MaxLines,
             normalization: Normalization,
             useVolumeWeight: UseVolumeWeight);
+        CalculatedResult = details.Result;
 
         _evalLocalBar = count - 1;
         _evalClose = slice[count - 1].Close;
@@ -211,7 +215,10 @@ public class HoughAutoLinesObject : IChartObject, IDisposable, IDrawingCalculate
     public IReadOnlyList<DrawingCalculatedValue> GetCalculatedValues(DateTime timestamp, decimal? currentPrice = null)
     {
         var result = CalculatedResult;
-        if (result == null || result.Lines.Count == 0) return Array.Empty<DrawingCalculatedValue>();
+        if (result == null || ReferenceEquals(result, HoughTransformResult.Empty)) return Array.Empty<DrawingCalculatedValue>();
+        bool valid = result.Lines.All(line => double.IsFinite(line.Slope) && double.IsFinite(line.Strength) && double.IsFinite(line.RSquared))
+            && result.Channels.All(channel => double.IsFinite(channel.QualityScore) && double.IsFinite(channel.Slope));
+        if (result.Lines.Count == 0) return new[] { HilbertPolarCalculatedValueRows.Status(false, false, valid) };
 
         var color = new IndicatorColor(Color.A, Color.R, Color.G, Color.B);
         var list = new List<DrawingCalculatedValue>
@@ -229,7 +236,7 @@ public class HoughAutoLinesObject : IChartObject, IDisposable, IDrawingCalculate
                 // RelativePosition holds the channel quality score in [0, 1] (not the price position), see HoughChannel.
                 var channel = result.Channels[0];
                 decimal width = channel.GetWidthAt(_evalLocalBar);
-                double scorePercent = channel.RelativePosition * 100.0;
+                double scorePercent = channel.QualityScore * 100.0;
                 decimal positionPercent = channel.GetPricePositionPercent(_evalLocalBar, _evalClose);
 
                 list.Add(new(
@@ -274,6 +281,7 @@ public class HoughAutoLinesObject : IChartObject, IDisposable, IDrawingCalculate
                 lineCol));
         }
 
+        list.Add(HilbertPolarCalculatedValueRows.Status(false, false, valid));
         return list;
     }
 }

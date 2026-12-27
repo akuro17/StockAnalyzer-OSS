@@ -110,7 +110,7 @@ public sealed class McpOutputSchemaTests
             """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", CancellationToken.None))!);
         var fullSchemas = direct.Tools.Tools.Where(t => t.OutputSchema.HasValue)
             .ToDictionary(t => t.Tool.Name, t => t.OutputSchema!.Value, StringComparer.Ordinal);
-        Assert.Equal(4, fullSchemas.Count);
+        Assert.Equal(5, fullSchemas.Count);
 
         foreach (JsonElement entry in listing.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray())
         {

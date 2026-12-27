@@ -229,6 +229,11 @@ public sealed class DrawingLayerService : IDrawingLayerService
                 return DrawingCommandResult.Fail(DrawingCommandStatus.NotFound, $"Layer {layerId} not found.");
             }
 
+            if (layer.IsEditLocked)
+            {
+                return DrawingCommandResult.Fail(DrawingCommandStatus.Locked, "Layer is edit-locked.");
+            }
+
             if (layer.IsScreenSpace == isScreenSpace)
             {
                 return DrawingCommandResult.NoChange();

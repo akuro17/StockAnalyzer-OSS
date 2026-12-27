@@ -1,5 +1,7 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using StockAnalyzer.Avalonia.ViewModels;
 
 namespace StockAnalyzer.Avalonia.Views;
@@ -13,7 +15,7 @@ public partial class MainWindow : Window
 
     private void OnHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || !ShouldBeginWindowMove(e.Source as Visual))
         {
             return;
         }
@@ -25,6 +27,24 @@ public partial class MainWindow : Window
         }
 
         BeginMoveDrag(e);
+    }
+
+    /// <summary>
+    /// A press inside the header's interactive controls (Menu, Load button, Symbol AutoCompleteBox, or ChartType ComboBox)
+    /// belongs to that control and must not move or maximize the window.
+    /// </summary>
+    internal static bool ShouldBeginWindowMove(Visual? source)
+    {
+        if (source is null)
+        {
+            return true;
+        }
+
+        return source.FindAncestorOfType<Menu>(includeSelf: true) is null
+            && source.FindAncestorOfType<MenuItem>(includeSelf: true) is null
+            && source.FindAncestorOfType<Button>(includeSelf: true) is null
+            && source.FindAncestorOfType<AutoCompleteBox>(includeSelf: true) is null
+            && source.FindAncestorOfType<ComboBox>(includeSelf: true) is null;
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)

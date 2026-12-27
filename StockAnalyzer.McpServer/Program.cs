@@ -109,7 +109,7 @@ McpServerRuntime runtime;
 try
 {
     runtime = McpServerComposition.Create(
-        McpServerComposition.LoadConfiguration(AppContext.BaseDirectory),
+        McpServerComposition.LoadConfiguration(AppContext.BaseDirectory, dataDirOverride: commandLine.DataDir),
         log,
         enableExecution: commandLine.EnableExecution,
         enableDiscussion: commandLine.EnableDiscussion,
@@ -217,6 +217,10 @@ static string FormatValidatedLaunchArgs(McpCommandLineResult resolved)
             ? McpToolsetProfiles.TextOnlyResponseFormat
             : McpToolsetProfiles.DualResponseFormat);
         writer.WriteBoolean("compactDefaults", resolved.CompactDefaults);
+        if (resolved.DataDir is not null)
+        {
+            writer.WriteString("dataDir", resolved.DataDir);
+        }
         writer.WriteEndObject();
     }
 

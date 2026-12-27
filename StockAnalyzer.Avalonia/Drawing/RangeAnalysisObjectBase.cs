@@ -59,6 +59,9 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
 
     public bool IsLocked { get; set; }
 
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
+
     public int PanelIndex { get; set; } = -1;
 
     public int ZIndex { get; set; }

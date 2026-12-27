@@ -69,6 +69,44 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
             ICollection<string>? warnings,
             CancellationToken cancellationToken)
         {
+            if (ValidateCalculation(resources, warnings) is { } failure) return failure;
+
+            double[] prices = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
+            int n = prices.Length;
+            if (n == 0)
+            {
+                LastRefitCount = LastFailedRefitCount = LastNonConvergedRefitCount = LastUnstableRefitCount = 0;
+                _values.Clear();
+                return IndicatorResult.Success(_values);
+            }
+
+            // returns[i] = 100·ln(P_i / P_{i-1}) (percent); returns[0] has no predecessor.
+            var returns = new double[n];
+            returns[0] = double.NaN;
+            for (int i = 1; i < n; i++)
+            {
+                returns[i] = EgarchMath.PercentLogReturn(prices[i - 1], prices[i]);
+            }
+
+            return CalculateReturns(returns, resources, cancellationToken);
+        }
+
+        /// <summary>Runs an explicitly bounded request. Successful results carry the matching immutable refit summary in CustomData.</summary>
+        public IIndicatorResult CalculateBounded(IReadOnlyList<CandleData> candles, CancellationToken cancellationToken)
+        {
+            _values.Clear();
+            LastRefitCount = LastFailedRefitCount = LastNonConvergedRefitCount = LastUnstableRefitCount = 0;
+            var result = RollingVolatilityRequest.Run(candles, PriceSource, (long)Period + 1, RefitInterval,
+                () => ValidateCalculation(null, null), returns => CalculateReturns(returns, null, cancellationToken), cancellationToken);
+            if (!result.IsSuccessful) return result;
+            var summary = new EgarchRunSummary(LastRefitCount, LastFailedRefitCount, LastNonConvergedRefitCount, LastUnstableRefitCount);
+            var series = new Dictionary<string, IReadOnlyList<decimal?>>();
+            if (result.HasSeries(IndicatorResult.MainSeriesName)) series.Add(IndicatorResult.MainSeriesName, new List<decimal?>(result.MainValues).AsReadOnly());
+            return IndicatorResult.Success(series, summary);
+        }
+
+        private IIndicatorResult? ValidateCalculation(ResolvedPerformanceResources? resources, ICollection<string>? warnings)
+        {
             var parameters = new CoreEgarchParameter { P = P, Q = Q, Period = Period, RefitInterval = RefitInterval, MaxIterations = MaxIterations, MaxSigmaRatio = MaxSigmaRatio, MinSigmaRatio = MinSigmaRatio };
             try
             {
@@ -98,24 +136,12 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
             {
                 return IndicatorResult.Failure(budgetError!);
             }
+            return null;
+        }
 
-            double[] prices = PriceDataHelper.ExtractDoubleSeries(candles, PriceSource);
-            int n = prices.Length;
-            if (n == 0)
-            {
-                LastRefitCount = LastFailedRefitCount = LastNonConvergedRefitCount = LastUnstableRefitCount = 0;
-                _values.Clear();
-                return IndicatorResult.Success(_values);
-            }
-
-            // returns[i] = 100·ln(P_i / P_{i-1}) (percent); returns[0] has no predecessor.
-            var returns = new double[n];
-            returns[0] = double.NaN;
-            for (int i = 1; i < n; i++)
-            {
-                returns[i] = EgarchMath.PercentLogReturn(prices[i - 1], prices[i]);
-            }
-
+        private IIndicatorResult CalculateReturns(double[] returns, ResolvedPerformanceResources? resources, CancellationToken cancellationToken)
+        {
+            int n = returns.Length;
             var volatility = new double[n];
             Array.Fill(volatility, double.NaN);
             int failedRefits = 0;
@@ -124,7 +150,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
 
             // First refit at bar Period+1: its window is the Period returns before that bar, so no output uses its own bar's return.
             int firstFit = Period + 1;
-            int fitCount = n > firstFit ? (n - 1 - firstFit) / RefitInterval + 1 : 0;
+            int fitCount = (int)RollingVolatilityRequest.CountRefits(n, firstFit, RefitInterval);
             var fitOptions = new EgarchFitOptions(MaxIterations: MaxIterations);
             int p = P, q = Q, period = Period, interval = RefitInterval;
             double minSigmaRatio = (double)MinSigmaRatio, maxSigmaRatio = (double)MaxSigmaRatio;
@@ -147,7 +173,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
 
                 ReadOnlySpan<double> window = returns.AsSpan(windowStart, period);
                 Span<double> theta = stackalloc double[EgarchMath.ParameterCount(p, q)];
-                EgarchFitResult fit = EgarchMath.Fit(window, p, q, theta, fitOptions);
+                EgarchFitResult fit = EgarchMath.Fit(window, p, q, theta, fitOptions, cancellationToken);
                 if (!fit.Success)
                 {
                     Interlocked.Increment(ref failedRefits);
@@ -174,6 +200,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
                     bool blanked = false;
                     for (int bar = fitBar; bar <= blockEnd; bar++)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         double barSigma = sigma[bar - windowStart];
                         if (bar >= firstGuardedBar || !EgarchMath.IsSigmaPlausible(barSigma, fit.Initialization, minSigmaRatio, maxSigmaRatio))
                         {
@@ -195,6 +222,7 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
                 }
             });
 
+            cancellationToken.ThrowIfCancellationRequested();
             LastRefitCount = fitCount;
             LastFailedRefitCount = failedRefits;
             LastNonConvergedRefitCount = nonConvergedRefits;
@@ -204,5 +232,14 @@ namespace StockAnalyzer.Core.Models.Indicators.Volatility
             NullableDecimalConversion.AppendTo(volatility, _values);
             return IndicatorResult.Success(_values);
         }
+    }
+
+    /// <summary>Fit status only. It does not imply that the final bar contains a usable volatility.</summary>
+    public readonly record struct EgarchRunSummary(int RefitCount, int FailedRefitCount, int NonConvergedRefitCount, int UnstableRefitCount)
+    {
+        public bool Warmup => RefitCount == 0;
+        public bool Valid => RefitCount > FailedRefitCount;
+        public bool Converged => RefitCount > 0 && FailedRefitCount == 0 && NonConvergedRefitCount == 0;
+        public bool FallbackUsed => false;
     }
 }

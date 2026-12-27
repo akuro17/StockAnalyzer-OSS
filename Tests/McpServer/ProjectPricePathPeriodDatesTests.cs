@@ -90,6 +90,7 @@ public sealed class ProjectPricePathPeriodDatesTests : IDisposable
     [InlineData("Fft")]
     [InlineData("Ssa")]
     [InlineData("Hmm")]
+    [InlineData("Kalman")]
     public async Task Monthly_FutureDates_AreTheFirstOfEachFollowingMonth(string method)
     {
         JsonElement result = await CallAsync("MN1", method);
@@ -111,6 +112,7 @@ public sealed class ProjectPricePathPeriodDatesTests : IDisposable
     [InlineData("Fft")]
     [InlineData("Ssa")]
     [InlineData("Hmm")]
+    [InlineData("Kalman")]
     public async Task Weekly_FutureDates_AreTheMondayOfEachFollowingWeek(string method)
     {
         JsonElement result = await CallAsync("W1", method);

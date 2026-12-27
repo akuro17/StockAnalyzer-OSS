@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Threading;
 
 namespace StockAnalyzer.Core.MathUtils;
 
@@ -210,6 +211,9 @@ public static class EgarchMath
     /// arch starting-value grid, then runs Nelder-Mead (with restarts) under arch's constraints: β_j ≥ 0, Σβ ≤ 1, ω within ln 10⁴ of the log mean square.
     /// </summary>
     public static EgarchFitResult Fit(ReadOnlySpan<double> returns, int p, int q, Span<double> theta, EgarchFitOptions? options = null)
+        => Fit(returns, p, q, theta, options, CancellationToken.None);
+
+    public static EgarchFitResult Fit(ReadOnlySpan<double> returns, int p, int q, Span<double> theta, EgarchFitOptions? options, CancellationToken cancellationToken)
     {
         if (p < 1 || q < 1)
         {
@@ -226,6 +230,7 @@ public static class EgarchMath
             throw new ArgumentException($"theta must have length {k}.", nameof(theta));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var opts = options ?? EgarchFitOptions.Default;
         if (!TryCreateInitialization(returns, out var init))
         {
@@ -295,6 +300,7 @@ public static class EgarchMath
                         candidate[betaStart + j] = beta / q;
                     }
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     double value = Objective(candidate);
                     if (-value > bestGrid)
                     {
@@ -311,11 +317,12 @@ public static class EgarchMath
         }
 
         var nelderMead = new NelderMeadOptions(opts.MaxIterations, opts.FunctionTolerance, opts.ParameterTolerance);
-        NelderMeadResult run = NelderMeadOptimizer.Minimize(Objective, theta, nelderMead);
+        NelderMeadResult run = NelderMeadOptimizer.Minimize(Objective, theta, nelderMead, cancellationToken);
         for (int restart = 0; restart < opts.MaxRestarts; restart++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             double before = run.Value;
-            run = NelderMeadOptimizer.Minimize(Objective, theta, nelderMead);
+            run = NelderMeadOptimizer.Minimize(Objective, theta, nelderMead, cancellationToken);
             if (before - run.Value <= opts.FunctionTolerance)
             {
                 break;
@@ -379,6 +386,8 @@ public static class EgarchMath
 
             if (!double.IsFinite(ln))
             {
+                // The remaining logical output has not been computed. Never publish stale pooled values.
+                if (!sigma.IsEmpty) sigma.Slice(t, n + 1 - t).Fill(double.NaN);
                 return double.NegativeInfinity;
             }
 

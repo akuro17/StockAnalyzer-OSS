@@ -100,6 +100,21 @@
 
                     <StackPanel Margin="0,0,0,8">
                         <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
+                            <TextBlock Text="{l:Localize McpServer_Field_EnableChartExport}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <ToggleSwitch Grid.Row="1"
+                                          Classes="SettingInput"
+                                          IsChecked="{Binding EnableChartExport}"
+                                          AutomationProperties.AutomationId="McpServerSettings_EnableChartExport"/>
+                        </Grid>
+                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,4"/>
+                        <TextBlock Text="{l:Localize McpServer_Desc_EnableChartExport}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+
+                    <StackPanel Margin="0,0,0,8">
+                        <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
                             <TextBlock Text="{l:Localize McpServer_Field_UseTextOnlyResponse}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                             <ToggleSwitch Grid.Row="1"
                                           Classes="SettingInput"

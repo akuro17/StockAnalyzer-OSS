@@ -16,7 +16,7 @@ using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
-public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IMainVisibleStartTrackable
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -34,6 +34,27 @@ public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedV
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
+    private int _mainVisibleStartBarOffset;
+    private DateTime? _computedAnchorTime;
+
+    [Browsable(false)]
+    [ParameterTag(DrawingParameterTags.Common)]
+    public bool TrackMainVisibleStart { get; set; } = false;
+    [Browsable(false)]
+    [ParameterTag(DrawingParameterTags.Common)]
+    public int MainVisibleStartBarOffset
+    {
+        get => _mainVisibleStartBarOffset;
+        set => _mainVisibleStartBarOffset = DrawingStoredOptions.ClampMainVisibleStartBarOffset(value);
+    }
+    void IMainVisibleStartTrackable.ClearDerivedState()
+    {
+        VwapCurve.Clear();
+        _stdDevCurve.Clear();
+        _computedAnchorTime = null;
+    }
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -112,6 +133,7 @@ public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedV
 
     public void Recalculate(IEnumerable<CoreCandleData> candles)
     {
+        _computedAnchorTime = null;
         if (Points.Count < 1) return;
 
         var anchorTime = Points[0].Time;
@@ -136,7 +158,7 @@ public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedV
                     return;
                 }
 
-                relevantCandles = startIndex == 0 ? list : new CandleListSlice(list, startIndex);
+                relevantCandles = startIndex == 0 ? list : new CandleWindowSlice(list, startIndex);
             }
         }
 
@@ -175,6 +197,69 @@ public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedV
         }
     }
 
+    internal bool RecalculateRangeAndTrim(IReadOnlyList<CoreCandleData> candles, DateTime calcStartTime, DateTime trimFromTime)
+    {
+        VwapCurve.Clear();
+        _stdDevCurve.Clear();
+        _computedAnchorTime = null;
+
+        if (Points.Count < 1 || candles == null || candles.Count == 0 || !IsSortedAscending(candles))
+        {
+            return false;
+        }
+
+        int calcStartIdx = FindFirstIndexAtOrAfter(candles, calcStartTime);
+        if (calcStartIdx < 0)
+        {
+            return false;
+        }
+
+        IReadOnlyList<CoreCandleData> slice = calcStartIdx == 0 ? candles : new CandleWindowSlice(candles, calcStartIdx);
+        DateTime actualCalcStart = candles[calcStartIdx].Timestamp;
+
+        if (!ShowBand1 && !ShowBand2)
+        {
+            VwapCurve = VolumeAnalysis.CalculateAnchoredVwap(slice, PriceSource);
+        }
+        else
+        {
+            var detailed = VolumeAnalysis.CalculateAnchoredVwapWithDeviation(slice, PriceSource);
+            if (VwapCurve.Capacity < detailed.Count) VwapCurve.Capacity = detailed.Count;
+            if (_stdDevCurve.Capacity < detailed.Count) _stdDevCurve.Capacity = detailed.Count;
+            for (int i = 0; i < detailed.Count; i++)
+            {
+                VwapCurve.Add((detailed[i].Time, detailed[i].Vwap));
+                _stdDevCurve.Add(detailed[i].StdDev);
+            }
+        }
+
+        int trimCount = 0;
+        while (trimCount < VwapCurve.Count && VwapCurve[trimCount].Time < trimFromTime)
+        {
+            trimCount++;
+        }
+
+        if (trimCount > 0)
+        {
+            VwapCurve.RemoveRange(0, trimCount);
+            if (_stdDevCurve.Count >= trimCount)
+            {
+                _stdDevCurve.RemoveRange(0, trimCount);
+            }
+        }
+
+        if (VwapCurve.Count < 2)
+        {
+            VwapCurve.Clear();
+            _stdDevCurve.Clear();
+            _computedAnchorTime = null;
+            return false;
+        }
+
+        _computedAnchorTime = actualCalcStart;
+        return true;
+    }
+
     private static bool IsSortedAscending(IReadOnlyList<CoreCandleData> list)
     {
         for (int i = 1; i < list.Count; i++)
@@ -203,30 +288,6 @@ public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedV
             }
         }
         return result;
-    }
-
-    private sealed class CandleListSlice : IReadOnlyList<CoreCandleData>
-    {
-        private readonly IReadOnlyList<CoreCandleData> _source;
-        private readonly int _offset;
-
-        public CandleListSlice(IReadOnlyList<CoreCandleData> source, int offset)
-        {
-            _source = source;
-            _offset = offset;
-            Count = source.Count - offset;
-        }
-
-        public int Count { get; }
-
-        public CoreCandleData this[int index] => _source[_offset + index];
-
-        public IEnumerator<CoreCandleData> GetEnumerator()
-        {
-            for (int i = 0; i < Count; i++) yield return _source[_offset + i];
-        }
-
-        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
@@ -430,6 +491,6 @@ public class AnchoredVwapObject : IChartObject, IDisposable, IDrawingCalculatedV
         int matchedIndex = AnchoredVwapValues.MatchedIndex(VwapCurve, timestamp);
         decimal? stdDev = (ShowBand1 || ShowBand2) && _stdDevCurve.Count == VwapCurve.Count ? _stdDevCurve[matchedIndex] : null;
 
-        return AnchoredVwapValues.Calculate(Points[0].Time, VwapCurve[matchedIndex].Price, stdDev, ShowBand1, Band1Multiplier, ShowBand2, Band2Multiplier, color);
+        return AnchoredVwapValues.Calculate(_computedAnchorTime ?? Points[0].Time, VwapCurve[matchedIndex].Price, stdDev, ShowBand1, Band1Multiplier, ShowBand2, Band2Multiplier, color);
     }
 }

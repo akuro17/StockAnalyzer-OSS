@@ -79,6 +79,10 @@ public readonly record struct HoughChannel(
     double RelativePosition
 )
 {
+    /// <summary>The engine's channel quality score; not the relative price position.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double QualityScore => RelativePosition;
+
     /// <summary>Neutral price position (percent) reported when the channel has no measurable width.</summary>
     public const decimal NeutralPositionPercent = 50m;
 
@@ -134,4 +138,15 @@ public record HoughTransformResult(
         Array.Empty<HoughDetectedLine>(),
         Array.Empty<HoughChannel>(),
         0, 0, 0);
+}
+
+
+/// <summary>Distinguishes invalid input from a completed vote with no published peaks.</summary>
+public readonly record struct HoughDetectionDetails(
+    HoughTransformResult Result, bool IsValid, bool IsDegenerate, bool FallbackUsed)
+{
+    internal static HoughDetectionDetails FromResult(HoughTransformResult result) =>
+        ReferenceEquals(result, HoughTransformResult.Empty)
+            ? new(result, false, true, false)
+            : new(result, true, false, false);
 }

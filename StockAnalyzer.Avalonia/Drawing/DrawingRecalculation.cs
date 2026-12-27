@@ -18,6 +18,7 @@ public static class DrawingRecalculation
     /// </summary>
     public static void AfterMoveFrame(IChartObject obj, IReadOnlyList<CoreCandleData> candles)
     {
+        if (DrawingPinPolicy.IsViewport(obj) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return;
         if (obj is StockAnalyzer.Avalonia.Drawing.Objects.SsaAnomalyHighlightObject ssaAnomaly)
         {
             ssaAnomaly.Recalculate(candles);
@@ -43,7 +44,7 @@ public static class DrawingRecalculation
     /// </summary>
     public static void AfterMoveCompleted(IChartObject obj, DrawingCalculationContext context)
     {
-        if (context.Candles == null) return;
+        if (context.Candles == null || DrawingPinPolicy.IsViewport(obj) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return;
 
         if (obj is StockAnalyzer.Avalonia.Drawing.Objects.HarmonicPatternObject harmonic)
         {
@@ -70,7 +71,7 @@ public static class DrawingRecalculation
     /// </summary>
     public static bool SnapRangeAfterEdit(IChartObject? obj, IReadOnlyList<CoreCandleData>? candles, RangeSnapKind kind, int draggedPointIndex = -1)
     {
-        return obj is IPeriodSnappedRange snapped && candles != null && candles.Count > 0 && snapped.SnapToPeriod(candles, kind, draggedPointIndex);
+        return obj is IPeriodSnappedRange snapped && !DrawingPinPolicy.IsViewport(obj) && !DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj) && candles != null && candles.Count > 0 && snapped.SnapToPeriod(candles, kind, draggedPointIndex);
     }
 
     /// <summary>

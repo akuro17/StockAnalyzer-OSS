@@ -46,6 +46,11 @@ public class PatternFlagHistoryConvergenceTests
         {
             CoreCandleData[] whole = SyntheticBars.SeededRandomWalk(seed, WholeSeriesBars, StartPrice)
                 .Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
+            if (type == IndicatorType.CupHandle)
+            {
+                var tailPattern = StockAnalyzer.Core.Tests.OhlcvExpansion.CupHandleTests.Positive(whole[^61].Timestamp);
+                Array.Copy(tailPattern, 0, whole, whole.Length - tailPattern.Length, tailPattern.Length);
+            }
             CoreCandleData[] tail = whole.Skip(WholeSeriesBars - LoadedBars).ToArray();
 
             IReadOnlyList<CoreCandleData> wholeInput = IndicatorTimeframePolicy.RequiresCanonicalDaily(type)

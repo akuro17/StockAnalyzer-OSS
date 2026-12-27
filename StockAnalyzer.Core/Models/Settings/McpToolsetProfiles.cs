@@ -11,6 +11,7 @@ namespace StockAnalyzer.Core.Models.Settings;
 public static class McpToolsetProfiles
 {
     public const string EnableDiscussionToken = "--enable-discussion";
+    public const string EnableChartExportToken = "--enable-chart-export";
     public const string ToolsetToken = "--toolset";
     public const string ResponseFormatToken = "--response-format";
     public const string DualResponseFormat = "dual";

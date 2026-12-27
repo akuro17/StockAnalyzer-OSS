@@ -41,12 +41,13 @@ public class IndicatorNameTrimConsistencyTests
         var template = CatalogRowTemplate.Match(xaml);
         Assert.True(template.Success, $"{view}: could not locate the indicator catalog row DataTemplate.");
 
+        var secondLine = view == "IndicatorSettingsWindow.axaml" ? "CatalogCaption" : "DisplayName";
         var rowLines = TextBlockElement.Matches(template.Groups[1].Value)
             .Select(m => m.Value)
-            .Where(tb => tb.Contains("Text=\"{Binding ShortName}\"") || tb.Contains("Text=\"{Binding DisplayName}\""))
+            .Where(tb => tb.Contains("Text=\"{Binding ShortName}\"") || tb.Contains($"Text=\"{{Binding {secondLine}}}\""))
             .ToList();
 
-        Assert.True(rowLines.Count >= 2, $"{view}: expected the catalog row template's ShortName+DisplayName TextBlocks, found {rowLines.Count}.");
+        Assert.True(rowLines.Count >= 2, $"{view}: expected the catalog row template's ShortName+{secondLine} TextBlocks, found {rowLines.Count}.");
 
         foreach (var tb in rowLines)
         {

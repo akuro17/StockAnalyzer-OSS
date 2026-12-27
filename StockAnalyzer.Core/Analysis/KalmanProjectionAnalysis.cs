@@ -58,6 +58,8 @@ public static class KalmanProjectionAnalysis
 {
     /// <summary>Lower bound applied to the process and measurement noise.</summary>
     public const decimal MinNoise = 0.00001m;
+    public const decimal DefaultProcessNoise = 0.01m;
+    public const decimal DefaultMeasurementNoise = 0.1m;
 
     public const int MinForecastHorizon = 1;
     public const int MaxForecastHorizon = 100;

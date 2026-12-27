@@ -673,7 +673,8 @@ public partial class IndicatorRegistrationViewModel : ViewModelBase, IDisposable
             var searchText = SearchText.Trim();
             filtered = filtered.Where(item =>
                 item.DisplayName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
-                item.ShortName.Contains(searchText, StringComparison.OrdinalIgnoreCase));
+                item.ShortName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
+                IndicatorMethodDiscovery.Matches(item, searchText));
         }
 
         List<ScreenerCatalogItem> results;

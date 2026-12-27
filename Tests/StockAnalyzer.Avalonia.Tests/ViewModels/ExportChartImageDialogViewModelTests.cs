@@ -24,11 +24,13 @@ using StockAnalyzer.Core.Models.Export;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Theme;
 using Xunit;
 
 namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
+[Collection("LocalizationSharedState")]
 public class ExportChartImageDialogViewModelTests
 {
     // Default Japanese company name ("Toyota Motor") for dialog view-model tests.
@@ -1215,42 +1217,280 @@ public class ExportChartImageDialogViewModelTests
         }
     }
 
-    [Fact]
-    public async Task SaveCommand_JpegWithTransparentChecked_PassesFalseTransparentOptionToService()
-    {
-        ChartImageExportOptions? capturedOptions = null;
-        var mockExport = new Mock<IChartImageExportService>();
-        mockExport
-            .Setup(s => s.RenderChartImageAsync(
-                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
-                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
-                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
-                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>()))
-            .Callback<ChartDataSnapshot, ChartLayoutContext, ICoordinateTransform, ChartImageExportOptions, IThemeManager, ChartObjectManager, IChartRenderer, IChartRenderConfig, ChartType, RulerRenderer, ChartImageMetadata>(
-                (_, _, _, opts, _, _, _, _, _, _, _) => capturedOptions = opts)
-            .ReturnsAsync(new byte[] { 0xFF, 0xD8, 0xFF });
-        mockExport.Setup(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>())).ReturnsAsync(true);
+    private const string JpegRefusalKey = "Dialog_ExportChartImage_JpegTransparencyRefused";
+    private static string ExpectedJpegRefusal => LocalizationManager.Instance.TryGet(JpegRefusalKey, out var message)
+        ? message : "JPEG does not support a transparent background. Select PNG or WebP.";
 
-        var settingsManager = new FakeChartSettingsManager();
-        var dir = Path.Combine(Path.GetTempPath(), $"vm_jpeg_guard_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
+    [Theory]
+    [InlineData(ChartExportTargetMode.FullChart, false)]
+    [InlineData(ChartExportTargetMode.FullChart, true)]
+    [InlineData(ChartExportTargetMode.SelectedIndicator, false)]
+    [InlineData(ChartExportTargetMode.SelectedIndicator, true)]
+    [InlineData(ChartExportTargetMode.AllActiveIndicators, false)]
+    [InlineData(ChartExportTargetMode.AllActiveIndicators, true)]
+    public async Task SaveCommand_JpegWithTransparentChecked_RefusesBeforeRender(
+        ChartExportTargetMode mode, bool typed)
+    {
+        using var work = Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create($"jpeg_{mode}_{typed}");
+        var settings = new FakeChartSettingsManager();
+        var dialog = new Mock<IDialogService>();
+        var indicators = new Mock<IIndicatorImageExportService>();
+        var (vm, export) = CreateIr03SaveSut(settings, dialog.Object, withIndicator: true, indicatorOverride: indicators);
+        using var sut = vm;
+        sut.SaveDirectory = work.DirectoryPath;
+        sut.FileName = "requested";
+        sut.SelectedTargetMode = mode;
+        sut.ExportUsingCurrentChartType = typed;
+        sut.SelectedFormat = ImageExportFormat.Png;
+        sut.UseTransparentBackground = true;
+        sut.SelectedFormat = ImageExportFormat.Jpeg;
+        bool closed = false;
+        sut.RequestClose = _ => closed = true;
+        string reason = ExpectedJpegRefusal;
+        Assert.Contains("JPEG", reason);
+        Assert.NotEqual(reason, sut.DisplayStatusMessage);
+        bool notified = false;
+        sut.PropertyChanged += (_, e) => notified |= e.PropertyName == nameof(sut.DisplayStatusMessage);
+        var generatedAt = DateTime.Now;
+        var paths = mode == ChartExportTargetMode.AllActiveIndicators
+            ? ChartExportFileNameGenerator.ResolveGuiUniqueFileNames(sut.AvailableIndicators.Select(ind =>
+                ChartExportFileNameGenerator.GenerateStandaloneIndicatorFileName(
+                    sut.Symbol, sut.CompanyName, ind.DisplayName, generatedAt, sut.SelectedFormat)).ToArray())
+                .Select(name => Path.Combine(sut.SaveDirectory, name)).ToArray()
+            : new[] { sut.FilePath };
+        Assert.NotEmpty(paths);
+        Assert.Empty(Directory.GetFileSystemEntries(work.DirectoryPath));
+        await sut.SaveCommand.ExecuteAsync(null);
+        Assert.True(notified);
+        Assert.Equal(reason, sut.DisplayStatusMessage);
+        Assert.Empty(Directory.GetFileSystemEntries(work.DirectoryPath));
+
+        using var bitmap = new SkiaSharp.SKBitmap(1, 1);
+        using var jpeg = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 90);
+        var bytes = jpeg.ToArray();
+        foreach (var path in paths)
+            File.WriteAllBytes(path, bytes);
+        var modified = paths.ToDictionary(path => path, File.GetLastWriteTimeUtc);
+        await sut.SaveCommand.ExecuteAsync(null);
+        Assert.Equal(reason, sut.DisplayStatusMessage);
+        Assert.Equal(paths.Order(StringComparer.Ordinal), Directory.GetFileSystemEntries(work.DirectoryPath).Order(StringComparer.Ordinal));
+        foreach (var path in paths)
+        {
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.Equal(modified[path], File.GetLastWriteTimeUtc(path));
+        }
+        Assert.False(closed);
+        Assert.False(sut.IsExporting);
+        Assert.Equal(0, settings.UpdateCount);
+        dialog.Verify(d => d.ShowConfirmationAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        Assert.DoesNotContain(export.Invocations, i => i.Method.Name is
+            nameof(IChartImageExportService.RenderChartImageAsync) or nameof(IChartImageExportService.ExportToFileAsync));
+        Assert.DoesNotContain(indicators.Invocations, i =>
+            i.Method.Name == nameof(IIndicatorImageExportService.ExportIndicatorsToDirectoryAsync));
+        indicators.Verify(s => s.RenderSingleIndicatorImageAsync(
+            It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+            It.IsAny<CoreIndicatorSettings>(), It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(),
+            It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(), It.IsAny<ChartImageMetadata>(),
+            null, It.IsAny<CancellationToken>()), Times.Never);
+
+        sut.StatusMessage = "Preview failed";
+        Assert.Equal(reason, sut.DisplayStatusMessage);
+        sut.SelectedFormat = ImageExportFormat.Webp;
+        Assert.NotEqual(reason, sut.DisplayStatusMessage);
+        Assert.True(sut.UseTransparentBackground);
+    }
+
+    [Theory]
+    [InlineData(ImageExportFormat.Png, false)]
+    [InlineData(ImageExportFormat.Png, true)]
+    [InlineData(ImageExportFormat.Webp, false)]
+    [InlineData(ImageExportFormat.Webp, true)]
+    [InlineData(ImageExportFormat.Jpeg, false)]
+    public async Task SaveCommand_AfterRefusal_SavesCompatibleOptions(ImageExportFormat format, bool transparent)
+    {
+        var (vm, export, _, _) = CreateSut();
+        using var sut = vm;
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = Guid.NewGuid().ToString("N");
+        sut.UseTransparentBackground = true;
+        sut.SelectedFormat = ImageExportFormat.Jpeg;
+        await sut.SaveCommand.ExecuteAsync(null);
+        Assert.Equal(ExpectedJpegRefusal, sut.DisplayStatusMessage);
+        sut.SelectedFormat = ImageExportFormat.Png;
+        sut.UseTransparentBackground = transparent;
+        sut.SelectedFormat = format;
+        sut.ExportUsingCurrentChartType = format == ImageExportFormat.Jpeg;
+        await sut.SaveCommand.ExecuteAsync(null);
+        export.Verify(s => s.RenderChartImageAsync(
+            It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+            It.Is<ChartImageExportOptions>(o => o.Format == format && o.UseTransparentBackground == transparent),
+            It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(), It.IsAny<IChartRenderer>(),
+            It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(), It.IsAny<RulerRenderer>(),
+            It.IsAny<ChartImageMetadata>()), Times.Once);
+        export.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RestoredTransparentJpeg_RefusesBeforeDestinationAndSurvivesPreviewFailure()
+    {
+        var settings = new FakeChartSettingsManager();
+        await settings.UpdateAsync(new GlobalChartSettings
+        {
+            ExportImageFormat = ImageExportFormat.Jpeg,
+            ExportExtension = new ChartExportExtensionSettings { UseTransparentBackground = true }
+        });
+        using var sut = CreatePersistenceSut(settings);
+        await sut.InitializeAsync();
+        Assert.True(sut.UseTransparentBackground);
+        Assert.Equal(ImageExportFormat.Jpeg, sut.SelectedFormat);
+        sut.FileName = "../escape";
+        await sut.SaveCommand.ExecuteAsync(null);
+        Assert.Equal(ExpectedJpegRefusal, sut.DisplayStatusMessage);
+        sut.IncludeVisualHeader = !sut.IncludeVisualHeader;
+        await WaitForPreviewIdleAsync(sut);
+        Assert.True(sut.HasPreviewError);
+        Assert.Equal(ExpectedJpegRefusal, sut.DisplayStatusMessage);
+        Assert.Equal(1, settings.UpdateCount);
+    }
+
+    [Fact]
+    public async Task SaveCommand_TransparentJpegWithoutLocaleKey_ShowsEnglishReason()
+    {
+        using var work = Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create("missing_locale");
+        var locale = LocalizationManager.Instance;
+        var previous = locale.CurrentLanguage;
+        var (vm, _, _, _) = CreateSut();
+        using var sut = vm;
+        sut.UseTransparentBackground = true;
+        sut.SelectedFormat = ImageExportFormat.Jpeg;
         try
         {
-            using var sut = CreatePersistenceSut(settingsManager, mockExportOverride: mockExport);
-            sut.SaveDirectory = dir;
-            sut.FileName = "jpeg_guard_test";
-            sut.UseTransparentBackground = true;
-            sut.SelectedFormat = ImageExportFormat.Jpeg;
-            sut.RequestClose = _ => { };
-
+            await File.WriteAllTextAsync(Path.Combine(work.DirectoryPath, "zz.json"), "{}");
+            locale.Initialize("zz", work.DirectoryPath);
+            Assert.False(locale.ContainsKey(JpegRefusalKey));
             await sut.SaveCommand.ExecuteAsync(null);
-
-            Assert.NotNull(capturedOptions);
-            Assert.False(capturedOptions!.UseTransparentBackground);
+            Assert.Equal("JPEG does not support a transparent background. Select PNG or WebP.", sut.DisplayStatusMessage);
         }
         finally
         {
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            locale.Initialize(previous);
+        }
+    }
+
+    // The sealed scene builder has no injectable pause before conversion. Keep the
+    // private gate lookup here so no test hook is needed in the production API.
+    private static SemaphoreSlim GetPreparationGate(ExportChartImageDialogViewModel dialog)
+    {
+        var field = typeof(ExportChartImageDialogViewModel).GetField("_prepareGate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        return Assert.IsType<SemaphoreSlim>(field.GetValue(dialog));
+    }
+
+    [Fact]
+    public async Task SaveCommand_TransparencyEnabledWhilePreparing_RefusesBeforeOverwritePrompt()
+    {
+        using var work = Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create("jpeg_prepare");
+        using var owner = new StockAnalyzer.Avalonia.ViewModels.ChartViewModel();
+        using var budget = new ResourceBudgetCoordinator();
+        var source = Tests.Services.SingleChartSceneBuilderTests.Create(owner, budget);
+        var (vm, _, dialog, _) = CreateSut(switchable: true, singleSource: source);
+        using var sut = vm;
+        var gate = GetPreparationGate(sut);
+        Assert.True(await gate.WaitAsync(ExportWaitTimeout));
+        Task saving;
+        try
+        {
+            sut.SaveDirectory = work.DirectoryPath;
+            sut.FileName = "converted";
+            sut.SelectedFormat = ImageExportFormat.Jpeg;
+            sut.SelectedChartTypeOption = sut.AvailableChartTypes.Single(t => t.Value == ChartType.HeikinAshi);
+            File.WriteAllBytes(sut.FilePath, Array.Empty<byte>());
+            saving = sut.SaveCommand.ExecuteAsync(null);
+            Assert.False(saving.IsCompleted);
+            sut.UseTransparentBackground = true;
+        }
+        finally
+        {
+            gate.Release();
+        }
+        await saving;
+        Assert.Equal(ExpectedJpegRefusal, sut.DisplayStatusMessage);
+        dialog.Verify(d => d.ShowConfirmationAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        Assert.False(sut.IsExporting);
+        Assert.True(sut.CanSelectChartType);
+        Assert.Empty(File.ReadAllBytes(sut.FilePath));
+    }
+
+    [Fact]
+    public async Task SaveCommand_TransparencyEnabledWhileConfirmingOverwrite_RefusesBeforeRender()
+    {
+        using var work = Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create("jpeg_confirm");
+        var (vm, export, dialog, _) = CreateSut();
+        using var sut = vm;
+        sut.SaveDirectory = work.DirectoryPath;
+        sut.FileName = "existing";
+        sut.SelectedFormat = ImageExportFormat.Jpeg;
+        File.WriteAllBytes(sut.FilePath, Array.Empty<byte>());
+        var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Setup(d => d.ShowConfirmationAsync(It.IsAny<string>(), It.IsAny<string>())).Returns(confirmation.Task);
+        var saving = sut.SaveCommand.ExecuteAsync(null);
+        dialog.Verify(d => d.ShowConfirmationAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        sut.UseTransparentBackground = true;
+        confirmation.SetResult(true);
+        await saving;
+        Assert.Equal(ExpectedJpegRefusal, sut.DisplayStatusMessage);
+        Assert.False(sut.IsExporting);
+        Assert.DoesNotContain(export.Invocations, i => i.Method.Name is
+            nameof(IChartImageExportService.RenderChartImageAsync) or nameof(IChartImageExportService.ExportToFileAsync));
+        Assert.Empty(File.ReadAllBytes(sut.FilePath));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SaveCommand_TransparencyEnabledDuringJpegRender_StopsBeforeWrite(
+        bool changeLanguage, bool replaceWithSameText)
+    {
+        using var work = Tests.Services.ChartImageExportServiceTests.Ir03Directory.Create("late_jpeg");
+        var settings = new FakeChartSettingsManager();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (vm, export) = CreateIr03SaveSut(settings, Mock.Of<IDialogService>(), beforeRender: () => gate.Task);
+        using var sut = vm;
+        sut.SaveDirectory = work.DirectoryPath;
+        sut.FileName = "late";
+        sut.SelectedFormat = ImageExportFormat.Jpeg;
+        var locale = LocalizationManager.Instance;
+        var previous = locale.CurrentLanguage;
+        try
+        {
+            var saving = sut.SaveCommand.ExecuteAsync(null);
+            Assert.True(sut.IsExporting);
+            var initialStatus = sut.StatusMessage;
+            Assert.NotEmpty(initialStatus);
+            if (changeLanguage)
+            {
+                locale.Initialize(previous == "ja" ? "en" : "ja");
+                Assert.NotEqual(initialStatus, locale.Get("Dialog_ExportChartImage_Exporting"));
+            }
+            if (replaceWithSameText)
+                sut.StatusMessage = initialStatus;
+            sut.UseTransparentBackground = true;
+            gate.SetResult();
+            await saving;
+            Assert.False(sut.IsExporting);
+            Assert.Equal(ExpectedJpegRefusal, sut.DisplayStatusMessage);
+            export.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()), Times.Never);
+            Assert.Equal(0, settings.UpdateCount);
+            sut.UseTransparentBackground = false;
+            Assert.Equal(replaceWithSameText ? initialStatus : string.Empty, sut.DisplayStatusMessage);
+        }
+        finally
+        {
+            gate.TrySetCanceled();
+            if (changeLanguage)
+                locale.Initialize(previous);
         }
     }
 
@@ -1522,7 +1762,8 @@ public class ExportChartImageDialogViewModelTests
     }
     private static (ExportChartImageDialogViewModel Vm, Mock<IChartImageExportService> Export) CreateIr03SaveSut(
         IChartSettingsManager settings, IDialogService dialog, bool withIndicator = false,
-        Func<Task>? beforeRender = null, Func<Task>? afterWrite = null)
+        Func<Task>? beforeRender = null, Func<Task>? afterWrite = null,
+        Mock<IIndicatorImageExportService>? indicatorOverride = null)
     {
         var f = StockAnalyzer.Avalonia.Tests.Services.ChartImageExportServiceTests.CreateIr03Fixture(withIndicator);
         var actual = new ChartImageExportService();
@@ -1556,7 +1797,7 @@ public class ExportChartImageDialogViewModelTests
                 It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>(), It.IsAny<int>()))
             .ReturnsAsync(Array.Empty<byte>());
         // The real indicator service calculates its image, but preview requests return no bytes here.
-        var indicator = new Mock<IIndicatorImageExportService>();
+        var indicator = indicatorOverride ?? new Mock<IIndicatorImageExportService>();
         indicator.Setup(s => s.RenderSingleIndicatorImageAsync(
                 It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
                 It.IsAny<CoreIndicatorSettings>(), It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(),
@@ -1703,6 +1944,71 @@ public class ExportChartImageDialogViewModelTests
         }
     }
 
+    private static TaskCompletionSource<byte[]> HoldSaveRender(Mock<IChartImageExportService> export)
+    {
+        var gate = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        export.Setup(s => s.RenderChartImageAsync(
+            It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+            It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+            It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+            It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>())).Returns(gate.Task);
+        return gate;
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task ExportProgress_StaleRender_ClearsOnlyOwnedStatus(bool changeFormat, bool replaceStatus)
+    {
+        var (vm, export, _, _) = CreateSut();
+        using var sut = vm;
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = Guid.NewGuid().ToString("N");
+        var render = HoldSaveRender(export);
+        var saving = sut.SaveCommand.ExecuteAsync(null);
+        Assert.True(sut.IsExporting);
+        Assert.NotEmpty(sut.DisplayStatusMessage);
+        if (changeFormat)
+            sut.SelectedFormat = ImageExportFormat.Webp;
+        else
+            sut.SelectedTargetMode = ChartExportTargetMode.AllActiveIndicators;
+        const string replacement = "Preview failed";
+        if (replaceStatus)
+            sut.StatusMessage = replacement;
+        render.SetResult(CreateValidPngBytes());
+        await saving;
+        Assert.False(sut.IsExporting);
+        Assert.Equal(replaceStatus ? replacement : string.Empty, sut.DisplayStatusMessage);
+        Assert.True(sut.SaveCommand.CanExecute(null));
+        export.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExportProgress_SupersededCancellation_DoesNotReplaceNewerStatus()
+    {
+        var (vm, export, _, _) = CreateSut();
+        using var sut = vm;
+        sut.SaveDirectory = Path.GetTempPath();
+        sut.FileName = Guid.NewGuid().ToString("N");
+        var firstRender = HoldSaveRender(export);
+        var first = sut.SaveCommand.ExecuteAsync(null);
+        var secondRender = HoldSaveRender(export);
+        // Direct invocation deliberately bypasses the button's CanExecute guard.
+        var second = sut.SaveCommand.ExecuteAsync(null);
+        var progress = sut.DisplayStatusMessage;
+        Assert.NotEmpty(progress);
+        firstRender.SetCanceled();
+        await first;
+        Assert.True(sut.IsExporting);
+        Assert.Equal(progress, sut.DisplayStatusMessage);
+        secondRender.SetCanceled();
+        await second;
+        Assert.False(sut.IsExporting);
+        Assert.Equal(LocalizationManager.Instance.Get("Dialog_ExportChartImage_SaveCancelled"), sut.DisplayStatusMessage);
+        export.Verify(s => s.ExportToFileAsync(It.IsAny<string>(), It.IsAny<byte[]>()), Times.Never);
+    }
+
     [Fact]
     public async Task Ir03_RepeatedUiCommandAttempt_IsDisabledWhileFirstSaveIsInFlight()
     {
@@ -1772,6 +2078,303 @@ public class ExportChartImageDialogViewModelTests
             vm.CustomWidth = 800;
             vm.CustomHeight = 483;
             Assert.Equal((800, 483, 1f), vm.CalculateOutputDimensions());
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task CurrentChartTypeToggle_Candlestick_EnablesToggleAndSavesViaOriginalChart()
+    {
+        var (visualVm, _, _, _) = CreateSut();
+        var visualWindow = new StockAnalyzer.Avalonia.Views.Dialogs.ExportChartImageView { DataContext = visualVm };
+        try
+        {
+            visualWindow.Show();
+            visualWindow.UpdateLayout();
+            var checkBox = visualWindow.GetVisualDescendants().OfType<CheckBox>()
+                .Single(c => string.Equals(c.Content?.ToString(),
+                    LocalizationManager.Instance.Get("Dialog_ExportChartImage_UseCurrentChartType"),
+                    StringComparison.Ordinal));
+            Assert.True(visualVm.CanToggleCurrentChartType);
+            Assert.True(checkBox.IsEnabled);
+        }
+        finally { visualWindow.Close(); }
+
+        var (candlestickVm, exportMock, _, _) = CreateSut();
+        exportMock.Setup(s => s.RenderChartPreviewAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>(), It.IsAny<int>()))
+            .ReturnsAsync(() => CreateValidPngBytes());
+
+        string outputDir = Path.Combine(Path.GetTempPath(), "sa_typed_cs_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outputDir);
+        using (candlestickVm)
+        {
+            try
+            {
+                Assert.True(candlestickVm.CanToggleCurrentChartType);
+                Assert.Empty(candlestickVm.TypedExportNotice);
+
+                candlestickVm.SaveDirectory = outputDir;
+                candlestickVm.FileName = "candlestick_current";
+                candlestickVm.ExportUsingCurrentChartType = true;
+
+                await WaitForPreviewIdleAsync(candlestickVm);
+
+                Assert.NotNull(candlestickVm.PreviewImage);
+                Assert.False(candlestickVm.HasPreviewError);
+                Assert.Empty(candlestickVm.PreviewErrorMessage);
+                Assert.Empty(candlestickVm.TypedExportNotice);
+                Assert.Equal(ChartType.Candlestick, candlestickVm.SelectedChartTypeOption?.Value);
+
+                await candlestickVm.SaveCommand.ExecuteAsync(null);
+                exportMock.Verify(s => s.ExportToFileAsync(candlestickVm.FilePath, It.IsAny<byte[]>()), Times.Once());
+            }
+            finally
+            {
+                if (Directory.Exists(outputDir)) Directory.Delete(outputDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CurrentChartTypeToggle_RenkoWithActiveIndicatorOrMissingBudget_FallsBackAndSaves_WhileStaleRefusesWithOverlay()
+    {
+        global::Avalonia.Skia.SkiaPlatform.Initialize();
+        var day = new DateTime(2024, 1, 1);
+        var rawBars = new[] { 100m, 120m, 104m, 125m }
+            .Select((p, i) => new CoreCandleData(day.AddDays(i), p, p, p, p, 10))
+            .ToArray();
+        var strategyParams = new StockAnalyzer.Core.Strategies.ChartStrategyParameters(
+            ChartSizingMode.Fixed, 5m, 14, 1m, 1m, RenkoReversal: 2);
+        var strategyResult = new StockAnalyzer.Core.Strategies.RenkoChartStrategy().Calculate(rawBars, strategyParams);
+        var adapter = Assert.IsType<StockAnalyzer.ZeroAllocation.ChartSegmentAdapter>(strategyResult.Adapter);
+        var bricks = new CoreCandleData[adapter.Count];
+        for (int i = 0; i < adapter.Count; i++)
+        {
+            bricks[i] = new CoreCandleData(
+                adapter.Timestamps.Span[i],
+                adapter.Opens.Span[i],
+                adapter.Highs.Span[i],
+                adapter.Lows.Span[i],
+                adapter.Closes.Span[i],
+                adapter.Volumes.Span[i]);
+        }
+
+        bool isCurrent = true;
+        var spec = StockAnalyzer.Core.Rendering.ChartTypeRenderContract.Resolve(
+            ChartType.Renko,
+            new StockAnalyzer.Core.Rendering.ChartTypeParameterOverrides(Reversal: 2),
+            new GlobalChartSettings { RenkoSizingMode = ChartSizingMode.Fixed, RenkoBrickSize = 5m });
+        var generation = new TypedChartExportGeneration(spec, rawBars)
+        {
+            EffectiveSize = strategyResult.EffectiveSize,
+            Adapter = adapter,
+            SourceIdentity = rawBars,
+            CanPublish = () => isCurrent,
+        };
+        var activeIndicator = new CoreIndicatorSettings { Id = "sma-1", DisplayName = "SMA(20)", IsEnabled = true };
+        var snapshot = new ChartDataSnapshot(
+            candles: bricks,
+            symbol: "RENKO",
+            timeframe: "Daily",
+            indicatorResults: null,
+            indicatorSettings: new[] { activeIndicator },
+            startIndex: 0,
+            count: bricks.Length,
+            allPnfCandles: bricks,
+            chartType: ChartType.Renko,
+            visibleCandleCount: bricks.Length,
+            priceScale: PriceScaleType.Linear,
+            typedExportGeneration: generation);
+
+        var bounds = new Rect(0, 0, 800, 600);
+        var layout = ChartLayoutService.CreateLayout(bounds, ChartType.Renko);
+        var transform = ChartExportTransformHelper.CreateExportTransform(
+            layout, snapshot, ChartType.Renko, rawBars, false, true, PriceScaleType.Linear);
+        var themeManager = new ThemeManager();
+        var profile = ChartTypeProfileRegistry.Get(ChartType.Renko);
+        var config = profile.CreateRenderConfig(
+            Mock.Of<IChartRenderSettings>(s =>
+                s.ChartType == ChartType.Renko &&
+                s.ThemeManager == themeManager &&
+                s.EffectiveRenkoBrickSize == 5m),
+            125m, 0, bricks.Length, new StockAnalyzer.Core.Models.Point(0, 0), transform, 1.0);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 100_000_000);
+        var exportService = new ChartImageExportService();
+        string outputDir = Path.Combine(Path.GetTempPath(), "sa_typed_fallback_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outputDir);
+        try
+        {
+            // Fallback with active indicators (IncludeIndicators = true by default) and no injected budget
+            using (var noBudgetVm = new ExportChartImageDialogViewModel(
+                snapshot, layout, transform, new ChartObjectManager(), profile.CreateRenderer(),
+                config, ChartType.Renko, new RulerRenderer(), themeManager, exportService,
+                new Mock<IDialogService>().Object, symbol: "RENKO", timeframe: "Daily"))
+            {
+                noBudgetVm.SaveDirectory = outputDir;
+                noBudgetVm.FileName = "renko_fallback_nobudget";
+                noBudgetVm.SelectedSizeMode = ChartExportSizeMode.CurrentWindow;
+                noBudgetVm.SelectedFormat = ImageExportFormat.Png;
+                noBudgetVm.IncludeVisualHeader = false;
+                noBudgetVm.EmbedFileMetadata = false;
+                noBudgetVm.ExportUsingCurrentChartType = true;
+
+                await WaitForPreviewIdleAsync(noBudgetVm);
+                Assert.NotNull(noBudgetVm.PreviewImage);
+                Assert.False(noBudgetVm.HasPreviewError);
+                Assert.Empty(noBudgetVm.TypedExportNotice);
+
+                await noBudgetVm.SaveCommand.ExecuteAsync(null);
+                Assert.True(File.Exists(noBudgetVm.FilePath), noBudgetVm.StatusMessage);
+            }
+
+            // Fallback with injected budget + indicators enabled, then typed PNG when indicators disabled, then stale refusal overlay
+            using var renkoVm = new ExportChartImageDialogViewModel(
+                snapshot, layout, transform, new ChartObjectManager(), profile.CreateRenderer(),
+                config, ChartType.Renko, new RulerRenderer(), themeManager, exportService,
+                new Mock<IDialogService>().Object, symbol: "RENKO", timeframe: "Daily",
+                typedResourceBudget: budget);
+            renkoVm.SaveDirectory = outputDir;
+            renkoVm.FileName = "renko_with_indicators";
+            renkoVm.SelectedSizeMode = ChartExportSizeMode.CurrentWindow;
+            renkoVm.SelectedFormat = ImageExportFormat.Png;
+            renkoVm.IncludeVisualHeader = false;
+            renkoVm.EmbedFileMetadata = false;
+            renkoVm.ExportUsingCurrentChartType = true;
+
+            await WaitForPreviewIdleAsync(renkoVm);
+            Assert.NotNull(renkoVm.PreviewImage);
+            Assert.False(renkoVm.HasPreviewError);
+            Assert.Empty(renkoVm.PreviewErrorMessage);
+
+            await renkoVm.SaveCommand.ExecuteAsync(null);
+            Assert.True(File.Exists(renkoVm.FilePath), renkoVm.StatusMessage);
+
+            renkoVm.FileName = "renko_typed_clean";
+            renkoVm.IncludeIndicators = false;
+            await WaitForPreviewIdleAsync(renkoVm);
+            Assert.NotNull(renkoVm.PreviewImage);
+            Assert.False(renkoVm.HasPreviewError);
+
+            await renkoVm.SaveCommand.ExecuteAsync(null);
+            Assert.True(File.Exists(renkoVm.FilePath), renkoVm.StatusMessage);
+
+            isCurrent = false;
+            renkoVm.FileName = "renko_stale";
+            renkoVm.IncludeCrosshair = true;
+            await WaitForPreviewIdleAsync(renkoVm);
+            Assert.Null(renkoVm.PreviewImage);
+            Assert.True(renkoVm.HasPreviewError);
+            Assert.NotEmpty(renkoVm.PreviewErrorMessage);
+            Assert.Equal(renkoVm.PreviewErrorMessage, renkoVm.StatusMessage);
+
+            await renkoVm.SaveCommand.ExecuteAsync(null);
+            Assert.False(File.Exists(renkoVm.FilePath));
+        }
+        finally
+        {
+            if (Directory.Exists(outputDir)) Directory.Delete(outputDir, recursive: true);
+        }
+    }
+
+    private static readonly TimeSpan ExportWaitTimeout = TimeSpan.FromSeconds(10);
+
+    private static async Task WaitForPreviewIdleAsync(ExportChartImageDialogViewModel dialog)
+    {
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(dialog.IsLoadingPreview) && !dialog.IsLoadingPreview)
+                idle.TrySetResult();
+        }
+
+        dialog.PropertyChanged += OnChanged;
+        try
+        {
+            // Preview requests set IsLoadingPreview synchronously before debouncing.
+            if (dialog.IsLoadingPreview)
+                await idle.Task.WaitAsync(ExportWaitTimeout);
+        }
+        finally
+        {
+            dialog.PropertyChanged -= OnChanged;
+        }
+    }
+
+    private static byte[] CreateValidPngBytes()
+    {
+        using var bitmap = new global::SkiaSharp.SKBitmap(16, 16);
+        using var data = bitmap.Encode(global::SkiaSharp.SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    [Fact]
+    public async Task ChartTypeConversion_WithOmittedIndicators_LeavesConversionNoticeEmpty()
+    {
+        using var owner = new StockAnalyzer.Avalonia.ViewModels.ChartViewModel();
+        var sma = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(
+            IndicatorType.SMA, new StockAnalyzer.Core.Models.Parameters.CoreSmaParameter { Period = 5 })!.GetDefaultSettings();
+        sma.Id = "sma-omitted";
+        sma.DisplayName = "UniqueOmittedSmaName";
+        sma.IsEnabled = true;
+        var rsi = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(
+            IndicatorType.RSI, new StockAnalyzer.Core.Models.Parameters.CoreRsiParameter { Period = 14 })!.GetDefaultSettings();
+        rsi.Id = "rsi-omitted";
+        rsi.DisplayName = "UniqueOmittedRsiName";
+        rsi.IsEnabled = true;
+        owner.Indicators.Add(sma);
+        owner.Indicators.Add(rsi);
+
+        using var budget = new ResourceBudgetCoordinator();
+        var source = Tests.Services.SingleChartSceneBuilderTests.Create(owner, budget);
+        var (vm, _, _, _) = CreateSut(switchable: true, singleSource: source);
+        using (vm)
+        {
+            vm.SelectedChartTypeOption = vm.AvailableChartTypes.Single(t => t.Value == ChartType.Renko);
+            await WaitForPreviewIdleAsync(vm);
+
+            Assert.Empty(vm.ConversionNotice);
+        }
+    }
+
+    [Fact]
+    public async Task RequestPreviewUpdate_SuccessDoesNotClearSaveValidationStatusMessage()
+    {
+        global::Avalonia.Skia.SkiaPlatform.Initialize();
+        var (vm, exportMock, _, _) = CreateSut();
+        exportMock.Setup(s => s.RenderChartPreviewAsync(
+                It.IsAny<ChartDataSnapshot>(), It.IsAny<ChartLayoutContext>(), It.IsAny<ICoordinateTransform>(),
+                It.IsAny<ChartImageExportOptions>(), It.IsAny<IThemeManager>(), It.IsAny<ChartObjectManager>(),
+                It.IsAny<IChartRenderer>(), It.IsAny<IChartRenderConfig>(), It.IsAny<ChartType>(),
+                It.IsAny<RulerRenderer>(), It.IsAny<ChartImageMetadata>(), It.IsAny<int>()))
+            .ReturnsAsync(() => CreateValidPngBytes());
+
+        using (vm)
+        {
+            vm.SaveDirectory = Path.GetTempPath();
+            vm.IncludeVisualHeader = !vm.IncludeVisualHeader;
+            vm.FileName = "../escape";
+            await vm.SaveCommand.ExecuteAsync(null);
+            string expectedValidationMessage = vm.StatusMessage;
+            Assert.False(string.IsNullOrWhiteSpace(expectedValidationMessage));
+
+            await WaitForPreviewIdleAsync(vm);
+
+            Assert.NotNull(vm.PreviewImage);
+            Assert.False(vm.HasPreviewError);
+            Assert.Equal(expectedValidationMessage, vm.StatusMessage);
+
+            vm.UseTransparentBackground = true;
+            vm.SelectedFormat = ImageExportFormat.Jpeg;
+            await vm.SaveCommand.ExecuteAsync(null);
+            Assert.Equal(ExpectedJpegRefusal, vm.DisplayStatusMessage);
+            vm.IncludeVisualHeader = !vm.IncludeVisualHeader;
+            await WaitForPreviewIdleAsync(vm);
+            Assert.NotNull(vm.PreviewImage);
+            Assert.False(vm.HasPreviewError);
+            Assert.Equal(ExpectedJpegRefusal, vm.DisplayStatusMessage);
         }
     }
 }

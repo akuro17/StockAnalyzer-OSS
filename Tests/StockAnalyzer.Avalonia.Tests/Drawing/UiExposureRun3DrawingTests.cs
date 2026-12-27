@@ -5,6 +5,7 @@ using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Drawing.Objects;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Drawing;
 using Xunit;
 using static StockAnalyzer.Avalonia.Tests.Drawing.DrawingTestCandles;
 

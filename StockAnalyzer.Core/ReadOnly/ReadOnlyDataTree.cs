@@ -30,6 +30,13 @@ public sealed record ReadOnlyDataTree(IReadOnlyList<string> MissingItems)
     public bool AreDataDirectoriesComplete =>
         !RequiredDataDirectoryItems.Any(item => MissingItems.Contains(item, StringComparer.Ordinal));
 
+    /// <summary>
+    /// Subset of <see cref="MissingItems"/> restricted to the required market-data directories
+    /// (excludes optional entries such as <c>TickerListPath</c>).
+    /// </summary>
+    public IReadOnlyList<string> MissingRequiredDataDirectoryItems =>
+        MissingItems.Where(static item => RequiredDataDirectoryItems.Contains(item, StringComparer.Ordinal)).ToArray();
+
     /// <summary>Names the missing <see cref="MarketDataSettings"/> entries; never contains a path.</summary>
     public static ReadOnlyDataTree Probe(MarketDataSettings settings)
     {

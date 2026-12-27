@@ -655,9 +655,11 @@ public partial class BacktestIndicatorSelectionViewModel : ViewModelBase
 
         if (!string.IsNullOrWhiteSpace(SearchText))
         {
+            var aliasQuery = SearchText.Trim();
             query = query.Where(i =>
                 i.DisplayName.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
-                i.ShortName.Contains(SearchText, StringComparison.OrdinalIgnoreCase));
+                i.ShortName.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
+                IndicatorMethodDiscovery.Matches(i, aliasQuery));
         }
 
         foreach (var item in query)

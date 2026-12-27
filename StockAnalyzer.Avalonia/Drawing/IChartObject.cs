@@ -60,6 +60,15 @@ public interface IChartObject
     bool IsLocked { get; set; }
 
     /// <summary>
+    /// Whether this object is pinned to screen/viewport coordinates rather than scrolling with chart bars/prices.
+    /// Must be a real settable property on every concrete drawing class for reflection-based persistence.
+    /// </summary>
+    [Category("Style")]
+    [DisplayName("Pin to Chart Position")]
+    [ParameterTag(DrawingParameterTags.Common)]
+    bool IsPinnedToChart { get => false; set { } }
+
+    /// <summary>
     /// Z-order for rendering. Higher values are drawn on top of lower values.
     /// </summary>
     [Category("Style")]

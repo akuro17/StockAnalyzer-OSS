@@ -6,6 +6,7 @@ using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 
@@ -29,6 +30,8 @@ public class SsaSupportResistanceObject : IChartObject, IDrawingCalculatedValues
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -75,21 +78,92 @@ public class SsaSupportResistanceObject : IChartObject, IDrawingCalculatedValues
     public SkiaSharp.SKColor SkiaSupportColor => new(SupportColor.R, SupportColor.G, SupportColor.B, SupportColor.A);
     public SkiaSharp.SKColor SkiaCenterColor => new(CenterLineColor.R, CenterLineColor.G, CenterLineColor.B, CenterLineColor.A);
 
-    private readonly Renderers.SsaSupportResistanceRenderer _renderer = new();
+    private readonly Renderers.SsaSupportResistanceRenderer? _renderer;
+    private long _boundedRequestRevision;
+    private bool _boundedPending;
+    private bool _completedWindow;
+    private bool _nondegenerateWindow;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsBoundedResultCurrent => !_boundedPending;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequestedDimensionTruncated { get; private set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int EffectiveEmbeddingDimension { get; private set; }
 
     public SsaSupportResistanceObject()
     {
+        _renderer = new();
+    }
+
+    // A private calculation has no renderer and no ownership of the live object's paths.
+    private SsaSupportResistanceObject(SsaRequestScheduling scheduling) { }
+
+    internal SsaPreparedRequest? PrepareBoundedRequest(IReadOnlyList<CoreCandleData> candles, SsaRequestScheduling scheduling)
+    {
+        long revision = ++_boundedRequestRevision;
+        _boundedPending = true;
+        int requested = EmbeddingDimension;
+        if (!SsaPreparedRequest.TrySelectDimension(candles, Points, requested, scheduling, out int dimension, out bool truncated))
+            return null;
+        return CreatePreparedRequest(scheduling, revision, requested, dimension, truncated);
+    }
+
+    private SsaPreparedRequest CreatePreparedRequest(SsaRequestScheduling scheduling,
+        long revision, int requested, int dimension, bool truncated)
+    {
+        var stage = new SsaSupportResistanceObject(scheduling)
+        {
+            EmbeddingDimension = dimension,
+            Mode = Mode,
+            NumComponents = NumComponents,
+            AutoRank = AutoRank,
+            DetrendMethod = DetrendMethod,
+            PriceSource = PriceSource,
+            MaxLevelsPerSide = MaxLevelsPerSide,
+            ClusterTolerance = ClusterTolerance,
+            Multiplier = Multiplier,
+            FutureSteps = FutureSteps,
+            ForecastMode = ForecastMode,
+        };
+        stage.Points.AddRange(Points);
+        return new(this, stage.Recalculate, () =>
+        {
+            if (revision != _boundedRequestRevision || requested != EmbeddingDimension
+                || Mode != stage.Mode
+                || NumComponents != stage.NumComponents
+                || AutoRank != stage.AutoRank
+                || DetrendMethod != stage.DetrendMethod
+                || PriceSource != stage.PriceSource
+                || MaxLevelsPerSide != stage.MaxLevelsPerSide
+                || ClusterTolerance != stage.ClusterTolerance
+                || Multiplier != stage.Multiplier
+                || FutureSteps != stage.FutureSteps
+                || ForecastMode != stage.ForecastMode
+                || !Points.SequenceEqual(stage.Points) || !stage._completedWindow)
+                return false;
+            CalculatedResult = stage.CalculatedResult;
+            _completedWindow = stage._completedWindow;
+            _nondegenerateWindow = stage._nondegenerateWindow;
+            EffectiveEmbeddingDimension = stage.EffectiveEmbeddingDimension;
+            RequestedDimensionTruncated = truncated;
+            _boundedPending = false;
+            _renderer?.InvalidateCache();
+            return true;
+        });
     }
 
     public void InvalidateCache()
     {
+        _boundedRequestRevision++;
+        _completedWindow = false;
         CalculatedResult = null;
-        _renderer.InvalidateCache();
+        _renderer?.InvalidateCache();
     }
 
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
-        _renderer.Render(canvas, this, transform, IsSelected);
+        if (!_boundedPending) _renderer?.Render(canvas, this, transform, IsSelected);
     }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)
@@ -125,6 +199,12 @@ public class SsaSupportResistanceObject : IChartObject, IDrawingCalculatedValues
 
     public void Recalculate(IReadOnlyList<CoreCandleData>? candles, TimeSpan timeframeSpan = default)
     {
+        _boundedRequestRevision++;
+        _boundedPending = false;
+        _completedWindow = false;
+        _nondegenerateWindow = false;
+        RequestedDimensionTruncated = false;
+        EffectiveEmbeddingDimension = 0;
         if (candles == null || candles.Count == 0 || Points.Count < 2)
         {
             CalculatedResult = SsaSupportResistanceResult.Empty;
@@ -195,12 +275,17 @@ public class SsaSupportResistanceObject : IChartObject, IDrawingCalculatedValues
             forecastMode: ForecastMode,
             timeframeSpan: timeframeSpan,
             currentPrice: currentPrice);
+        _completedWindow = true;
+        _nondegenerateWindow = !CalculatedResult.IsEmpty && SsaCalculatedValueRows.HasNondegenerateResidual(samples, DetrendMethod);
+        EffectiveEmbeddingDimension = CalculatedResult.EmbeddingDimension;
     }
 
     public IReadOnlyList<DrawingCalculatedValue> GetCalculatedValues(DateTime timestamp, decimal? currentPrice = null)
     {
+        if (_boundedPending) return Array.Empty<DrawingCalculatedValue>();
         var result = CalculatedResult;
-        if (result == null || result.IsEmpty) return Array.Empty<DrawingCalculatedValue>();
+        if (result == null || result.IsEmpty) return _completedWindow
+            ? new[] { HilbertPolarCalculatedValueRows.Status(false, false, false) } : Array.Empty<DrawingCalculatedValue>();
 
         var color = new IndicatorColor(Color.A, Color.R, Color.G, Color.B);
         var resColor = new IndicatorColor(ResistanceColor.A, ResistanceColor.R, ResistanceColor.G, ResistanceColor.B);
@@ -274,9 +359,10 @@ public class SsaSupportResistanceObject : IChartObject, IDrawingCalculatedValues
             $"{result.ResidualStdDev:F2}",
             color));
 
-        list.Add(SsaCalculatedValueRows.Separability(result.SeparabilityScore));
-        list.Add(SsaCalculatedValueRows.Stability(result.NuSquared, result.IsStable));
+        list.Add(SsaCalculatedValueRows.GuardedSeparability(result.SeparabilityScore));
+        list.Add(SsaCalculatedValueRows.GuardedStability(result.NuSquared, result.IsStable));
 
+        if (_completedWindow) list.Add(HilbertPolarCalculatedValueRows.Status(false, false, _completedWindow && _nondegenerateWindow && result != null && !result.IsEmpty && double.IsFinite(result.ResidualStdDev) && double.IsFinite(result.SeparabilityScore) && double.IsFinite(result.NuSquared)));
         return list;
     }
 }

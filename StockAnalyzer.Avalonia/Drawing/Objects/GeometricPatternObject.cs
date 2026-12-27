@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.GeometricPattern;
@@ -16,7 +18,7 @@ namespace StockAnalyzer.Avalonia.Drawing.Objects;
 /// Represents a drawn Geometric Pattern (channel, flag, pennant, etc.).
 /// Holds the detected formations and renders them on the chart using the coordinate transform.
 /// </summary>
-public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProvider
+public class GeometricPatternObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IMainVisibleStartTrackable
 {
     /// <summary>Maximum number of individual "Formation #rank" rows listed in the Data Window.</summary>
     public const int MaxListedFormations = 5;
@@ -35,6 +37,25 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
+    private int _mainVisibleStartBarOffset;
+
+    [Browsable(false)]
+    [ParameterTag(DrawingParameterTags.Common)]
+    public bool TrackMainVisibleStart { get; set; } = false;
+    [Browsable(false)]
+    [ParameterTag(DrawingParameterTags.Common)]
+    public int MainVisibleStartBarOffset
+    {
+        get => _mainVisibleStartBarOffset;
+        set => _mainVisibleStartBarOffset = DrawingStoredOptions.ClampMainVisibleStartBarOffset(value);
+    }
+    void IMainVisibleStartTrackable.ClearDerivedState()
+    {
+        Formations = null;
+        InvalidateCache();
+    }
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -84,27 +105,54 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
         Color = Color.FromArgb(themeColor.Alpha, themeColor.Red, themeColor.Green, themeColor.Blue);
     }
 
+    private readonly NativeResourceGate _gate = new();
+    private readonly SKPaint _fill = new() { IsAntialias = true };
+    private readonly SKPaint _resistance = new() { StrokeWidth = 2, Style = SKPaintStyle.Stroke, IsAntialias = true, PathEffect = FormationDashEffect };
+    private readonly SKPaint _support = new() { StrokeWidth = 2, Style = SKPaintStyle.Stroke, IsAntialias = true, PathEffect = FormationDashEffect };
+    private readonly SKPath _formationPath = new();
+
+    public void InvalidateCache()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.IsDisposed) _formationPath.Rewind();
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _fill.Dispose(); _resistance.Dispose(); _support.Dispose(); _formationPath.Dispose();
+        }
+    }
+
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
-        if (transform == null) return;
-
-        // Render each formation
-        if (Formations != null && Formations.Count > 0)
+        lock (_gate.SyncRoot)
         {
-            foreach (var formation in Formations)
+            if (_gate.IsDisposed || transform == null) return;
+            _formationPath.Rewind();
+            _fill.Color = AppTheme.GeometricFormationFill;
+            _resistance.Color = AppTheme.GeometricResistanceLine;
+            _support.Color = AppTheme.GeometricSupportLine;
+            var formations = Formations;
+            if (formations != null)
             {
-                if (!ShouldRender(formation.Type)) continue;
-                if (!formation.IsBrokenOut) continue;
-
-                RenderFormation(canvas, transform, formation);
+                for (int i = 0; i < formations.Count; i++)
+                {
+                    var formation = formations[i];
+                    if (!ShouldRender(formation.Type) || !formation.IsBrokenOut) continue;
+                    RenderFormation(canvas, transform, formation);
+                }
             }
-        }
 
-        // Draw a selection handle at the anchor point if selected
-        if (IsSelected && Points.Count > 0)
-        {
-            var p1 = transform.ChartToScreen(Points[0]);
-            SelectionHandleRenderer.Draw(canvas, p1, AnchorPointIndex == 0 ? DrawingThemeContext.AnchorPointColor : (SKColor?)null);
+            if (IsSelected && Points.Count > 0)
+            {
+                var p1 = transform.ChartToScreen(Points[0]);
+                SelectionHandleRenderer.Draw(canvas, p1, AnchorPointIndex == 0 ? DrawingThemeContext.AnchorPointColor : (SKColor?)null);
+            }
         }
     }
 
@@ -117,48 +165,15 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
         var supStartScreen = transform.ChartToScreen(new ChartPoint(formation.StartTime, (decimal)formation.LowerPriceAt(formation.StartIndex)));
         var supEndScreen = transform.ChartToScreen(new ChartPoint(formation.EndTime, (decimal)formation.LowerPriceAt(formation.EndIndex)));
 
-        // 2. Draw Fill Area (Polygon between the 4 points)
-        using (var fillPaint = new SKPaint
-        {
-            Color = AppTheme.GeometricFormationFill,
-            Style = SKPaintStyle.Fill,
-            IsAntialias = true
-        })
-        {
-            using var path = new SKPath();
-            path.MoveTo((float)resStartScreen.X, (float)resStartScreen.Y);
-            path.LineTo((float)resEndScreen.X, (float)resEndScreen.Y);
-            path.LineTo((float)supEndScreen.X, (float)supEndScreen.Y);
-            path.LineTo((float)supStartScreen.X, (float)supStartScreen.Y);
-            path.Close();
-            canvas.DrawPath(path, fillPaint);
-        }
-
-        // 3. Draw Resistance Line (Dashed Red)
-        using (var resPaint = new SKPaint
-        {
-            Color = AppTheme.GeometricResistanceLine,
-            StrokeWidth = 2,
-            Style = SKPaintStyle.Stroke,
-            IsAntialias = true,
-            PathEffect = FormationDashEffect
-        })
-        {
-            canvas.DrawLine((float)resStartScreen.X, (float)resStartScreen.Y, (float)resEndScreen.X, (float)resEndScreen.Y, resPaint);
-        }
-
-        // 4. Draw Support Line (Dashed Green)
-        using (var supPaint = new SKPaint
-        {
-            Color = AppTheme.GeometricSupportLine,
-            StrokeWidth = 2,
-            Style = SKPaintStyle.Stroke,
-            IsAntialias = true,
-            PathEffect = FormationDashEffect
-        })
-        {
-            canvas.DrawLine((float)supStartScreen.X, (float)supStartScreen.Y, (float)supEndScreen.X, (float)supEndScreen.Y, supPaint);
-        }
+        _formationPath.Rewind();
+        _formationPath.MoveTo((float)resStartScreen.X, (float)resStartScreen.Y);
+        _formationPath.LineTo((float)resEndScreen.X, (float)resEndScreen.Y);
+        _formationPath.LineTo((float)supEndScreen.X, (float)supEndScreen.Y);
+        _formationPath.LineTo((float)supStartScreen.X, (float)supStartScreen.Y);
+        _formationPath.Close();
+        canvas.DrawPath(_formationPath, _fill);
+        canvas.DrawLine((float)resStartScreen.X, (float)resStartScreen.Y, (float)resEndScreen.X, (float)resEndScreen.Y, _resistance);
+        canvas.DrawLine((float)supStartScreen.X, (float)supStartScreen.Y, (float)supEndScreen.X, (float)supEndScreen.Y, _support);
     }
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)
@@ -180,6 +195,7 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
         foreach (var formation in Formations)
         {
             if (!ShouldRender(formation.Type)) continue;
+            if (!formation.IsBrokenOut) continue;
 
             var resStart = transform.ChartToScreen(new ChartPoint(formation.StartTime, (decimal)formation.UpperPriceAt(formation.StartIndex)));
             var supEnd = transform.ChartToScreen(new ChartPoint(formation.EndTime, (decimal)formation.LowerPriceAt(formation.EndIndex)));
@@ -221,6 +237,72 @@ public class GeometricPatternObject : IChartObject, IDrawingCalculatedValuesProv
                 Formations = Array.Empty<StockAnalyzer.Core.Models.GeometricPattern.DetectedFormation>();
             }
         }
+    }
+
+    internal bool RecalculateRangeAndFilter(IReadOnlyList<CoreCandleData> candles, DateTime calcStartTime, DateTime anchorTime)
+    {
+        Formations = Array.Empty<DetectedFormation>();
+        InvalidateCache();
+        if (Points.Count == 0 || candles == null || candles.Count == 0)
+        {
+            return false;
+        }
+
+        int startIdx = FindFirstIndexAtOrAfter(candles, calcStartTime);
+        if (startIdx < 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var slice = startIdx == 0 ? candles : new CandleWindowSlice(candles, startIdx);
+            var coreCandles = new List<StockAnalyzer.Core.Models.CandleData>(slice.Count);
+            for (int i = 0; i < slice.Count; i++)
+            {
+                var c = slice[i];
+                coreCandles.Add(new StockAnalyzer.Core.Models.CandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume));
+            }
+            var thresholds = ZigZagThreshold.HasValue ? new[] { ZigZagThreshold.Value } : null;
+            var detected = StockAnalyzer.Core.Models.GeometricPattern.GeometricPatternDetector.Detect(coreCandles, thresholds);
+            var filtered = new List<DetectedFormation>(detected.Count);
+            for (int i = 0; i < detected.Count; i++)
+            {
+                if (detected[i].EndTime >= anchorTime)
+                {
+                    filtered.Add(detected[i]);
+                }
+            }
+            Formations = filtered;
+            return filtered.Any(f => f.IsBrokenOut && ShouldRender(f.Type));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            Formations = Array.Empty<DetectedFormation>();
+            return false;
+        }
+    }
+
+    private static int FindFirstIndexAtOrAfter(IReadOnlyList<CoreCandleData> candles, DateTime timestamp)
+    {
+        int lo = 0;
+        int hi = candles.Count - 1;
+        int result = -1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (candles[mid].Timestamp >= timestamp)
+            {
+                result = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+        return result;
     }
 
     public void Translate(TimeSpan timeDelta, decimal priceDelta)

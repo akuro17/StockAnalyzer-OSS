@@ -170,6 +170,10 @@ public static class AiChartImageStyle
 
     public const float SavedDrawingWidthPx = 1.5f;
 
+    public const float HorizontalLineWidthPx = 1.5f;
+
+    public const int HorizontalLineLabelMaxLength = 64;
+
     /// <summary>How far an extended saved line is stretched before the panel clips it, as a multiple of the panel's width plus height (more than any diagonal, so the clip alone decides where the visible line ends).</summary>
     public const double SavedDrawingReachFactor = 2.0;
 

@@ -87,6 +87,24 @@ public sealed class ChartBatchExportService
         ChartBatchExtensionOptions ext = request.ExtensionOptions ?? new ChartBatchExtensionOptions(
             ExplicitBackground: request.ExplicitBackground,
             ExplicitBackgroundSpec: request.ExplicitBackgroundSpec);
+        if (!ext.ChartType.HasValue && ext.SeriesType == AiChartPrimarySeriesType.Candlestick)
+        {
+            if (ext.Normalization != ChartNormalizationMode.None && request.ComparisonSeries is not { Count: > 0 })
+            {
+                throw new ChartBatchExportException(
+                    ChartBatchErrorCode.InvalidArgument,
+                    "'normalize' is only supported for CloseLine and CloseArea series types (not Candlestick).",
+                    "normalize");
+            }
+
+            if (ext.Baseline is { Mode: not AiChartBaselineMode.Off })
+            {
+                throw new ChartBatchExportException(
+                    ChartBatchErrorCode.InvalidArgument,
+                    "'baseline' is only supported for CloseLine and CloseArea series types (not Candlestick).",
+                    "baseline");
+            }
+        }
         int? effectiveRequestedBarCount = request.StartDate.HasValue
             ? null
             : (request.RequestedBarCount ?? request.BarCount);
@@ -105,6 +123,7 @@ public sealed class ChartBatchExportService
         }
 
         (bool isComparisonMode, ChartNormalizationMode comparisonNorm) = ResolveAndValidateComparisonMode(request, ext, skipUnchanged);
+        ValidateHorizontalLinesRequest(request, ext, limits);
 
         List<string> rawSymbols = isComparisonMode
             ? new List<string> { request.ComparisonSeries![0].RawSymbol }
@@ -1290,35 +1309,51 @@ public sealed class ChartBatchExportService
         bool transparent = effectiveBackground == AiChartBackground.Transparent || workerProfile.Palette.IsTransparentBackground;
         ChartImageEncodingService.ValidateSelection(ImageExportFormat.Png, quality: null, transparent);
 
-        AiChartImageResult image = AiChartImageRenderer.RenderComparison(
-            comparison,
-            workerProfile,
-            request.Width,
-            request.Height,
-            _resourceBudget,
-            effectiveBackground,
-            request.IncludeVolume,
-            overlays,
-            oscillators,
-            Array.Empty<AiChartMarker>(),
-            drawings: comparisonDrawings,
-            headerMetadata,
-            layoutOptions,
-            unionVolumeBars,
-            cancellationToken,
-            encoder: surface =>
-            {
-                using SKImage skImage = surface.Snapshot()
-                    ?? throw new InvalidOperationException("SkiaSharp could not snapshot the rendered comparison image surface.");
-                ChartEncodedImage encoded = ChartImageEncodingService.EncodeValidated(
-                    skImage,
-                    ImageExportFormat.Png,
-                    quality: null,
-                    transparent,
-                    batchEstimate.MaxEncodedBytes,
-                    cancellationToken);
-                return encoded.Bytes.ToArray();
-            });
+        AiChartImageResult image;
+        try
+        {
+            image = AiChartImageRenderer.RenderComparison(
+                comparison,
+                workerProfile,
+                request.Width,
+                request.Height,
+                _resourceBudget,
+                effectiveBackground,
+                request.IncludeVolume,
+                overlays,
+                oscillators,
+                Array.Empty<AiChartMarker>(),
+                drawings: comparisonDrawings,
+                headerMetadata,
+                layoutOptions,
+                unionVolumeBars,
+                cancellationToken,
+                encoder: surface =>
+                {
+                    using SKImage skImage = surface.Snapshot()
+                        ?? throw new InvalidOperationException("SkiaSharp could not snapshot the rendered comparison image surface.");
+                    ChartEncodedImage encoded = ChartImageEncodingService.EncodeValidated(
+                        skImage,
+                        ImageExportFormat.Png,
+                        quality: null,
+                        transparent,
+                        batchEstimate.MaxEncodedBytes,
+                        cancellationToken);
+                    return encoded.Bytes.ToArray();
+                });
+        }
+        catch (AiChartRenderException ex)
+        {
+            throw new ChartBatchExportException(MapRenderErrorCode(ex.ErrorCode), _sanitize(ex.Message), externalCode: ex.ErrorCode, innerException: ex);
+        }
+        catch (ArgumentException ex) when (ex is not ArgumentNullException)
+        {
+            throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, _sanitize(ex.Message), externalCode: "INVALID_ARGUMENT", innerException: ex);
+        }
+        catch (NotSupportedException ex)
+        {
+            throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, _sanitize(ex.Message), externalCode: "INVALID_ARGUMENT", innerException: ex);
+        }
 
         AddUniqueWarnings(baseWarnings, image.Warnings, _sanitize);
 
@@ -1594,6 +1629,10 @@ public sealed class ChartBatchExportService
                     && prev.RequestedBarCount == effectiveRequestedBarCount)
                 {
                     bool canShortCircuitStyleHash = false;
+                    IReadOnlyList<AiChartHorizontalLine>? precheckHorizontalLines = target.SeriesTypeOverride == AiChartPrimarySeriesType.None
+                        ? null
+                        : request.HorizontalLines;
+                    string? precheckHorizontalLinesKey = ChartStyleHashBuilder.FormatHorizontalLinesForHash(precheckHorizontalLines);
                     if (!ext.ChartType.HasValue && !string.IsNullOrEmpty(prev.StyleHash)
                         && target.IndicatorIndices.Count == 0
                         && !target.IncludeSavedDrawings)
@@ -1611,7 +1650,8 @@ public sealed class ChartBatchExportService
                             effectiveBackground, target.StandaloneIndicatorId, styleName: styleName,
                             lookbackBars: request.LookbackBars, defaultLookbackBars: limits.MaxCandlesPerRequest,
                             effectiveBackgroundSpec: ext.ExplicitBackgroundSpec ?? ResolveEffectiveBackgroundSpec(request.IsUserSettings, null, appearanceSnapshot),
-                            typedSeries: null);
+                            typedSeries: null,
+                            horizontalLinesKey: precheckHorizontalLinesKey);
 
                         canShortCircuitStyleHash = string.Equals(prev.StyleHash, expectedHash, StringComparison.Ordinal);
                     }
@@ -1681,7 +1721,10 @@ public sealed class ChartBatchExportService
             IReadOnlyList<AiChartSelectedSeries> selected = ichimoku
                 ? AiChartSeriesSelector.SelectNamed(result, AiChartSeriesSelector.IchimokuDrawnSeries, windowStart, drawn)
                 : AiChartSeriesSelector.Select(type, result, windowStart, drawn, indReq.Settings.ParameterObject);
-            if (selected.Count == 0)
+            IReadOnlyList<decimal?>? histogram = !indReq.IsOverlay && request.IncludeHistogram
+                ? AiChartSeriesSelector.SelectHistogram(type, result, windowStart, drawn, indReq.Settings.ParameterObject)
+                : null;
+            if (selected.Count == 0 && histogram is null)
             {
                 continue;
             }
@@ -1701,9 +1744,6 @@ public sealed class ChartBatchExportService
             }
             else
             {
-                IReadOnlyList<decimal?>? histogram = request.IncludeHistogram
-                    ? AiChartSeriesSelector.SelectHistogram(type, result, windowStart, drawn, indReq.Settings.ParameterObject)
-                    : null;
                 allOscillators[i] = new AiChartOscillator(
                     indReq.Id, series, indReq.Settings.MinValue, indReq.Settings.MaxValue,
                     indReq.Settings.IncludeZeroBaseline, histogram, request.IsUserSettings ? type : null, colorHexOverride, seriesColorOverrides);
@@ -1832,11 +1872,17 @@ public sealed class ChartBatchExportService
             ext, appearanceSnapshot, window.LoadedBars, window.WindowStart, window.DrawnCount,
             symbol, timeFrame, request.EndDate, request.CompleteBarsOnly, cancellationToken).ConfigureAwait(false);
 
+        IReadOnlyList<AiChartHorizontalLine>? targetHorizontalLines = target.SeriesTypeOverride == AiChartPrimarySeriesType.None
+            ? null
+            : request.HorizontalLines;
+        string? targetHorizontalLinesKey = ChartStyleHashBuilder.FormatHorizontalLinesForHash(targetHorizontalLines);
+
         var renderRequest = new AiChartImageRequest(
             drawnCandles, request.Width, request.Height, effectiveBackground, target.IncludeVolume,
             targetOverlays, targetOscillators, Array.Empty<AiChartMarker>(),
             target.IncludeSavedDrawings ? savedDrawings : null, PriceScaleType.Linear,
-            headerMetadata, layoutOptions, typedSeries);
+            headerMetadata, layoutOptions, typedSeries,
+            HorizontalLines: targetHorizontalLines);
 
         AiChartImageResult image;
         byte[] pngBytes;
@@ -1884,6 +1930,32 @@ public sealed class ChartBatchExportService
                 Failure: new ChartBatchFailureSample(symbol, timeFrame.ToString(), ex.ErrorCode, safeMsg, MapRenderErrorCode(ex.ErrorCode)),
                 Warnings: itemWarnings);
         }
+        catch (Exception ex) when ((ex is ArgumentException && ex is not ArgumentNullException) || ex is NotSupportedException)
+        {
+            string safeMsg = _sanitize(ex.Message);
+            string relKey = BuildRelativeKey(request.ExportSubdir, target.FileName);
+            return new WorkItemOutcome(
+                ChartExportWriteStatus.Failed,
+                new ChartExportManifestEntry
+                {
+                    RelativeKey = relKey,
+                    Symbol = symbol,
+                    Status = FileChartExportWriteGateway.StatusFailed,
+                    Reason = "INVALID_ARGUMENT",
+                    Timeframe = timeFrame.ToString(),
+                    Style = styleName,
+                    IndicatorId = target.StandaloneIndicatorId,
+                    BytesWritten = 0,
+                    UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    PriceAdjustment = ChartPriceAdjustmentEvidence.Unknown,
+                    DerivedFrom = window.DerivedFrom,
+                    RenderConditions = null,
+                    MissingReason = null,
+                },
+                StyleHash: null,
+                Failure: new ChartBatchFailureSample(symbol, timeFrame.ToString(), "INVALID_ARGUMENT", safeMsg, ChartBatchErrorCode.InvalidArgument),
+                Warnings: itemWarnings);
+        }
 
         AddUniqueWarnings(itemWarnings, image.Warnings, _sanitize);
 
@@ -1894,7 +1966,8 @@ public sealed class ChartBatchExportService
             request.CompleteBarsOnly, layoutOptions, effectiveBackground, target.StandaloneIndicatorId,
             styleName: styleName, lookbackBars: request.LookbackBars, defaultLookbackBars: limits.MaxCandlesPerRequest,
             effectiveBackgroundSpec: ext.ExplicitBackgroundSpec ?? ResolveEffectiveBackgroundSpec(request.IsUserSettings, null, appearanceSnapshot),
-            typedSeries: image.TypedSeries);
+            typedSeries: image.TypedSeries,
+            horizontalLinesKey: targetHorizontalLinesKey);
 
         if (skipUnchanged && !target.IncludeSavedDrawings && existingManifestEntries is not null && latestDailyStr is not null)
         {
@@ -2241,7 +2314,10 @@ public sealed class ChartBatchExportService
                 classifiedSeriesKinds[(req.Id, selected[s].Name)] = kind;
             }
 
-            if (selected.Count == 0)
+            IReadOnlyList<decimal?>? rawHist = !isOverlay && includeHistogram
+                ? AiChartSeriesSelector.SelectHistogram(type, result, 0, observationCount, req.Settings.ParameterObject)
+                : null;
+            if (selected.Count == 0 && rawHist is null)
             {
                 notes.Add($"'{req.Id}' ({req.IndicatorTypeName}) has no value to draw in the drawn window, so it is not drawn.");
                 continue;
@@ -2290,30 +2366,26 @@ public sealed class ChartBatchExportService
             else
             {
                 IReadOnlyList<decimal?>? mappedHistogram = null;
-                if (includeHistogram)
+                if (rawHist is not null)
                 {
-                    IReadOnlyList<decimal?>? rawHist = AiChartSeriesSelector.SelectHistogram(type, result, 0, observationCount, req.Settings.ParameterObject);
-                    if (rawHist is not null)
+                    ComparisonIndicatorTransformKind histKind = IndicatorOutputUnitCatalog.ClassifyForComparison(
+                        type, IndicatorResult.MainSeriesName, isOverlay: false, upstreamKind);
+                    if (histKind == ComparisonIndicatorTransformKind.Unknown)
                     {
-                        ComparisonIndicatorTransformKind histKind = IndicatorOutputUnitCatalog.ClassifyForComparison(
-                            type, IndicatorResult.MainSeriesName, isOverlay: false, upstreamKind);
-                        if (histKind == ComparisonIndicatorTransformKind.Unknown)
-                        {
-                            throw new ChartBatchExportException(
-                                ChartBatchErrorCode.InvalidArgument,
-                                $"Indicator '{req.Id}' ({req.IndicatorTypeName}) histogram has an unsupported output unit for same-axis comparison.",
-                                req.Path);
-                        }
-
-                        if (ComparisonMemberProjection.TryScale(rawHist, unionToPrimaryIndex, basisClose,
-                            comparison.Unit, histKind, out var histogram, out bool histogramPoint))
-                        {
-                            mappedHistogram = histogram;
-                            anyDrawnPoint |= histogramPoint;
-                        }
-                        else
-                            ReportOverflow(req.Id, "histogram");
+                        throw new ChartBatchExportException(
+                            ChartBatchErrorCode.InvalidArgument,
+                            $"Indicator '{req.Id}' ({req.IndicatorTypeName}) histogram has an unsupported output unit for same-axis comparison.",
+                            req.Path);
                     }
+
+                    if (ComparisonMemberProjection.TryScale(rawHist, unionToPrimaryIndex, basisClose,
+                        comparison.Unit, histKind, out var histogram, out bool histogramPoint))
+                    {
+                        mappedHistogram = histogram;
+                        anyDrawnPoint |= histogramPoint;
+                    }
+                    else
+                        ReportOverflow(req.Id, "histogram");
                 }
 
                 if (!anyDrawnPoint)
@@ -2510,7 +2582,8 @@ public sealed class ChartBatchExportService
         int defaultLookbackBars,
         ChartBackgroundSpec? effectiveBackgroundSpec,
         ChartImageSeriesMetadata? typedSeries,
-        string? comparisonSeriesKey = null)
+        string? comparisonSeriesKey = null,
+        string? horizontalLinesKey = null)
     {
         var specs = new (string Id, string Type, string Panel, IReadOnlyList<KeyValuePair<string, string>> Parameters, IReadOnlyList<string> SeriesNames)[drawnIndicators.Count];
         for (int i = 0; i < drawnIndicators.Count; i++)
@@ -2543,7 +2616,45 @@ public sealed class ChartBatchExportService
             defaultLookbackBars,
             effectiveBackgroundSpec,
             typedSeries,
-            comparisonSeriesKey);
+            comparisonSeriesKey,
+            horizontalLinesKey);
+    }
+
+    private static void ValidateHorizontalLinesRequest(
+        ChartBatchExportRequest request,
+        ChartBatchExtensionOptions ext,
+        ChartBatchExportLimits limits)
+    {
+        if (request.HorizontalLines is null || request.HorizontalLines.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<AiChartHorizontalLine> lines = request.HorizontalLines;
+        if (lines.Count > limits.MaxImageHorizontalLines)
+        {
+            throw new ChartBatchExportException(
+                ChartBatchErrorCode.LimitExceeded,
+                $"horizontalLines count {lines.Count} exceeds limit {limits.MaxImageHorizontalLines}.",
+                "horizontalLines");
+        }
+
+        if (!AiChartHorizontalLineValidator.ValidateAll(
+                lines,
+                hasComparisonSeries: request.ComparisonSeries is { Count: > 0 },
+                ext.SeriesType,
+                ext.Normalization,
+                ext.ChartType,
+                PriceScaleType.Linear,
+                hasRawPercent: false,
+                hasManualBounds: false,
+                out string? errorMessage))
+        {
+            throw new ChartBatchExportException(
+                ChartBatchErrorCode.InvalidArgument,
+                errorMessage!,
+                "horizontalLines");
+        }
     }
 
     private static string BuildComparisonSeriesStyleKey(

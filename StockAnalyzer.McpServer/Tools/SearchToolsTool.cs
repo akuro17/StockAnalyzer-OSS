@@ -136,7 +136,8 @@ internal sealed class SearchToolsTool : IMcpTool
         IReadOnlyList<string>? availableProfiles = matched.Count == 0 && !string.Equals(profile, McpToolsetCatalog.AllProfile, StringComparison.Ordinal)
             ? activeDomainTools.Select(t => ResolveProfile(t.Tool.Name)).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToList()
             : null;
-        string? reconnectHint = ResolveReconnectHint(matched.Count, profile, availableProfiles, unmatchedToolNames);
+        bool chartExportActive = activeDomainTools.Any(t => string.Equals(t.Tool.Name, "sa_export_chart_images", StringComparison.Ordinal));
+        string? reconnectHint = ResolveReconnectHint(matched.Count, profile, availableProfiles, unmatchedToolNames, chartExportActive, queryTokens);
 
         string json = BuildResponse(
             activeDomainTools.Count,
@@ -499,30 +500,51 @@ internal sealed class SearchToolsTool : IMcpTool
         int matchedCount,
         string profile,
         IReadOnlyList<string>? availableProfiles,
-        IReadOnlyList<string> unmatchedToolNames)
+        IReadOnlyList<string> unmatchedToolNames,
+        bool chartExportActive,
+        string[] queryTokens)
     {
-        if (matchedCount > 0)
+        if (matchedCount == 0)
         {
-            return null;
-        }
-
-        if (availableProfiles is not null
-            && !availableProfiles.Contains(profile, StringComparer.Ordinal)
-            && McpToolsetCatalog.TryGetProfileActivationFlag(profile, out string profileFlag))
-        {
-            return $"Profile '{profile}' is inactive in this server session. Add {profileFlag} to launch config, restart/reconnect the MCP host, or inspect stockanalyzer://diagnostics/runtime.";
-        }
-
-        foreach (string missing in unmatchedToolNames)
-        {
-            string? hint = McpToolsetCatalog.FormatInactiveToolHint(missing);
-            if (!string.IsNullOrEmpty(hint))
+            if (availableProfiles is not null
+                && !availableProfiles.Contains(profile, StringComparer.Ordinal)
+                && McpToolsetCatalog.TryGetProfileActivationFlag(profile, out string profileFlag))
             {
-                return hint;
+                return $"Profile '{profile}' is inactive in this server session. Add {profileFlag} to launch config, restart/reconnect the MCP host, or inspect stockanalyzer://diagnostics/runtime.";
+            }
+
+            foreach (string missing in unmatchedToolNames)
+            {
+                string? hint = McpToolsetCatalog.FormatInactiveToolHint(missing);
+                if (!string.IsNullOrEmpty(hint))
+                {
+                    return hint;
+                }
             }
         }
 
+        if (!chartExportActive && HasChartExportIntent(queryTokens))
+        {
+            return McpToolsetCatalog.FormatInactiveToolHint("sa_export_chart_images");
+        }
+
         return null;
+    }
+
+    private static bool HasChartExportIntent(string[] queryTokens)
+    {
+        for (int i = 0; i < queryTokens.Length; i++)
+        {
+            string token = queryTokens[i];
+            if (string.Equals(token, "export", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "batch", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(token, "sa_export_chart_images", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private string BuildResponse(

@@ -191,6 +191,11 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
                     ChartImageToolSupport.ComparisonSeriesArgument,
                     $"Comparison series (max {1 + _limits.MaxComparisonTargets}, UserSettings).",
                     ChartImageToolSupport.BuildComparisonSeriesItemSchema())
+                .ObjectArray(
+                    ChartImageToolSupport.HorizontalLinesArgument,
+                    "Optional horizontal price guide lines on the price panel.",
+                    ChartImageToolSupport.BuildHorizontalLinesItemSchema(),
+                    minItems: 1)
                 .Build());
         }
     }
@@ -330,6 +335,9 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             arguments,
             1 + _limits.MaxComparisonTargets,
             isUserSettings);
+        IReadOnlyList<AiChartHorizontalLine>? horizontalLines = ChartImageToolSupport.ParseHorizontalLinesInput(
+            arguments,
+            _limits.MaxImageHorizontalLines);
         var savedTarget = ChartImageToolSupport.SavedTarget(arguments, comparisonSeries is not null, includeSavedDrawings);
         if (comparisonSeries is not null)
         {
@@ -371,7 +379,9 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             oscillatorItems.Count,
             exportIndicatorsSeparately: exportIndicatorsSeparately,
             isBatchExport: true,
-            explicitBackgroundSpec: explicitBackgroundSpec);
+            explicitBackgroundSpec: explicitBackgroundSpec,
+            hasComparisonSeries: comparisonSeries is not null);
+        ChartImageToolSupport.ValidateHorizontalLinesCompatibility(horizontalLines, comparisonSeries is not null, ext);
 
         (ChartAppearanceThemeRequest themeRequest, bool effectiveIncludeHeader) = ChartImageToolSupport.ResolveStyleOptions(
             isUserSettings,
@@ -577,7 +587,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             ExportIndicatorsSeparately: exportIndicatorsSeparately,
             FileNameSuffix: fileNameSuffix,
             ExplicitBackgroundSpec: explicitBackgroundSpec,
-            ComparisonSeries: comparisonSeries, SavedDrawingsTargetSymbol: savedTarget);
+            ComparisonSeries: comparisonSeries, SavedDrawingsTargetSymbol: savedTarget, HorizontalLines: horizontalLines);
     }
 
     private static List<TimeFrame> ParseTimeFrames(JsonElement arguments)
@@ -676,6 +686,7 @@ internal sealed record ChartExportBatchRequest(
     string? FileNameSuffix = null,
     ChartBackgroundSpec? ExplicitBackgroundSpec = null,
     IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? ComparisonSeries = null,
+    IReadOnlyList<AiChartHorizontalLine>? HorizontalLines = null,
     string? SavedDrawingsTargetSymbol = null);
 
 internal sealed record ChartExportFailureSample(
@@ -923,6 +934,7 @@ internal sealed class ChartExportBatchEngine
             OverlayCount = request.OverlayItems.Count,
             IndicatorsByTimeFrame = indicatorsByTimeFrame,
             ComparisonSeries = comparisonSeries,
+            HorizontalLines = request.HorizontalLines,
             Limits = coreLimits,
             TypedRowSerializer = SerializeTypedRow,
         };
@@ -1058,6 +1070,7 @@ internal sealed class ChartExportBatchEngine
         MinBarsToRenderNormalized = limits.MinBarsToRenderNormalized,
         MaxImageOverlays = limits.MaxImageOverlays,
         MaxImageSavedDrawings = limits.MaxImageSavedDrawings,
+        MaxImageHorizontalLines = limits.MaxImageHorizontalLines,
         DefaultBaselineAboveColor = limits.DefaultBaselineAboveColor,
         DefaultBaselineBelowColor = limits.DefaultBaselineBelowColor,
         DefaultBaselineLineColor = limits.DefaultBaselineLineColor,

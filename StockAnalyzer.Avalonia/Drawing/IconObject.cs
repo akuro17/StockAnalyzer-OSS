@@ -122,6 +122,8 @@ public class IconObject : IChartObject, IDisposable
     [DisplayName("Locked")]
     [ParameterTag(DrawingParameterTags.Common)]
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
 
     [Category("Style")]

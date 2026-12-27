@@ -734,4 +734,25 @@ public class DrawingParameterMetadataTests
         Assert.Equal(24.0f, obj.TextPaintForTesting.TextSize);
         Assert.Equal(new SKColor(Colors.DeepPink.R, Colors.DeepPink.G, Colors.DeepPink.B, Colors.DeepPink.A), obj.TextPaintForTesting.Color);
     }
+
+    [Fact]
+    public void DrawingParameterViewBuilder_ExcludesGeneralPinAndVisibleStartProperties()
+    {
+        var excluded = new[] { "IsPinnedToChart", "TrackMainVisibleStart", "MainVisibleStartBarSpan", "MainVisibleStartEndTarget", "MainVisibleStartBarOffset" };
+        foreach (Type type in new[]
+        {
+            typeof(TrendLineObject),
+            typeof(TargetPriceProjectionObject),
+            typeof(AnchoredVwapObject),
+            typeof(StockAnalyzer.Avalonia.Drawing.Objects.GeometricPatternObject),
+            typeof(FixedRangeVolumeProfileObject),
+            typeof(TimeAtPriceObject),
+            typeof(DistributionRangeObject),
+            typeof(StockAnalyzer.Avalonia.Drawing.Objects.AutoElliottWaveObject)
+        })
+        {
+            var metadata = DrawingParameterViewBuilder.GetOrReflectMetadata(type);
+            Assert.All(excluded, name => Assert.DoesNotContain(metadata, m => m.Prop.Name == name));
+        }
+    }
 }

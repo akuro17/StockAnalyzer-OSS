@@ -339,6 +339,84 @@ public static partial class SmcAnalysisEngine
         }
     }
 
+    // Default sweep/OB/FVG owners have separate timelines. The internal structure thresholds
+    // of sweep and OB are currently identical, but their defaults remain independently owned.
+    internal sealed class ConfluenceDirections
+    {
+        private readonly CoreSmcLiquiditySweepParameter _sweep = new();
+        private readonly CoreSmcOrderBlockParameter _ob = new();
+        private readonly CoreSmcFvgParameter _fvg = new();
+        private readonly PatternSeriesContext _ctx;
+        private readonly StructureShiftEngine.Cursor _sweepStructure, _obStructure;
+        private readonly PatternEventTimeline<SmcTimelineKey> _st, _ot, _ft;
+        private readonly SmcLiquidityPoolRecord[] _buy, _sell;
+        private readonly SmcZoneRecord[] _ou, _od, _fu, _fd;
+        private readonly int _smin, _omin, _fmin;
+        private int _nb, _ns, _nou, _nod, _nfu, _nfd, _poolId, _obId, _fvgId, _lastBos;
+        private bool _inducement;
+
+        internal ConfluenceDirections(IReadOnlyList<CandleData> bars, int count)
+        {
+            // OB can read ATR ending at t - MaxObLookbackBars - 1; sweep at t - RightBars - 1.
+            _ctx = new(bars, Math.Max(PatternSpecConstants.AtrPeriod, Math.Max(_sweep.AtrPeriod,
+                Math.Max(_ob.AtrPeriod, _fvg.AtrPeriod))), Math.Max(_sweep.RightBars, _ob.MaxObLookbackBars));
+            _sweepStructure = new(_ctx, StructureParameters(_sweep.ZigZagThresholdPercent), count);
+            _obStructure = new(_ctx, StructureParameters(_ob.ZigZagThresholdPercent), count);
+            _buy = new SmcLiquidityPoolRecord[_sweep.MaxActivePools]; _sell = new SmcLiquidityPoolRecord[_sweep.MaxActivePools];
+            _ou = new SmcZoneRecord[_ob.MaxActiveZones]; _od = new SmcZoneRecord[_ob.MaxActiveZones];
+            _fu = new SmcZoneRecord[_fvg.MaxActiveZones]; _fd = new SmcZoneRecord[_fvg.MaxActiveZones];
+            _smin = _sweep.ComputeRuntimeMinBars(); _omin = _ob.ComputeRuntimeMinBars(); _fmin = _fvg.ComputeRuntimeMinBars();
+            _st = new(count); _ot = new(count); _ft = new(count);
+            // Up to two distinct fractal pools per bar; each pool can fire only once.
+            _st.Reserve(checked(count * 2));
+            // At most one OB and one FVG are created per bar. A zone can fire on
+            // creation OR at most its configured number of distinct touches.
+            _ot.Reserve(checked(count * Math.Max(1, _ob.MaxTouchSignalsPerZone)));
+            _ft.Reserve(checked(count * Math.Max(1, _fvg.MaxTouchSignalsPerZone)));
+        }
+
+        internal PatternSeriesContext Context => _ctx;
+
+        internal void Reset(int start)
+        {
+            _ctx.ResetValidSegment(start);
+            _sweepStructure.Reset(); _obStructure.Reset();
+            _st.Reset(); _ot.Reset(); _ft.Reset();
+            _nb = _ns = _nou = _nod = _nfu = _nfd = 0;
+            _poolId = _obId = _fvgId = 1;
+            _lastBos = -1;
+            _inducement = false;
+        }
+
+        internal void Advance(int t, out int? sweep, out int? fvg, out int? ob)
+        {
+            int trend = _sweepStructure.Trend, prot = _sweepStructure.ProtectedSwingBar;
+            var shift = _sweepStructure.Advance(t);
+            AdvancePools(_ctx, _sweep, t, trend, prot, _lastBos, ref _inducement, _buy, ref _nb, _sell, ref _ns,
+                ref _poolId, _smin, _sweep.MaxActivePools, _sweep.MinEqualSwingIntervalBars, _sweep.MaxEqualSwingIntervalBars,
+                _st, out _, out _);
+            if (shift is { } e) UpdateBosInducementState(in e, ref _lastBos, ref _inducement);
+            sweep = Current(_st, t, _smin, _sweep.DirectionMode);
+
+            AdvanceFvg(_ctx, t, _fvg, _fvg.FvgSignalMode, PatternFlagParameterLimits.SmcIfvgSignalModeDefault,
+                _fvg.FillMode, false, _fmin, _fvg.MaxActiveZones, _fu, ref _nfu, _fd, ref _nfd, null, null, ref _fvgId, _ft);
+            fvg = Current(_ft, t, _fmin, _fvg.DirectionMode);
+
+            int prior = _obStructure.ProtectedSwingBar;
+            var obShift = _obStructure.Advance(t);
+            var bar = _ctx[t];
+            AdvanceObZones(in bar, t, _ob, _ob.ObSignalMode, PatternFlagParameterLimits.SmcBreakerSignalModeDefault, false,
+                _omin, _ob.MaxActiveZones, _ou, ref _nou, _od, ref _nod, null, null, _ot);
+            if (obShift is { } o)
+                TryCreateOrderBlock(_ctx, prior, in o, t, _ob, _ob.ObSignalMode, PatternFlagParameterLimits.SmcSweepPrecedenceWindowDefault,
+                    false, _omin, -1, -1, ref _obId, _ou, ref _nou, _od, ref _nod, _ob.MaxActiveZones, _ot);
+            ob = Current(_ot, t, _omin, _ob.DirectionMode);
+        }
+
+        private static int? Current(PatternEventTimeline<SmcTimelineKey> timeline, int t, int minimum, PatternDirectionMode filter)
+            => t + 1 < minimum ? null : timeline.DirectionAt(t, PatternEngineSupport.AllowsBullish(filter), PatternEngineSupport.AllowsBearish(filter));
+    }
+
     internal readonly record struct LiquidityObservation(decimal? BuyLevel, decimal? SellLevel, bool EqualHigh, bool EqualLow);
 
     internal sealed class LiquidityObserver : IDisposable
@@ -828,10 +906,10 @@ public static partial class SmcAnalysisEngine
         bool includeSingleSwings,
         bool includeEqualHighsLows,
         bool includeInducement) => type switch
-    {
-        SmcLiquidityType.SingleHigh or SmcLiquidityType.SingleLow => includeSingleSwings,
-        SmcLiquidityType.EqualHighs or SmcLiquidityType.EqualLows => includeEqualHighsLows,
-        SmcLiquidityType.Inducement => includeInducement,
-        _ => false,
-    };
+        {
+            SmcLiquidityType.SingleHigh or SmcLiquidityType.SingleLow => includeSingleSwings,
+            SmcLiquidityType.EqualHighs or SmcLiquidityType.EqualLows => includeEqualHighsLows,
+            SmcLiquidityType.Inducement => includeInducement,
+            _ => false,
+        };
 }

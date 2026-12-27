@@ -25,7 +25,7 @@ public sealed class LiquidityMapTests(ITestOutputHelper log)
     private static CoreCandleData B(int i, decimal close = 100m, decimal? high = null, decimal? low = null, long volume = 5) =>
         new(new DateTime(1900, 1, 1).AddMinutes(i), close, high ?? close, low ?? close, close, volume);
     private static CandleData Raw(CoreCandleData b) => new(b.Timestamp,b.Open,b.High,b.Low,b.Close,b.Volume);
-    private static CoreLiquidityMapIndicator Create() => Assert.IsType<CoreLiquidityMapIndicator>(IndicatorFactory.CreateStatic(IndicatorType.LiquidityMap));
+    private static CoreLiquidityMapIndicator Create() => new();
     private static IIndicatorResult Run(CoreCandleData[] bars)
     {
         var r = Create().Calculate(bars);
@@ -58,7 +58,9 @@ public sealed class LiquidityMapTests(ITestOutputHelper log)
         Assert.Equal(0,ScreenerHistoryRequirements.GetRequiredCandleCount(condition));
         Assert.True(ScreenerHistoryRequirements.RequiresFullHistory(condition));
         var ind = Create();
-        var settings = DefaultCoreIndicatorSettings.GetDefault().Single(s=>s.TypeEnum==type);
+        Assert.False(IndicatorFactory.IsRegisteredStatic(type));
+        Assert.DoesNotContain(DefaultCoreIndicatorSettings.GetDefault(), s => s.TypeEnum == type);
+        var settings = ind.GetDefaultSettings();
         Assert.IsType<CoreLiquidityMapParameter>(settings.ParameterObject); Assert.True(settings.IsOverlay);
         Assert.Equal(Keys[..2],Keys.Where(k => !IndicatorChartSuppression.IsSuppressed(type,k)));
         Assert.Equal(Keys,Keys.Where(k => !IndicatorChartSuppression.IsDataWindowSuppressed(type,k)));

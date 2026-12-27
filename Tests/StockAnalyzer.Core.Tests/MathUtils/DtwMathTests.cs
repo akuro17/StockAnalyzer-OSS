@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Diagnostics.Tracing;
+using System.Linq;
+using System.Threading;
 using System.Text.RegularExpressions;
 using StockAnalyzer.Core.MathUtils;
 using Xunit;
@@ -194,5 +197,202 @@ namespace StockAnalyzer.Core.Tests.MathUtils
             double[] p = { 5, 5, 5 };
             Assert.Equal(0.0, DtwMath.Calculate(p, p), Precision);
         }
+
+        [Theory]
+        [InlineData(1000, 1000)]
+        [InlineData(1001, 1000)]
+        [InlineData(1, 1000001)]
+        public void BoundedDistancesEnforceLogicalProductIndependentOfBand(int n, int m)
+        {
+            double[] p = Enumerable.Range(0, n).Select(i => (double)(i % 13 - 6)).ToArray();
+            double[] q = Enumerable.Range(0, m).Select(i => (double)(i % 17 - 9)).ToArray();
+            var p2 = p.Select((v, i) => ((double)i, v)).ToArray();
+            var q2 = q.Select((v, i) => ((double)i, v)).ToArray();
+            var originalP = p.ToArray();
+            var originalQ = q.ToArray();
+
+            foreach (int radius in new[] { DtwMath.UnconstrainedRadius, 0, 1 })
+            {
+                double old = DtwMath.Calculate(p, q, radius);
+                Assert.True(double.IsFinite(old));
+                if ((long)n * m <= MathBufferLimits.DtwMaxMatrixCells)
+                {
+                    Assert.Equal(old, DtwMath.CalculateBounded(p, q, radius, default));
+                    Assert.Equal(old, DtwMath.CalculateBounded(q, p, radius, default));
+                }
+                else
+                {
+                    Assert.Throws<ArgumentOutOfRangeException>(() => DtwMath.CalculateBounded(p, q, radius, default));
+                    Assert.Throws<ArgumentOutOfRangeException>(() => DtwMath.CalculateBounded(q, p, radius, default));
+                }
+            }
+
+            var old1 = FrechetMath.CalculateDiscreteFrechetDistance(p, q);
+            var old2 = FrechetMath.CalculateDiscreteFrechetDistance2D(p2, q2);
+            Assert.True(double.IsFinite(old1));
+            Assert.True(double.IsFinite(old2));
+            if ((long)n * m <= MathBufferLimits.DtwMaxMatrixCells)
+            {
+                Assert.Equal(old1, FrechetMath.CalculateDiscreteFrechetDistanceBounded(p, q, default));
+                Assert.Equal(old1, FrechetMath.CalculateDiscreteFrechetDistanceBounded(q, p, default));
+                Assert.Equal(old2, FrechetMath.CalculateDiscreteFrechetDistance2DBounded(p2, q2, default));
+                Assert.Equal(old2, FrechetMath.CalculateDiscreteFrechetDistance2DBounded(q2, p2, default));
+            }
+            else
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => FrechetMath.CalculateDiscreteFrechetDistanceBounded(p, q, default));
+                Assert.Throws<ArgumentOutOfRangeException>(() => FrechetMath.CalculateDiscreteFrechetDistanceBounded(q, p, default));
+                Assert.Throws<ArgumentOutOfRangeException>(() => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(p2, q2, default));
+                Assert.Throws<ArgumentOutOfRangeException>(() => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(q2, p2, default));
+            }
+            Assert.Equal(originalP, p);
+            Assert.Equal(originalQ, q);
+        }
+
+        [Fact]
+        public void BoundedDistancesUseLongCellProductNotOverflowingInt()
+        {
+            var p = new double[50_000];
+            var q = new double[50_000];
+            var p2 = new (double, double)[50_000];
+            var q2 = new (double, double)[50_000];
+            Assert.Throws<ArgumentOutOfRangeException>(() => DtwMath.CalculateBounded(p, q, 0, default));
+            Assert.Throws<ArgumentOutOfRangeException>(() => FrechetMath.CalculateDiscreteFrechetDistanceBounded(p, q, default));
+            Assert.Throws<ArgumentOutOfRangeException>(() => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(p2, q2, default));
+        }
+
+        [Fact]
+        public void BoundedDistancesPreserveSpanValidationAndSingletons()
+        {
+            double[] one = { -3d }, two = { 5d };
+            (double T, double P)[] a = { (-2d, -3d) }, b = { (1d, 1d) };
+            Assert.Equal(8d, DtwMath.CalculateBounded(one, two, -1, default));
+            Assert.Equal(8d, FrechetMath.CalculateDiscreteFrechetDistanceBounded(one, two, default));
+            Assert.Equal(5d, FrechetMath.CalculateDiscreteFrechetDistance2DBounded(a, b, default));
+
+            Assert.Throws<ArgumentException>(() => DtwMath.CalculateBounded(default, one, -1, default));
+            Assert.Throws<ArgumentException>(() => DtwMath.CalculateBounded(one, default, -1, default));
+            Assert.Throws<ArgumentException>(() => DtwMath.CalculateBounded(one, two, -2, default));
+            Assert.Throws<ArgumentException>(() => FrechetMath.CalculateDiscreteFrechetDistanceBounded(default, one, default));
+            Assert.Throws<ArgumentException>(() => FrechetMath.CalculateDiscreteFrechetDistanceBounded(one, default, default));
+            Assert.Throws<ArgumentException>(() => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(default, a, default));
+            Assert.Throws<ArgumentException>(() => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(a, default, default));
+
+            double[] p = { -3, -1, 2, 4, -1, 5 }, q = { -3, 2, 5 };
+            var p2 = p.Select((v, i) => (v, (double)(i - 6))).ToArray();
+            var q2 = q.Select((v, i) => (v, (double)(i - 4))).ToArray();
+            foreach (int r in new[] { -1, 0, 1, 3, int.MaxValue })
+            {
+                Assert.Equal(DtwMath.Calculate(p, q, r), DtwMath.CalculateBounded(p, q, r, default));
+                Assert.Equal(DtwMath.Calculate(q, p, r), DtwMath.CalculateBounded(q, p, r, default));
+            }
+            Assert.Equal(FrechetMath.CalculateDiscreteFrechetDistance(p, q), FrechetMath.CalculateDiscreteFrechetDistanceBounded(p, q, default));
+            Assert.Equal(FrechetMath.CalculateDiscreteFrechetDistance2D(p2, q2), FrechetMath.CalculateDiscreteFrechetDistance2DBounded(p2, q2, default));
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Assert.ThrowsAny<OperationCanceledException>(() => DtwMath.CalculateBounded(one, two, -1, cts.Token));
+            Assert.ThrowsAny<OperationCanceledException>(() => FrechetMath.CalculateDiscreteFrechetDistanceBounded(one, two, cts.Token));
+            Assert.ThrowsAny<OperationCanceledException>(() => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(a, b, cts.Token));
+        }
+
+        [Theory]
+        [InlineData(double.NaN)]
+        [InlineData(double.PositiveInfinity)]
+        [InlineData(double.NegativeInfinity)]
+        public void BoundedDistancesTreatNonfiniteInputAsMissingNotZero(double invalid)
+        {
+            var p = new[] { -1d, invalid, 3d };
+            var q = new[] { 2d, 0d };
+            Assert.True(double.IsNaN(DtwMath.CalculateBounded(p, q, 0, default)));
+            Assert.True(double.IsNaN(DtwMath.CalculateBounded(q, p, -1, default)));
+            Assert.True(double.IsNaN(FrechetMath.CalculateDiscreteFrechetDistanceBounded(p, q, default)));
+            Assert.True(double.IsNaN(FrechetMath.CalculateDiscreteFrechetDistanceBounded(q, p, default)));
+            var q2 = new[] { (1d, -2d), (3d, 4d) };
+            foreach (var p2 in new[] { new[] { (invalid, 1d) }, new[] { (1d, invalid) }, new[] { (-1d, 2d), (invalid, invalid) } })
+            {
+                Assert.True(double.IsNaN(FrechetMath.CalculateDiscreteFrechetDistance2DBounded(p2, q2, default)));
+                Assert.True(double.IsNaN(FrechetMath.CalculateDiscreteFrechetDistance2DBounded(q2, p2, default)));
+            }
+            if (double.IsNaN(invalid))
+            {
+                Assert.True(double.IsNaN(DtwMath.Calculate(p, q)));
+                Assert.True(double.IsNaN(FrechetMath.CalculateDiscreteFrechetDistance(p, q)));
+                Assert.True(double.IsNaN(FrechetMath.CalculateDiscreteFrechetDistance2D(new[] { (invalid, 1d) }, q2)));
+            }
+        }
+
+        [Theory]
+        [InlineData(0, 2048)]
+        [InlineData(1, 1024)]
+        [InlineData(2, 1024)]
+        public void BoundedDistanceCancelsAtActualRentAndReturnsTheLease(int kind, int bucketLength)
+        {
+            var p = Enumerable.Range(0, 1000).Select(i => (double)(i % 29 - 15)).ToArray();
+            var q = Enumerable.Range(0, 1000).Select(i => (double)(i % 31 - 16)).ToArray();
+            var p2 = p.Select((v, i) => ((double)i, v)).ToArray();
+            var q2 = q.Select((v, i) => ((double)i, v)).ToArray();
+            using var cts = new CancellationTokenSource();
+            double Invoke(CancellationToken token) => kind switch
+            {
+                0 => DtwMath.CalculateBounded(p, q, -1, token),
+                1 => FrechetMath.CalculateDiscreteFrechetDistanceBounded(p, q, token),
+                _ => FrechetMath.CalculateDiscreteFrechetDistance2DBounded(p2, q2, token)
+            };
+            // Warm the relevant pool and establish the result before observing the next actual Rent event.
+            double expected = Invoke(default);
+            using (var listener = new CancelOnRent(cts, bucketLength))
+            {
+                var ex = Assert.ThrowsAny<OperationCanceledException>(() => Invoke(cts.Token));
+                Assert.Equal(cts.Token, ex.CancellationToken);
+                Assert.Equal(1, listener.Rents);
+                Assert.Equal(1, listener.Returns);
+            }
+            Assert.Equal(expected, Invoke(default));
+        }
+
+        private sealed class CancelOnRent : EventListener
+        {
+            private readonly CancellationTokenSource _source;
+            private readonly int _thread;
+            private readonly int _bucketLength;
+            private int _bufferId;
+            public int Rents { get; private set; }
+            public int Returns { get; private set; }
+
+            public CancelOnRent(CancellationTokenSource source, int bucketLength)
+            {
+                _source = source;
+                _thread = Environment.CurrentManagedThreadId;
+                _bucketLength = bucketLength;
+            }
+
+            protected override void OnEventSourceCreated(EventSource eventSource)
+            {
+                if (eventSource.Name == "System.Buffers.ArrayPoolEventSource") EnableEvents(eventSource, EventLevel.Verbose);
+            }
+
+            protected override void OnEventWritten(EventWrittenEventArgs e)
+            {
+                if (_source is null || Environment.CurrentManagedThreadId != _thread
+                    || e.Payload is null || e.Payload.Count < 2 || e.Payload[1] is not int size || size != _bucketLength)
+                    return;
+
+                if (e.EventName == "BufferRented")
+                {
+                    Rents++;
+                    if (Rents == 1)
+                    {
+                        _bufferId = (int)e.Payload[0]!;
+                        _source.Cancel();
+                    }
+                }
+                else if (e.EventName == "BufferReturned" && Rents != 0 && (int)e.Payload[0]! == _bufferId)
+                {
+                    Returns++;
+                }
+            }
+        }
+
     }
 }

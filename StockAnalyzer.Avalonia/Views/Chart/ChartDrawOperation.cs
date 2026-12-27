@@ -41,6 +41,7 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
     private readonly float _rlFontSize;
     private readonly SKColor _rlForeground;
     private readonly AxisHitResult _hoveredAxis;
+    private readonly bool _currentDrawingIsScreenSpace;
 
     public ChartDrawOperation(
         global::Avalonia.Rect bounds,
@@ -61,7 +62,8 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
         Drawing.IChartObject? currentDrawingObject = null,
         Drawing.LayeredDrawingScene? layeredScene = null,
         ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default,
-        AxisHitResult hoveredAxis = default)
+        AxisHitResult hoveredAxis = default,
+        bool currentDrawingIsScreenSpace = false)
     {
         _bounds = bounds;
         _snapshot = snapshot;
@@ -83,6 +85,7 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
         _layeredScene = layeredScene;
         _rlPresentation = rlPresentation; _rlFontSize = rlFontSize; _rlForeground = rlForeground;
         _hoveredAxis = hoveredAxis;
+        _currentDrawingIsScreenSpace = currentDrawingIsScreenSpace;
     }
 
     public global::Avalonia.Rect Bounds => _bounds;
@@ -145,7 +148,7 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
             _controlBounds,
             _snapPoint,
             _currentDrawingObject,
-            _layeredScene, _rlPresentation, _rlFontSize, _rlForeground, _hoveredAxis);
+            _layeredScene, _rlPresentation, _rlFontSize, _rlForeground, _hoveredAxis, skipBackground: false, _currentDrawingIsScreenSpace);
 
         canvas.Restore();
     }

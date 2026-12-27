@@ -48,6 +48,10 @@ public partial class ChartViewModel
             if (_drawingRepository is not null && _drawingsOwnerSymbol is not null
                 && !_drawingsOwnerIsSynthetic)
             {
+                if (_drawingsOwnerTimeFrame != TimeframeType.Daily)
+                {
+                    DisableMainVisibleStartOnTimeframeChange();
+                }
                 var outgoing = ObjectManager.GetSnapshot();
                 if (!IsDrawingsStale() && ShouldPersistDrawingsSnapshot(outgoing))
                     await SaveDrawingsIfCurrent(_drawingsOwnerSymbol, _drawingsOwnerTimeFrame, BuildDrawingsPayload(outgoing)).Completion;

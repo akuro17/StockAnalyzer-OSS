@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.MathUtils;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Analysis;
 
+[Collection("LongRunningMeasurement")]
 public class HoughTransformEngineTests
 {
     [Fact]
@@ -353,4 +356,258 @@ public class HoughTransformEngineTests
         Assert.NotNull(channels);
         Assert.Empty(channels);
     }
+
+    [Fact]
+    public void ScaledRaw_HighPricesSurviveClampedGridAndEveryReturnedEndpointMatchesRhoTheta()
+    {
+        HoughPoint[] points = [new(0, 50000), new(1, 50001), new(2, 50002), new(3, 50003), new(4, 50004)];
+        var result = HoughTransformEngine.DetectLines(points, 5, voteThreshold: 3, normalization: HoughNormalizationMode.Raw);
+        Assert.Equal(4096, result.AccumulatorRows);
+        Assert.NotEmpty(result.Lines);
+        Assert.Contains(result.Lines, line => !line.IsVertical);
+        foreach (var line in result.Lines)
+        {
+            if (line.IsVertical) continue;
+            Assert.Equal((decimal)(line.Rho / Math.Sin(line.Theta)), line.StartPrice);
+            Assert.Equal((decimal)((line.Rho - Math.Cos(line.Theta)) / Math.Sin(line.Theta)), line.EndPrice);
+            Assert.Equal((double)((line.EndPrice - line.StartPrice) / 4m), line.Slope);
+        }
+    }
+
+    [Theory]
+    [InlineData(HoughNormalizationMode.Raw, 1, 2, 1, 2)]
+    [InlineData(HoughNormalizationMode.Relative, 1, 2, 10, 20)]
+    [InlineData(HoughNormalizationMode.ZScore, -1, 1, 10, 20)]
+    public void ExactAffineInverse_IsIndependentOfVoteQuantization(HoughNormalizationMode mode,
+        double u0, double u1, int p0, int p1)
+    {
+        var tx = new HoughTransformEngine.PriceTransform(mode, mode == HoughNormalizationMode.ZScore ? 15 : 0,
+            mode == HoughNormalizationMode.ZScore ? 5 : mode == HoughNormalizationMode.Relative ? 10 : 1);
+        Assert.Equal((decimal)p0, tx.Inverse(u0));
+        Assert.Equal((decimal)p1, tx.Inverse(u1));
+    }
+
+    [Fact]
+    public void ExactLogInverseAndNarrowing_RejectOnlyInvalidEndpoints()
+    {
+        var log = new HoughTransformEngine.PriceTransform(HoughNormalizationMode.Log, 0, 10);
+        Assert.Equal(10m, log.Inverse(0));
+        Assert.InRange(log.Inverse(Math.Log(2))!.Value, 20m - 0.000000001m, 20m + 0.000000001m);
+        Assert.NotNull(log.Inverse(50));
+        Assert.Null(log.Inverse(Math.BitIncrement(50)));
+        var raw = new HoughTransformEngine.PriceTransform(HoughNormalizationMode.Raw, 0, 1);
+        const double limit = IndicatorDefaultConstants.MaxDoubleToDecimalMagnitude;
+        foreach (double sign in new[] { 1d, -1d })
+        {
+            Assert.Null(raw.Inverse(sign * limit));
+            Assert.Null(raw.Inverse(sign * Math.BitIncrement(limit)));
+            Assert.NotNull(raw.Inverse(sign * Math.BitDecrement(limit)));
+        }
+        Assert.Null(raw.Inverse(double.NaN));
+        Assert.Null(raw.Inverse(double.PositiveInfinity));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void OuterRows_AreVotedAndScannedWithDeterministicTies(int price)
+    {
+        HoughPoint[] pts = [new(0, price), new(0, price)];
+        var r = HoughTransformEngine.DetectLines(pts, 2, thetaStepDegrees: 10, rhoStep: .05,
+            voteThreshold: 2, maxLines: 18, normalization: HoughNormalizationMode.Raw, rhoSuppression: 0, thetaSuppressionDegrees: 0);
+        Assert.Equal(40, r.AccumulatorRows);
+        Assert.Equal(18, r.Lines.Count);
+        var horizontal = Assert.Single(r.Lines, p => Math.Abs(p.Theta - Math.PI / 2) < 1e-12);
+        Assert.Equal(price * .975, horizontal.Rho, 12);
+        Assert.Equal(price * .975m, horizontal.StartPrice);
+        for (int i = 1; i < r.Lines.Count; i++)
+        {
+            var a = r.Lines[i - 1]; var b = r.Lines[i];
+            Assert.True(a.Rho < b.Rho || (a.Rho == b.Rho && a.Theta < b.Theta));
+        }
+    }
+
+    [Theory]
+    [InlineData(HoughNormalizationMode.Raw)]
+    [InlineData(HoughNormalizationMode.Relative)]
+    [InlineData(HoughNormalizationMode.ZScore)]
+    [InlineData(HoughNormalizationMode.Log)]
+    public void StrictModes_OnlySurvivorsVoteAndNoPeakIsValid(HoughNormalizationMode mode)
+    {
+        HoughPoint[] pts = [new(-1, -50, double.MaxValue), new(0, -1, double.NaN), new(0, 10, 2.5),
+            new(0, 20, 3.5), new(1, 0, double.NegativeInfinity), new(2, decimal.MaxValue, 1)];
+        var noPeak = HoughTransformEngine.DetectLinesDetailed(pts, 2, voteThreshold: 7, normalization: mode);
+        Assert.Equal((true, false, false), (noPeak.IsValid, noPeak.IsDegenerate, noPeak.FallbackUsed));
+        Assert.Equal(2, noPeak.Result.TotalCandidatePoints);
+        Assert.Empty(noPeak.Result.Lines);
+        var r = HoughTransformEngine.DetectLinesDetailed(pts, 2, voteThreshold: 6, maxLines: 180, normalization: mode);
+        Assert.True(r.IsValid);
+        var v = Assert.Single(r.Result.Lines, x => x.IsVertical);
+        Assert.Equal((6, 0, 0, 10m, 20m), (v.Votes, v.StartBar, v.EndBar, v.StartPrice, v.EndPrice));
+        Assert.True(double.IsPositiveInfinity(v.Slope));
+    }
+
+    [Fact]
+    public void InvalidInputs_FailClosedBeforeVotingAndDoNotPoisonTwoFollowingVotes()
+    {
+        HoughPoint[] p = [new(0, 10), new(1, 20)];
+        var original = (HoughPoint[])p.Clone();
+        static void Invalid(HoughDetectionDetails d)
+        {
+            Assert.Same(HoughTransformResult.Empty, d.Result);
+            Assert.Equal((false, true, false), (d.IsValid, d.IsDegenerate, d.FallbackUsed));
+        }
+        HoughDetectionDetails Run(HoughPoint[] pts, HoughNormalizationMode mode = HoughNormalizationMode.Raw,
+            int bars = 2, double theta = 1, double rho = .02, double ts = 10, double rs = .08, int max = 5, int threshold = 1) =>
+            HoughTransformEngine.DetectLinesDetailed(pts, bars, theta, rho, threshold, max, mode, rs, ts);
+        Invalid(Run(null!)); Invalid(Run([])); Invalid(Run([p[0]])); Invalid(Run(p, bars: 1));
+        Invalid(Run(p, (HoughNormalizationMode)100)); Invalid(Run(p, theta: 0)); Invalid(Run(p, rho: -1));
+        Invalid(Run(p, rs: -1)); Invalid(Run(p, ts: -1)); Invalid(Run(p, max: 0)); Invalid(Run(p, threshold: 0));
+        foreach (var bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            Invalid(Run(p, theta: bad)); Invalid(Run(p, rho: bad)); Invalid(Run(p, rs: bad)); Invalid(Run(p, ts: bad));
+        }
+        Invalid(Run([p[0], new(2, 20)])); Invalid(Run([p[0], new(1, 20, double.NaN)]));
+        foreach (var mode in new[] { HoughNormalizationMode.Relative, HoughNormalizationMode.Log })
+        {
+            Invalid(Run([new(0, 0), p[1]], mode)); Invalid(Run([new(0, -1), p[1]], mode));
+        }
+        Invalid(Run([p[0], new(1, 10)], HoughNormalizationMode.ZScore));
+        Invalid(Run([new(0, 0), new(1, .000000000002m)], HoughNormalizationMode.ZScore));
+        Invalid(Run([new(0, 10, int.MaxValue), p[1]])); Invalid(Run([new(0, 10, double.MaxValue), p[1]]));
+        var ok = Run([new(0, 10, int.MaxValue - 1d), new(1, 20, -double.MaxValue)]);
+        Assert.True(ok.IsValid);
+        var a = Run(p); var b = Run(p);
+        Assert.True(a.IsValid && b.IsValid);
+        Assert.NotEmpty(a.Result.Lines);
+        Assert.Equal(a.Result.Lines.ToArray(), b.Result.Lines.ToArray());
+        Assert.Equal(original, p);
+    }
+
+    [Fact]
+    public void ZScore_PopulationDeviationThresholdIsIndependentOfTheAbsolutePrice()
+    {
+        const decimal origin = 1000000000000000000m;
+        HoughPoint[] flat = [new(0, origin), new(1, origin + .000000000002m)];
+        HoughPoint[] varying = [new(0, origin), new(1, origin + 2m)];
+        Assert.False(HoughTransformEngine.DetectLinesDetailed(flat, 2, normalization: HoughNormalizationMode.ZScore).IsValid);
+        var result = HoughTransformEngine.DetectLinesDetailed(varying, 2, voteThreshold: 1, normalization: HoughNormalizationMode.ZScore);
+        Assert.True(result.IsValid);
+        Assert.Contains(result.Result.Lines, x => !x.IsVertical && x.EndPrice != x.StartPrice);
+    }
+
+    [Fact]
+    public void StrictChannelPairing_DropsOnlyAnUnrepresentableWidthOrThreshold()
+    {
+        static HoughDetectedLine At(decimal p) => new(0, 1, 2, 0, 0, 0, 1, p, p, 1, 2, HoughLineType.Neutral);
+        HoughDetectedLine[] mixed = [At(decimal.MinValue), At(0m), At(decimal.MaxValue)];
+        var valid = HoughTransformEngine.DetectChannelsCore(mixed, 1, HoughNormalizationMode.Raw);
+        Assert.Equal(2, valid.Count);
+        Assert.All(valid, c => Assert.Equal(decimal.MaxValue, c.Width));
+        Assert.Empty(HoughTransformEngine.DetectChannelsCore(mixed, 1e29, HoughNormalizationMode.Raw));
+    }
+
+    [Fact]
+    public void Raw_ExtremeDecimalEndpointsAndLargeBarCoordinates_DoNotOverflow()
+    {
+        HoughPoint[] pts = [new(int.MaxValue - 1, decimal.MinValue), new(int.MaxValue - 1, decimal.MaxValue)];
+        var r = HoughTransformEngine.DetectLinesDetailed(pts, int.MaxValue, thetaStepDegrees: .1, rhoStep: .001,
+            voteThreshold: 2, maxLines: 1800, normalization: HoughNormalizationMode.Raw);
+        Assert.True(r.IsValid); Assert.Equal((4096, 1800), (r.Result.AccumulatorRows, r.Result.AccumulatorCols));
+        var vertical = Assert.Single(r.Result.Lines, l => l.IsVertical);
+        Assert.Equal((int.MaxValue - 1, decimal.MinValue, decimal.MaxValue),
+            (vertical.StartBar, vertical.StartPrice, vertical.EndPrice));
+        Assert.DoesNotContain(r.Result.Lines, l => !l.IsVertical);
+    }
+
+    [Theory]
+    [InlineData(HoughNormalizationMode.Raw)]
+    [InlineData(HoughNormalizationMode.Relative)]
+    [InlineData(HoughNormalizationMode.Log)]
+    [InlineData(HoughNormalizationMode.ZScore)]
+    public void CandleEntry_PropagatesStatusAndRefinesRealPivots(HoughNormalizationMode mode)
+    {
+        var bars = new List<CandleData>();
+        for (int i = 0; i < 80; i++)
+        {
+            decimal close = 1000m + i * 5m + (decimal)Math.Sin(i * .4) * 50m;
+            bars.Add(new CandleData(new DateTime(2025, 1, 1).AddDays(i), close - 2, close + 10, close - 10, close, 100));
+        }
+        var detail = HoughTransformEngine.DetectLinesFromCandlesDetailed(bars, 80, 2, voteThreshold: 2, normalization: mode);
+        Assert.True(detail.IsValid); Assert.False(detail.FallbackUsed);
+        Assert.NotEmpty(detail.Result.Lines);
+        var direct = HoughTransformEngine.DetectLinesFromCandles(bars, 80, 2, voteThreshold: 2, normalization: mode);
+        Assert.Equal(direct.Lines.ToArray(), detail.Result.Lines.ToArray());
+        Assert.Equal(direct.Channels.ToArray(), detail.Result.Channels.ToArray());
+        Assert.True(HoughTransformEngine.DetectLinesFromCandlesDetailed(bars, 80, 2, voteThreshold: int.MaxValue,
+            normalization: mode).IsValid);
+        var invalid = HoughTransformEngine.DetectLinesFromCandlesDetailed(bars, 80, 2, thetaStepDegrees: double.NaN, normalization: mode);
+        Assert.False(invalid.IsValid); Assert.True(invalid.IsDegenerate); Assert.Same(HoughTransformResult.Empty, invalid.Result);
+    }
+
+    [Fact]
+    public void AuditM1_LargeVoteBufferRentsAndReturnsExactlyOnce()
+    {
+        HoughPoint[] points = [new(0, 50000m), new(1, 50000m)];
+        var before = LargeBufferPool<int>.GetSnapshot();
+        var r = HoughTransformEngine.DetectLinesDetailed(points, 2, thetaStepDegrees: .1, normalization: HoughNormalizationMode.Raw);
+        var after = LargeBufferPool<int>.GetSnapshot();
+        Assert.True(r.IsValid);
+        Assert.Equal((4096, 1800), (r.Result.AccumulatorRows, r.Result.AccumulatorCols));
+        Assert.Equal(before.LargeRents + 1, after.LargeRents);
+        Assert.Equal(before.LargeReturns + 1, after.LargeReturns);
+        Assert.Equal(before.ActiveLargeLeases, after.ActiveLargeLeases);
+
+        var rejected = HoughTransformEngine.DetectLinesDetailed([new(0, 1, double.MaxValue), points[1]], 2,
+            normalization: HoughNormalizationMode.Raw);
+        Assert.False(rejected.IsValid);
+        Assert.Equal(after, LargeBufferPool<int>.GetSnapshot());
+        var legacy = HoughTransformEngine.DetectLines(points, 2, thetaStepDegrees: .1);
+        Assert.Equal(after, LargeBufferPool<int>.GetSnapshot());
+        var repeated = HoughTransformEngine.DetectLinesDetailed(points, 2, thetaStepDegrees: .1, normalization: HoughNormalizationMode.Raw);
+        Assert.Equal(r.Result.Lines.ToArray(), repeated.Result.Lines.ToArray());
+        var end = LargeBufferPool<int>.GetSnapshot();
+        Assert.Equal(after.LargeRents + 1, end.LargeRents);
+        Assert.Equal(after.LargeReturns + 1, end.LargeReturns);
+        Assert.Equal(after.ActiveLargeLeases, end.ActiveLargeLeases);
+    }
+
+    [Fact]
+    public void AuditM2_ThetaSuppressionKeepsLegacyRoundingAndFiniteHugeAngles()
+    {
+        HoughPoint[] points = [new(0, 0), new(0, 0)];
+        const double degrees = 180d / 29d;
+        var r = HoughTransformEngine.DetectLines(points, 2, thetaStepDegrees: degrees,
+            voteThreshold: 2, maxLines: 2, normalization: HoughNormalizationMode.Raw, rhoSuppression: 0,
+            thetaSuppressionDegrees: degrees);
+        Assert.Equal(29, r.AccumulatorCols);
+        Assert.Equal(new[] { 0d, Math.PI / 29 }, r.Lines.Select(x => x.Theta).ToArray());
+        var suppressed = HoughTransformEngine.DetectLines(points, 2, thetaStepDegrees: degrees,
+            voteThreshold: 2, maxLines: 2, normalization: HoughNormalizationMode.Raw, rhoSuppression: 0,
+            thetaSuppressionDegrees: double.MaxValue);
+        Assert.Single(suppressed.Lines);
+        Assert.Equal(0, suppressed.Lines[0].Theta);
+    }
+
+    [Fact]
+    public void AuditM3_LogInverseAndProductionNeverPublishRoundedToZeroEndpoints()
+    {
+        HoughPoint[] points = [new(1, 1), new(1, 1), new(0, decimal.MaxValue)];
+        var detected = HoughTransformEngine.DetectLinesDetailed(points, 2, thetaStepDegrees: .1, rhoStep: 1000,
+            voteThreshold: 2, maxLines: 1800, normalization: HoughNormalizationMode.Log, rhoSuppression: 0,
+            thetaSuppressionDegrees: 0);
+        Assert.True(detected.IsValid);
+        Assert.Contains(detected.Result.Lines, x => x.IsVertical);
+        Assert.Contains(detected.Result.Lines, x => !x.IsVertical);
+        Assert.DoesNotContain(detected.Result.Lines, x => x.StartPrice <= 0 || x.EndPrice <= 0);
+
+        var log = new HoughTransformEngine.PriceTransform(HoughNormalizationMode.Log, 0, 1);
+        Assert.Equal(0.0000000000000000000000000001m, log.Inverse(-65));
+        foreach (int u in new[] { -66, -70, -740, -750 })
+            Assert.Null(log.Inverse(u));
+        // A true zero endpoint is valid in Raw and must not be rejected by the Log-specific guard.
+        var raw = new HoughTransformEngine.PriceTransform(HoughNormalizationMode.Raw, 0, 1);
+        Assert.Equal(0m, raw.Inverse(0));
+    }
+
 }

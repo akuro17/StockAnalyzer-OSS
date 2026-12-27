@@ -55,6 +55,11 @@ public abstract class RelativeGeometricRenderer : IChartObject, IDisposable
     public bool IsLocked { get; set; } = false;
 
     [Category("Style")]
+    [DisplayName("Pin to Chart Position")]
+    [ParameterTag(DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
+
+    [Category("Style")]
     [DisplayName("Z-Index")]
     [Range(0, 100)]
     [ParameterTag(DrawingParameterTags.Common)]

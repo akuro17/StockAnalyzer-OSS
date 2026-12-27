@@ -29,17 +29,19 @@ internal sealed class ListTickersTool : IMcpTool
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
     private readonly ITickerGroupResolver _groupResolver;
     private readonly McpLimits _limits;
+    private readonly ReadOnlyDataTree? _dataTree;
 
     public ListTickersTool(IReadOnlyStockAnalyzerGateway gateway, McpLimits limits)
         : this(gateway, new TickerGroupResolver(gateway, new FileReadOnlyWorkspaceSource(PathDiscovery.ResolveConfigPathWithoutCreating(LayoutConstants.DefaultWorkspaceFileName))), limits)
     {
     }
 
-    public ListTickersTool(IReadOnlyStockAnalyzerGateway gateway, ITickerGroupResolver groupResolver, McpLimits limits)
+    public ListTickersTool(IReadOnlyStockAnalyzerGateway gateway, ITickerGroupResolver groupResolver, McpLimits limits, ReadOnlyDataTree? dataTree = null)
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         _groupResolver = groupResolver ?? throw new ArgumentNullException(nameof(groupResolver));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
+        _dataTree = dataTree;
     }
 
     public string Name => "sa_list_tickers";
@@ -183,6 +185,15 @@ internal sealed class ListTickersTool : IMcpTool
         }
         else
         {
+            if (_dataTree is { AreDataDirectoriesComplete: false })
+            {
+                string missing = string.Join(", ", _dataTree.MissingRequiredDataDirectoryItems);
+                throw new ToolException(
+                    ToolErrorCodes.DataUnavailable,
+                    $"The data folder is incomplete (missing: {missing}). Market data tools cannot read stored data until all required folders exist.",
+                    hint: "Ensure DailyDataPath, WeeklyDataPath, MonthlyDataPath, and MetadataPath exist in MarketDataSettings, then restart the server.");
+            }
+
             tickers = (await _gateway.GetAvailableTickersAsync(cancellationToken).ConfigureAwait(false))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(s => s, StringComparer.Ordinal)

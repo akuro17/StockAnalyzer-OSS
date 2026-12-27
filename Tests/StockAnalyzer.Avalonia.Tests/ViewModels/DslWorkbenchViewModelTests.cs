@@ -1446,4 +1446,68 @@ public sealed class DslWorkbenchViewModelTests
         finally { manager.Initialize(originalUi); }
     }
 
+    [Fact]
+    public async Task ExcelAliasSearchWarningAndErrorHints_SurfaceViaPureClrPropertiesAndTooltip()
+    {
+        using var vm = new DslWorkbenchViewModel(new DslExecutionService(), localizationService: new LocalizationService());
+
+        vm.FunctionSearchText = "STDEV.S";
+        Assert.NotEmpty(vm.FilteredFunctions);
+        Assert.Equal("stdev_s", vm.FilteredFunctions[0].Name);
+
+        vm.FunctionSearchText = string.Empty;
+        CalculatorFunctionInfo rankEq = vm.FilteredFunctions.First(f => f.Name == "arr_rank_eq");
+        vm.SelectedFunction = rankEq;
+        Assert.True(vm.SelectedFunctionHasExcelWarning);
+        Assert.False(string.IsNullOrWhiteSpace(vm.SelectedFunctionExcelWarningText));
+        Assert.True(vm.ExcelWarningTextsByFunction.ContainsKey("arr_rank_eq"));
+
+        CalculatorFunctionInfo absFn = vm.FilteredFunctions.First(f => f.Name == "abs");
+        vm.SelectedFunction = absFn;
+        Assert.False(vm.SelectedFunctionHasExcelWarning);
+        Assert.Null(vm.SelectedFunctionExcelWarningText);
+
+        // Verify 2-arg compatibility and 3-arg warning injection on DslCatalogRowTipConverter.
+        object? tip2 = DslCatalogRowTipConverter.Instance.Convert(
+            new object?[] { rankEq, vm.DisplayCatalog },
+            typeof(string),
+            null,
+            System.Globalization.CultureInfo.InvariantCulture);
+        object? tip3 = DslCatalogRowTipConverter.Instance.Convert(
+            new object?[] { rankEq, vm.DisplayCatalog, vm.ExcelWarningTextsByFunction },
+            typeof(string),
+            null,
+            System.Globalization.CultureInfo.InvariantCulture);
+        Assert.IsType<string>(tip2);
+        Assert.IsType<string>(tip3);
+        Assert.Contains(vm.ExcelWarningTextsByFunction["arr_rank_eq"], (string)tip3!, StringComparison.Ordinal);
+        Assert.DoesNotContain(vm.ExcelWarningTextsByFunction["arr_rank_eq"], (string)tip2!, StringComparison.Ordinal);
+
+        // Verify UnexpectedCharacter Excel error hint on STDEV.S([1, 2, 3]).
+        vm.SelectedExpressionRow!.ExpressionText = "STDEV.S([1, 2, 3])";
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.False(vm.SelectedExpressionRow.IsOk);
+        Assert.True(vm.SelectedExpressionRow.HasExcelHint);
+        Assert.Contains("stdev_s", vm.SelectedExpressionRow.ExcelHintText, StringComparison.Ordinal);
+
+        // Verify live UI LocaleChanged updates warning and error hint texts.
+        var manager = LocalizationManager.Instance;
+        string originalLang = manager.CurrentLanguage;
+        try
+        {
+            manager.Initialize("en");
+            vm.SelectedFunction = rankEq;
+            string enWarn = vm.SelectedFunctionExcelWarningText!;
+            string enHint = vm.SelectedExpressionRow.ExcelHintText!;
+
+            manager.Initialize("ja");
+            Assert.NotEqual(enWarn, vm.SelectedFunctionExcelWarningText);
+            Assert.NotEqual(enHint, vm.SelectedExpressionRow.ExcelHintText);
+        }
+        finally
+        {
+            manager.Initialize(originalLang);
+        }
+    }
+
 }

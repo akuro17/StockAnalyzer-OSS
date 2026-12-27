@@ -164,6 +164,38 @@ internal static class ChartImageToolSupport
                 definition.Remove("description");
         }
 
+        if (rootProps.TryGetPropertyValue(HorizontalLinesArgument, out JsonNode? hLinesNode)
+            && hLinesNode is JsonObject hLinesObj
+            && hLinesObj.TryGetPropertyValue("items", out JsonNode? hItemsNode)
+            && hItemsNode is JsonObject hItemsObj
+            && hItemsObj.TryGetPropertyValue("properties", out JsonNode? hPropsNode)
+            && hPropsNode is JsonObject hPropsObj)
+        {
+            foreach (KeyValuePair<string, JsonNode?> prop in hPropsObj)
+            {
+                if (prop.Value is JsonObject propObj)
+                {
+                    propObj.Remove("description");
+                }
+            }
+        }
+
+        if (rootProps.TryGetPropertyValue(BarsArgument, out JsonNode? barsNode)
+            && barsNode is JsonObject barsObj
+            && barsObj.TryGetPropertyValue("items", out JsonNode? barsItemsNode)
+            && barsItemsNode is JsonObject barsItemsObj
+            && barsItemsObj.TryGetPropertyValue("properties", out JsonNode? barsPropsNode)
+            && barsPropsNode is JsonObject barsPropsObj)
+        {
+            foreach (KeyValuePair<string, JsonNode?> prop in barsPropsObj)
+            {
+                if (prop.Value is JsonObject propObj)
+                {
+                    propObj.Remove("description");
+                }
+            }
+        }
+
         if (rootProps.TryGetPropertyValue(ComparisonSeriesArgument, out JsonNode? cmpNode)
             && cmpNode?["items"]?["properties"] is JsonObject cmpProps)
         {
@@ -626,7 +658,8 @@ internal static class ChartImageToolSupport
         int oscillatorCount,
         bool exportIndicatorsSeparately = false,
         bool isBatchExport = false,
-        ChartBackgroundSpec? explicitBackgroundSpec = null)
+        ChartBackgroundSpec? explicitBackgroundSpec = null,
+        bool hasComparisonSeries = false)
     {
         AiChartPreset? preset = ParsePreset(ToolArgs.String(arguments, PresetArgument));
         string? seriesTypeRaw = ToolArgs.String(arguments, SeriesTypeArgument);
@@ -661,7 +694,8 @@ internal static class ChartImageToolSupport
             oscillatorCount,
             exportIndicatorsSeparately,
             isBatchExport,
-            explicitBackgroundSpec);
+            explicitBackgroundSpec,
+            hasComparisonSeries);
         string? chartType = null;
         if (ToolArgs.HasNonNullProperty(arguments, ChartTypeArgument, out JsonElement typeValue))
         {
@@ -696,7 +730,8 @@ internal static class ChartImageToolSupport
         int oscillatorCount,
         bool exportIndicatorsSeparately,
         bool isBatchExport,
-        ChartBackgroundSpec? explicitBackgroundSpec = null)
+        ChartBackgroundSpec? explicitBackgroundSpec = null,
+        bool hasComparisonSeries = false)
     {
         bool explicitSeriesType = seriesTypeRaw is not null;
         AiChartPrimarySeriesType seriesType = seriesTypeRaw is null
@@ -795,6 +830,27 @@ internal static class ChartImageToolSupport
             if (exportIndicatorsSeparately)
             {
                 throw AiRecognitionFrozenError(ExportIndicatorsSeparatelyArgument);
+            }
+        }
+
+        if (seriesType == AiChartPrimarySeriesType.Candlestick)
+        {
+            if (normalization != ChartNormalizationMode.None && !hasComparisonSeries)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{NormalizeArgument}' is only supported for CloseLine and CloseArea series types (not Candlestick).",
+                    NormalizeArgument,
+                    $"Set '{SeriesTypeArgument}' to 'CloseLine' or 'CloseArea', or omit '{NormalizeArgument}'.");
+            }
+
+            if (effectiveBaseline is not null && effectiveBaseline.Mode != AiChartBaselineMode.Off)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{BaselineArgument}' is only supported for CloseLine and CloseArea series types (not Candlestick).",
+                    BaselineArgument,
+                    $"Set '{SeriesTypeArgument}' to 'CloseLine' or 'CloseArea', or omit '{BaselineArgument}'.");
             }
         }
 
@@ -1023,6 +1079,10 @@ internal static class ChartImageToolSupport
         return new ToolException(code, ex.Message);
     }
 
+    /// <summary>Maps domain validation exceptions thrown by Core renderers to <see cref="ToolErrorCodes.InvalidArgument"/>.</summary>
+    public static ToolException MapRenderArgumentException(Exception ex)
+        => new(ToolErrorCodes.InvalidArgument, ex.Message);
+
     public static (string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors) ReadIndicatorColorOverrides(JsonElement item, string path)
     {
         string? colorHex = null;
@@ -1171,7 +1231,8 @@ internal static class ChartImageToolSupport
         int defaultLookbackBars = McpLimits.DefaultMaxCandlesPerRequest,
         ChartBackgroundSpec? effectiveBackgroundSpec = null,
         ChartImageSeriesMetadata? typedSeries = null,
-        string? comparisonSeriesKey = null)
+        string? comparisonSeriesKey = null,
+        string? horizontalLinesKey = null)
     {
         var resolved = new (string Id, string Type, string Panel, IReadOnlyList<KeyValuePair<string, string>> Parameters, IReadOnlyList<string> SeriesNames)[drawnIndicators.Count];
         for (int i = 0; i < drawnIndicators.Count; i++)
@@ -1204,7 +1265,8 @@ internal static class ChartImageToolSupport
             defaultLookbackBars,
             effectiveBackgroundSpec,
             typedSeries,
-            comparisonSeriesKey);
+            comparisonSeriesKey,
+            horizontalLinesKey);
     }
 
     public static void ValidateLayoutSize(
@@ -1604,6 +1666,388 @@ internal static class ChartImageToolSupport
         {
             parameters.Add(new KeyValuePair<string, string>($"input.{propertyName.ToLowerInvariant()}", value));
         }
+    }
+
+    public const string HorizontalLinesArgument = "horizontalLines";
+
+    private static readonly string[] HorizontalLineStyleNames = ["Solid", "Dashed", "Dotted"];
+    private static readonly string[] HorizontalLineOutOfRangeNames = ["Hide", "PinToEdge", "ExpandRange"];
+
+    public static ToolSchema BuildHorizontalLinesItemSchema()
+        => ToolSchema.Object()
+            .Number("price", "Price level of the horizontal line.", required: true)
+            .String("label", "Optional line label (max 64 chars).")
+            .String("lineStyle", "Line pattern.", allowedValues: HorizontalLineStyleNames)
+            .String("color", "Optional hex color (#RRGGBB or #AARRGGBB).")
+            .String("outOfRange", "Behavior outside the price axis bounds.", allowedValues: HorizontalLineOutOfRangeNames);
+
+    public static IReadOnlyList<AiChartHorizontalLine>? ParseHorizontalLinesInput(JsonElement arguments, int maxItems)
+    {
+        if (!ToolArgs.HasNonNullProperty(arguments, HorizontalLinesArgument, out JsonElement list))
+        {
+            return null;
+        }
+
+        if (list.ValueKind != JsonValueKind.Array)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{HorizontalLinesArgument}' must be an array of objects.",
+                HorizontalLinesArgument);
+        }
+
+        int count = list.GetArrayLength();
+        if (count == 0)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{HorizontalLinesArgument}' must contain at least 1 entry.",
+                HorizontalLinesArgument);
+        }
+
+        if (count > maxItems)
+        {
+            throw new ToolException(
+                ToolErrorCodes.LimitExceeded,
+                $"At most {maxItems} entries in '{HorizontalLinesArgument}'.",
+                HorizontalLinesArgument,
+                hint: $"Reduce '{HorizontalLinesArgument}' to at most {maxItems} entries.");
+        }
+
+        var items = new List<AiChartHorizontalLine>(count);
+        for (int i = 0; i < count; i++)
+        {
+            JsonElement item = list[i];
+            string itemPath = $"{HorizontalLinesArgument}[{i}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}' must be an object.",
+                    itemPath);
+            }
+
+            foreach (JsonProperty prop in item.EnumerateObject())
+            {
+                if (prop.Name is not ("price" or "label" or "lineStyle" or "color" or "outOfRange"))
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"Unknown property '{prop.Name}' in '{itemPath}'.",
+                        $"{itemPath}.{prop.Name}");
+                }
+            }
+
+            if (!item.TryGetProperty("price", out JsonElement priceEl) || priceEl.ValueKind != JsonValueKind.Number)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}.price' is required and must be a finite number.",
+                    $"{itemPath}.price");
+            }
+
+            if (!priceEl.TryGetDecimal(out decimal price))
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}.price' must be a valid decimal number.",
+                    $"{itemPath}.price");
+            }
+
+            string? label = null;
+            if (item.TryGetProperty("label", out JsonElement labelEl) && labelEl.ValueKind != JsonValueKind.Null)
+            {
+                if (labelEl.ValueKind != JsonValueKind.String)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"'{itemPath}.label' must be a string.",
+                        $"{itemPath}.label");
+                }
+
+                label = labelEl.GetString();
+            }
+
+            var lineStyle = AiChartHorizontalLineStyle.Dashed;
+            if (item.TryGetProperty("lineStyle", out JsonElement styleEl) && styleEl.ValueKind != JsonValueKind.Null)
+            {
+                if (styleEl.ValueKind != JsonValueKind.String)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"'{itemPath}.lineStyle' must be a string.",
+                        $"{itemPath}.lineStyle");
+                }
+
+                lineStyle = styleEl.GetString() switch
+                {
+                    "Solid" => AiChartHorizontalLineStyle.Solid,
+                    "Dashed" => AiChartHorizontalLineStyle.Dashed,
+                    "Dotted" => AiChartHorizontalLineStyle.Dotted,
+                    _ => throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"Invalid '{itemPath}.lineStyle'. Allowed: Solid, Dashed, Dotted.",
+                        $"{itemPath}.lineStyle")
+                };
+            }
+
+            string? colorHex = null;
+            if (item.TryGetProperty("color", out JsonElement colorEl) && colorEl.ValueKind != JsonValueKind.Null)
+            {
+                if (colorEl.ValueKind != JsonValueKind.String)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"'{itemPath}.color' must be a hex color string.",
+                        $"{itemPath}.color");
+                }
+
+                colorHex = ValidateHexColor(colorEl.GetString(), $"{itemPath}.color");
+            }
+
+            var outOfRange = AiChartHorizontalLineOutOfRangeMode.Hide;
+            if (item.TryGetProperty("outOfRange", out JsonElement oorEl) && oorEl.ValueKind != JsonValueKind.Null)
+            {
+                if (oorEl.ValueKind != JsonValueKind.String)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"'{itemPath}.outOfRange' must be a string.",
+                        $"{itemPath}.outOfRange");
+                }
+
+                outOfRange = oorEl.GetString() switch
+                {
+                    "Hide" => AiChartHorizontalLineOutOfRangeMode.Hide,
+                    "PinToEdge" => AiChartHorizontalLineOutOfRangeMode.PinToEdge,
+                    "ExpandRange" => AiChartHorizontalLineOutOfRangeMode.ExpandRange,
+                    _ => throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"Invalid '{itemPath}.outOfRange'. Allowed: Hide, PinToEdge, ExpandRange.",
+                        $"{itemPath}.outOfRange")
+                };
+            }
+
+            var candidate = new AiChartHorizontalLine(price, label, lineStyle, colorHex, outOfRange);
+            if (!AiChartHorizontalLineValidator.ValidateLine(
+                    candidate,
+                    i,
+                    PriceScaleType.Linear,
+                    hasManualBounds: false,
+                    out string? domainError,
+                    out string? errorSubParam))
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    domainError!,
+                    errorSubParam is null ? itemPath : $"{itemPath}.{errorSubParam}");
+            }
+
+            items.Add(candidate);
+        }
+
+        return items;
+    }
+
+    public static void ValidateHorizontalLinesCompatibility(
+        IReadOnlyList<AiChartHorizontalLine>? horizontalLines,
+        bool hasComparisonSeries,
+        ParsedChartExtensionOptions ext)
+    {
+        if (horizontalLines is null || horizontalLines.Count == 0)
+        {
+            return;
+        }
+
+        if (!AiChartHorizontalLineValidator.ValidateCompatibility(
+                hasComparisonSeries,
+                ext.SeriesType,
+                ext.Normalization,
+                ext.ChartType,
+                PriceScaleType.Linear,
+                hasRawPercent: false,
+                out string? errorMessage))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                errorMessage!,
+                HorizontalLinesArgument);
+        }
+    }
+
+    public const string BarsArgument = "bars";
+
+    public static ToolSchema BuildBarsItemSchema()
+        => ToolSchema.Object()
+            .String("date", "Bar date (yyyy-MM-dd).", required: true)
+            .Number("open", "Open price.", required: true)
+            .Number("high", "High price.", required: true)
+            .Number("low", "Low price.", required: true)
+            .Number("close", "Close price.", required: true)
+            .Number("volume", "Volume (>= 0, default 0).");
+
+    public static IReadOnlyList<CandleData>? ParseInlineBarsInput(JsonElement arguments, int maxBars)
+    {
+        if (!ToolArgs.HasNonNullProperty(arguments, BarsArgument, out JsonElement list))
+        {
+            return null;
+        }
+
+        if (list.ValueKind != JsonValueKind.Array)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{BarsArgument}' must be an array of bar objects.",
+                BarsArgument);
+        }
+
+        int count = list.GetArrayLength();
+        if (count == 0)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{BarsArgument}' must contain at least 1 bar.",
+                BarsArgument);
+        }
+
+        if (count > maxBars)
+        {
+            throw new ToolException(
+                ToolErrorCodes.LimitExceeded,
+                $"At most {maxBars} entries in '{BarsArgument}'.",
+                BarsArgument,
+                hint: $"Reduce '{BarsArgument}' to at most {maxBars} bars.");
+        }
+
+        var bars = new List<CandleData>(count);
+        DateOnly? previousDate = null;
+        for (int i = 0; i < count; i++)
+        {
+            JsonElement item = list[i];
+            string itemPath = $"{BarsArgument}[{i}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}' must be an object.",
+                    itemPath);
+            }
+
+            foreach (JsonProperty prop in item.EnumerateObject())
+            {
+                if (prop.Name is not ("date" or "open" or "high" or "low" or "close" or "volume"))
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"Unknown property '{prop.Name}' in '{itemPath}'.",
+                        $"{itemPath}.{prop.Name}");
+                }
+            }
+
+            if (!item.TryGetProperty("date", out JsonElement dateEl) || dateEl.ValueKind != JsonValueKind.String)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}.date' is required and must be a '{ToolJson.DateFormat}' date string.",
+                    $"{itemPath}.date");
+            }
+
+            string? dateText = dateEl.GetString();
+            if (!DateOnly.TryParseExact(dateText, ToolJson.DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly barDate))
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}.date' must be a valid '{ToolJson.DateFormat}' date.",
+                    $"{itemPath}.date");
+            }
+
+            if (previousDate.HasValue && barDate <= previousDate.Value)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}.date' ({dateText}) must be strictly ascending after '{previousDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}'.",
+                    $"{itemPath}.date");
+            }
+
+            previousDate = barDate;
+
+            decimal open = ParseBarPrice(item, "open", itemPath);
+            decimal high = ParseBarPrice(item, "high", itemPath);
+            decimal low = ParseBarPrice(item, "low", itemPath);
+            decimal close = ParseBarPrice(item, "close", itemPath);
+            if (high < open || high < close || low > open || low > close || high < low)
+            {
+                throw new ToolException(
+                    ToolErrorCodes.InvalidArgument,
+                    $"'{itemPath}' violates OHLC invariants (high >= max(open, close) and low <= min(open, close)).",
+                    itemPath);
+            }
+
+            long volume = 0L;
+            if (item.TryGetProperty("volume", out JsonElement volEl) && volEl.ValueKind != JsonValueKind.Null)
+            {
+                if (volEl.ValueKind != JsonValueKind.Number)
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"'{itemPath}.volume' must be a non-negative number.",
+                        $"{itemPath}.volume");
+                }
+
+                if (volEl.TryGetInt64(out long intVol))
+                {
+                    if (intVol < 0)
+                    {
+                        throw new ToolException(
+                            ToolErrorCodes.InvalidArgument,
+                            $"'{itemPath}.volume' must be >= 0.",
+                            $"{itemPath}.volume");
+                    }
+
+                    volume = intVol;
+                }
+                else if (volEl.TryGetDecimal(out decimal decVol)
+                    && decVol >= 0m
+                    && decVol <= long.MaxValue
+                    && decimal.Truncate(decVol) == decVol)
+                {
+                    volume = (long)decVol;
+                }
+                else
+                {
+                    throw new ToolException(
+                        ToolErrorCodes.InvalidArgument,
+                        $"'{itemPath}.volume' must be a finite non-negative integer value.",
+                        $"{itemPath}.volume");
+                }
+            }
+
+            bars.Add(new CandleData(barDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc), open, high, low, close, volume));
+        }
+
+        return bars;
+    }
+
+    private static decimal ParseBarPrice(JsonElement item, string fieldName, string itemPath)
+    {
+        string path = $"{itemPath}.{fieldName}";
+        if (!item.TryGetProperty(fieldName, out JsonElement el) || el.ValueKind != JsonValueKind.Number)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{path}' is required and must be a finite number.",
+                path);
+        }
+
+        if (!el.TryGetDecimal(out decimal value) || !BaselineCrossingMath.IsWithinBaselineRange(value))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{path}' must be within +/-{BaselineCrossingMath.MaxAbsBaselineValue}.",
+                path);
+        }
+
+        return value;
     }
 
     public const string ComparisonSeriesArgument = "comparisonSeries";
@@ -2134,7 +2578,10 @@ internal static class ChartImageToolSupport
                 classifiedSeriesKinds[(request.Id, selected[s].Name)] = kind;
             }
 
-            if (selected.Count == 0)
+            IReadOnlyList<decimal?>? rawHist = !isOverlay && includeHistogram
+                ? AiChartSeriesSelector.SelectHistogram(type, result, 0, observationCount, request.Settings.ParameterObject)
+                : null;
+            if (selected.Count == 0 && rawHist is null)
             {
                 notes.Add($"'{request.Id}' ({request.Entry.Type}) has no value to draw in the drawn window, so it is not drawn.");
                 continue;
@@ -2185,7 +2632,6 @@ internal static class ChartImageToolSupport
                 IReadOnlyList<decimal?>? mappedHistogram = null;
                 if (includeHistogram)
                 {
-                    IReadOnlyList<decimal?>? rawHist = AiChartSeriesSelector.SelectHistogram(type, result, 0, observationCount, request.Settings.ParameterObject);
                     if (rawHist is not null)
                     {
                         ComparisonIndicatorTransformKind histKind = IndicatorOutputUnitCatalog.ClassifyForComparison(

@@ -5,6 +5,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using InformationObject = StockAnalyzer.Avalonia.Drawing.Objects.InformationObject;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -64,6 +66,7 @@ public class DrawingSettingsDialogTests
         registry.Register(new EllipseSettingsPanelDefinition());
         registry.Register(new EllipseAnnulusSettingsPanelDefinition());
         registry.Register(new IconSettingsPanelDefinition());
+        registry.Register(new InformationSettingsPanelDefinition());
         return registry;
     }
 
@@ -2979,6 +2982,1001 @@ public class DrawingSettingsDialogTests
         finally
         {
             dialog.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_PinToChart_CancelDoesNotMutatePoints_And_ApplyConverts()
+    {
+        var chartTransform = new LinearCoordinateTransform(
+            new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            new DateTime(2026, 1, 11, 0, 0, 0, DateTimeKind.Utc),
+            100m,
+            200m,
+            800,
+            600);
+        var originalPoint = new ChartPoint(new DateTime(2026, 1, 6, 0, 0, 0, DateTimeKind.Utc), 150m);
+        var hline = new HorizontalLineObject(originalPoint);
+
+        var layerService = new StockAnalyzer.Avalonia.Services.Drawing.DrawingLayerService();
+        var defaultLayer = layerService.EnsureDefaultLayer(StockAnalyzer.Core.Models.Drawing.PanelKey.Main);
+        layerService.AddObjectToLayer(hline.Id, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, defaultLayer.LayerId);
+
+        // 1. Toggle Pin in UI then Cancel -> neither IsPinnedToChart nor Points may change
+        var dialogCancel = new DrawingSettingsDialog(hline, CreateRegistry(), null, null, null, _ => chartTransform, layerService);
+        try
+        {
+            dialogCancel.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var pinCheck = dialogCancel.FindControl<CheckBox>("PinToChartCheck");
+            var cancelBtn = dialogCancel.FindControl<Button>("CancelButton");
+            Assert.NotNull(pinCheck);
+            Assert.True(pinCheck!.IsEnabled);
+            Assert.False(pinCheck.IsChecked == true);
+
+            pinCheck.IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(originalPoint, hline.Points[0]); // Must not convert before Apply/OK!
+
+            cancelBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(hline.IsPinnedToChart);
+            Assert.Equal(originalPoint, hline.Points[0]);
+        }
+        finally
+        {
+            dialogCancel.Close();
+        }
+
+        // 2. Toggle Pin in UI then Apply -> converts Points and sets IsPinnedToChart
+        var dialogApply = new DrawingSettingsDialog(hline, CreateRegistry(), null, null, null, _ => chartTransform, layerService);
+        try
+        {
+            dialogApply.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var pinCheck = dialogApply.FindControl<CheckBox>("PinToChartCheck");
+            var applyBtn = dialogApply.FindControl<Button>("ApplyButton");
+            var cancelBtn = dialogApply.FindControl<Button>("CancelButton");
+
+            var pinHelpTip = dialogApply.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>("PinToChartHelpTip")!;
+            Assert.True(pinHelpTip.IsVisible);
+            Assert.False(string.IsNullOrWhiteSpace(pinHelpTip.Text));
+            pinCheck!.IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            ((global::Avalonia.Automation.Provider.IInvokeProvider)global::Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(pinHelpTip.TriggerButton)).Invoke();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(pinHelpTip.IsFlyoutOpen);
+
+            applyBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(hline.IsPinnedToChart);
+            Assert.Equal(ScreenSpaceCoordinateTransform.NormalizedTimeBase, hline.Points[0].Time.Date);
+
+            // Cancel after Apply keeps the Apply'd state intact
+            cancelBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(hline.IsPinnedToChart);
+            Assert.Equal(ScreenSpaceCoordinateTransform.NormalizedTimeBase, hline.Points[0].Time.Date);
+        }
+        finally
+        {
+            dialogApply.Close();
+            hline.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_PinToChart_PresetKeepsPlaceholderAnchorsAndAppliesFlag()
+    {
+        var service = new DrawingToolPresetService();
+        var preset = Assert.IsType<AnchoredVwapObject>(service.GetOrCreatePresetObject(DrawingTool.AnchoredVWAP));
+        var original = preset.Points.Single();
+        var dialog = new DrawingSettingsDialog(preset, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<CheckBox>("PinToChartCheck")!.IsChecked = true;
+            ClickSetting(dialog, "OkButton");
+            Assert.True(preset.IsPinnedToChart);
+            Assert.Equal(original, preset.Points.Single());
+            using var placed = new AnchoredVwapObject(new ChartPoint(ScreenSpaceCoordinateTransform.NormalizedTimeBase, 0.5m));
+            service.ApplyPresetToNewObject(DrawingTool.AnchoredVWAP, placed);
+            Assert.True(placed.IsPinnedToChart);
+            Assert.Equal(0.5m, placed.Points[0].Price);
+        }
+        finally { dialog.Close(); preset.Dispose(); }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_PinToChart_DisabledWhenContainingLayerIsScreenSpace()
+    {
+        var chartTransform = new LinearCoordinateTransform(
+            new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            new DateTime(2026, 1, 11, 0, 0, 0, DateTimeKind.Utc),
+            100m,
+            200m,
+            800,
+            600);
+        var hline = new HorizontalLineObject(new ChartPoint(ScreenSpaceCoordinateTransform.NormalizedTimeBase, 0.5m));
+        var layerService = new StockAnalyzer.Avalonia.Services.Drawing.DrawingLayerService();
+        var screenLayerId = layerService.CreateLayer(StockAnalyzer.Core.Models.Drawing.PanelKey.Main, "Pinned Layer", isScreenSpace: true).TargetId!.Value;
+        layerService.AddObjectToLayer(hline.Id, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, screenLayerId);
+
+        var dialog = new DrawingSettingsDialog(hline, CreateRegistry(), null, null, null, _ => chartTransform, layerService);
+        try
+        {
+            dialog.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var pinCheck = dialog.FindControl<CheckBox>("PinToChartCheck");
+            var hint = dialog.FindControl<TextBlock>("PinToChartLayerHint");
+            Assert.NotNull(pinCheck);
+            Assert.NotNull(hint);
+            Assert.True(pinCheck!.IsChecked == true);
+            Assert.False(pinCheck.IsEnabled);
+            Assert.True(hint!.IsVisible);
+            Assert.False(hline.IsPinnedToChart);
+        }
+        finally
+        {
+            dialog.Close();
+            hline.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_InformationPanel_LineFoldersDragDropAndCancelRollback()
+    {
+        using var info = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
+        int initialCount = info.LayoutItems.Count;
+        var initialKeys = info.LayoutItems.Select(i => i.FieldKey).ToList();
+
+        // 1. Add Line folder and drag a field into it, then Cancel -> original LayoutItems preserved
+        var dialogCancel = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialogCancel.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var addLineBtn = dialogCancel.FindControl<Button>("InformationAddLineFolderButton");
+            var cancelBtn = dialogCancel.FindControl<Button>("CancelButton");
+            var list = dialogCancel.FindControl<ItemsControl>("InformationLayoutList");
+            Assert.NotNull(addLineBtn);
+            Assert.NotNull(list);
+
+            var folders = Assert.IsAssignableFrom<IEnumerable<InformationLineFolderViewModel>>(list!.ItemsSource).ToList();
+            int initialFolderCount = folders.Count;
+
+            addLineBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(initialFolderCount + 1, Assert.IsAssignableFrom<IEnumerable<InformationLineFolderViewModel>>(list.ItemsSource).Count());
+
+            cancelBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(initialKeys, info.LayoutItems.Select(i => i.FieldKey).ToList());
+        }
+        finally
+        {
+            dialogCancel.Close();
+        }
+
+        // 2. Add Line folder, drag Symbol onto Date (intra-folder reorder), drag Volume into new Line folder, then OK -> committed cleanly
+        var dialogOk = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialogOk.Show();
+            var categoryList = dialogOk.FindControl<ListBox>("CategoryListBox");
+            if (categoryList != null && categoryList.ItemCount > 1)
+            {
+                categoryList.SelectedIndex = 1;
+            }
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var addLineBtn = dialogOk.FindControl<Button>("InformationAddLineFolderButton");
+            var okBtn = dialogOk.FindControl<Button>("OkButton");
+            var list = dialogOk.FindControl<ItemsControl>("InformationLayoutList");
+            Assert.NotNull(list);
+            Assert.True(global::Avalonia.Input.DragDrop.GetAllowDrop(list!));
+
+            addLineBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+            dialogOk.UpdateLayout();
+
+            var folders = Assert.IsAssignableFrom<IEnumerable<InformationLineFolderViewModel>>(list.ItemsSource).ToList();
+            var line1 = folders[0];
+            var symbolRow = line1.Items[0];
+            var dateRow = line1.Items[1];
+            var volumeRow = folders.SelectMany(f => f.Items).First(r => r.FieldKey == InformationFieldCatalog.Volume);
+            var newFolder = folders[^1];
+
+            var rowBorders = list.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Classes.Contains(StockAnalyzer.Avalonia.Views.Dialogs.IndicatorListDragGesture.RowClass))
+                .ToList();
+            var dateBorder = rowBorders.First(b => ReferenceEquals(b.DataContext, dateRow));
+            var dateBottom = dateBorder.TranslatePoint(new global::Avalonia.Point(dateBorder.Bounds.Width / 2, Math.Max(1.0, dateBorder.Bounds.Height - 2)), list)!.Value;
+
+#pragma warning disable CS0618
+            var dragSymbol = new global::Avalonia.Input.DataObject();
+            dragSymbol.Set(InformationSettingsPanelDefinition.InfoFieldDragFormat, symbolRow);
+            var overRow = new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DragOverEvent, dragSymbol, list, dateBottom, global::Avalonia.Input.KeyModifiers.None);
+            list.RaiseEvent(overRow);
+            Assert.Equal(global::Avalonia.Input.DragDropEffects.Move, overRow.DragEffects);
+            list.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DropEvent, dragSymbol, list, dateBottom, global::Avalonia.Input.KeyModifiers.None));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(new[] { InformationFieldCatalog.Date, InformationFieldCatalog.Symbol }, line1.Items.Select(r => r.FieldKey).ToArray());
+
+            // Resolve the second drop target after the first reorder has laid out the cards.
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+            dialogOk.UpdateLayout();
+            var newFolderCard = list.GetVisualDescendants().OfType<Border>()
+                .First(b => b.Classes.Contains("InfoFolderCard") && ReferenceEquals(b.DataContext, newFolder));
+            var folderCenter = newFolderCard.TranslatePoint(new global::Avalonia.Point(newFolderCard.Bounds.Width / 2, newFolderCard.Bounds.Height / 2), list)!.Value;
+            var dragVolume = new global::Avalonia.Input.DataObject();
+            dragVolume.Set(InformationSettingsPanelDefinition.InfoFieldDragFormat, volumeRow);
+            list.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DropEvent, dragVolume, list, folderCenter, global::Avalonia.Input.KeyModifiers.None));
+            Dispatcher.UIThread.RunJobs();
+#pragma warning restore CS0618
+
+            Assert.Contains(newFolder.Items, r => r.FieldKey == InformationFieldCatalog.Volume);
+
+            okBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            // Line 5 became empty when Volume moved to Line 8, so its break is omitted and hidden records follow Volume
+            Assert.Equal(initialCount, info.LayoutItems.Count);
+            Assert.Equal(InformationFieldCatalog.Date, info.LayoutItems[0].FieldKey);
+            Assert.Equal(InformationFieldCatalog.Symbol, info.LayoutItems[1].FieldKey);
+            int lastBreakIdx = info.LayoutItems.FindLastIndex(i => i.Kind == StockAnalyzer.Core.Models.Drawing.InformationItemKind.LineBreak);
+            Assert.True(lastBreakIdx >= 0);
+            Assert.Equal(InformationFieldCatalog.Volume, info.LayoutItems[lastBreakIdx + 1].FieldKey);
+        }
+        finally
+        {
+            dialogOk.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_InformationPanel_FiltersToDataTabFields_AndPreservesHiddenFields()
+    {
+        using var info = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
+        int initialCount = info.LayoutItems.Count;
+
+        // 1. Standard Candlestick snapshot -> specialized Kagi/Renko/P&F/TLB/ReverseWatch fields are hidden from folder UI
+        info.Snapshot = new ChartInformationSnapshot(
+            DateTime.UtcNow,
+            Candle: null,
+            Indicators: Array.Empty<IndicatorInformationItem>(),
+            Drawings: Array.Empty<DrawingInformationItem>(),
+            Symbol: "7203",
+            Specialized: null,
+            ActiveChartType: ChartType.Candlestick);
+
+        var dialogCandle = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialogCandle.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var list = dialogCandle.FindControl<ItemsControl>("InformationLayoutList");
+            var okBtn = dialogCandle.FindControl<Button>("OkButton");
+            Assert.NotNull(list);
+
+            var folders = Assert.IsAssignableFrom<IEnumerable<InformationLineFolderViewModel>>(list!.ItemsSource).ToList();
+            var rows = folders.SelectMany(f => f.Items).ToList();
+            Assert.Contains(rows, r => r.FieldKey == InformationFieldCatalog.Open);
+            Assert.Contains(rows, r => r.FieldKey == InformationFieldCatalog.Volume);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.KagiMove);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.RenkoCount);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.ThreeLineBreakCount);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.ReverseWatchValue);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.TrendDays);
+
+            // Committing on Candlestick must preserve hidden chart-type entries
+            okBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(initialCount, info.LayoutItems.Count);
+        }
+        finally
+        {
+            dialogCandle.Close();
+        }
+
+        // 2. Kagi snapshot -> shows KagiMove/ReversalPrice/Trend fields and hides High/Low/Volume/RenkoCount
+        info.Snapshot = info.Snapshot with { ActiveChartType = ChartType.Kagi };
+        var dialogKagi = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialogKagi.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var list = dialogKagi.FindControl<ItemsControl>("InformationLayoutList");
+            var folders = Assert.IsAssignableFrom<IEnumerable<InformationLineFolderViewModel>>(list!.ItemsSource).ToList();
+            var rows = folders.SelectMany(f => f.Items).ToList();
+            Assert.Contains(rows, r => r.FieldKey == InformationFieldCatalog.KagiMove);
+            Assert.Contains(rows, r => r.FieldKey == InformationFieldCatalog.ReversalPrice);
+            Assert.Contains(rows, r => r.FieldKey == InformationFieldCatalog.TrendDays);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.High);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.Volume);
+            Assert.DoesNotContain(rows, r => r.FieldKey == InformationFieldCatalog.RenkoCount);
+        }
+        finally
+        {
+            dialogKagi.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_InformationPanel_IndividualCatalog_AddRemoveAndDragFromCatalog()
+    {
+        using var info = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
+        info.Snapshot = new ChartInformationSnapshot(
+            DateTime.UtcNow,
+            Candle: null,
+            Indicators: new[]
+            {
+                new IndicatorInformationItem("SMA(20)", "100.000", IndicatorColor.FromRgb(255, 0, 0)),
+                new IndicatorInformationItem("RSI(14)", "55.000", IndicatorColor.FromRgb(0, 255, 0))
+            },
+            Drawings: new[]
+            {
+                new DrawingInformationItem("Horizontal Line", "Price", "105.000", IndicatorColor.FromRgb(0, 128, 255))
+            },
+            Symbol: "7203",
+            Specialized: null,
+            ActiveChartType: ChartType.Candlestick);
+
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            var categoryList = dialog.FindControl<ListBox>("CategoryListBox");
+            if (categoryList != null && categoryList.ItemCount > 1) categoryList.SelectedIndex = 1;
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var layoutList = dialog.FindControl<ItemsControl>("InformationLayoutList");
+            var catalogList = dialog.FindControl<ItemsControl>("InformationCatalogList");
+            var okBtn = dialog.FindControl<Button>("OkButton");
+            Assert.NotNull(layoutList);
+            Assert.NotNull(catalogList);
+
+            var lineFolders = Assert.IsAssignableFrom<IEnumerable<InformationLineFolderViewModel>>(layoutList!.ItemsSource).ToList();
+            var catalogFolders = Assert.IsAssignableFrom<IEnumerable<InformationCatalogFolderViewModel>>(catalogList!.ItemsSource).ToList();
+            Assert.Equal(3, catalogFolders.Count); // Market Data, Technical Indicators, Drawing Tools
+
+            // Individual indicators and drawings start in catalog (not forced together in default Lines)
+            Assert.Equal(2, catalogFolders[1].Items.Count);
+            Assert.Single(catalogFolders[2].Items);
+            Assert.Empty(catalogFolders[0].Items); // All Candlestick Market Data fields are in Lines 1..5 initially
+
+            // 1. Remove 'High' from Line 2 -> appears in Market Data catalog folder
+            var highRow = lineFolders.SelectMany(f => f.Items).First(r => r.FieldKey == InformationFieldCatalog.High);
+            highRow.RemoveCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(catalogFolders[0].Items, c => c.FieldKey == InformationFieldCatalog.High);
+
+            // 2. Click '+' on SMA(20) in Technical Indicators catalog -> added to last Line folder, removed from catalog
+            var smaCatalog = catalogFolders[1].Items.First(c => c.FieldKey == InformationFieldCatalog.MakeIndicatorKey("SMA(20)"));
+            smaCatalog.AddItemCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(lineFolders[^1].Items, r => r.FieldKey == smaCatalog.FieldKey);
+            Assert.Single(catalogFolders[1].Items); // Only RSI(14) left
+
+            // 3. Drag Horizontal Line from Drawing Tools catalog into Line 1 folder
+            var hlineCatalog = catalogFolders[2].Items[0];
+            var line1Card = layoutList.GetVisualDescendants().OfType<Border>()
+                .First(b => b.Classes.Contains("InfoFolderCard") && ReferenceEquals(b.DataContext, lineFolders[0]));
+            var line1DropPt = line1Card.TranslatePoint(new global::Avalonia.Point(line1Card.Bounds.Width / 2, line1Card.Bounds.Height - 2), layoutList)!.Value;
+
+#pragma warning disable CS0618
+            var dragCatalog = new global::Avalonia.Input.DataObject();
+            dragCatalog.Set(InformationSettingsPanelDefinition.InfoCatalogDragFormat, hlineCatalog);
+            layoutList.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DropEvent, dragCatalog, layoutList, line1DropPt, global::Avalonia.Input.KeyModifiers.None));
+            Dispatcher.UIThread.RunJobs();
+#pragma warning restore CS0618
+
+            Assert.Contains(lineFolders[0].Items, r => r.FieldKey == hlineCatalog.FieldKey);
+            Assert.Empty(catalogFolders[2].Items);
+
+            okBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.DoesNotContain(info.LayoutItems, r => r.FieldKey == InformationFieldCatalog.High);
+            Assert.Contains(info.LayoutItems, r => r.FieldKey == smaCatalog.FieldKey);
+            Assert.Contains(info.LayoutItems, r => r.FieldKey == hlineCatalog.FieldKey);
+        }
+        finally
+        {
+            dialog.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_InformationPanel_BorderOpacity_ZeroToHundred_CommitsAndRollbacks()
+    {
+        using var info = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
+        Assert.Equal(100, info.BorderOpacity);
+
+        // 1. Change BorderOpacity to 0 then Cancel -> remains 100
+        var dialogCancel = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialogCancel.Show();
+            var categoryList = dialogCancel.FindControl<ListBox>("CategoryListBox");
+            if (categoryList != null && categoryList.ItemCount > 1) categoryList.SelectedIndex = 1;
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Null(dialogCancel.FindControl<NumericUpDown>("InformationBorderOpacitySpin"));
+            var borderOpacitySpin = dialogCancel.FindControl<NumericUpDown>("GenericOpacitySpin");
+            var cancelBtn = dialogCancel.FindControl<Button>("CancelButton");
+            Assert.NotNull(borderOpacitySpin);
+            Assert.Equal(0m, borderOpacitySpin!.Minimum);
+            Assert.Equal(100m, borderOpacitySpin.Maximum);
+
+            borderOpacitySpin.Value = 0m;
+            Dispatcher.UIThread.RunJobs();
+            cancelBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(100, info.BorderOpacity);
+        }
+        finally
+        {
+            dialogCancel.Close();
+        }
+
+        // 2. Change BorderOpacity to 0 then OK -> commits 0
+        var dialogOk = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialogOk.Show();
+            var categoryList = dialogOk.FindControl<ListBox>("CategoryListBox");
+            if (categoryList != null && categoryList.ItemCount > 1) categoryList.SelectedIndex = 1;
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            var borderOpacitySpin = dialogOk.FindControl<NumericUpDown>("GenericOpacitySpin");
+            var okBtn = dialogOk.FindControl<Button>("OkButton");
+            borderOpacitySpin!.Value = 0m;
+            Dispatcher.UIThread.RunJobs();
+            okBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(0, info.BorderOpacity);
+            Assert.Equal(255, info.Color.A);
+        }
+        finally
+        {
+            dialogOk.Close();
+        }
+    }
+
+    private static void ClickSetting(DrawingSettingsDialog dialog, string name)
+    {
+        dialog.FindControl<Button>(name)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(128, 50, 25)]
+    [InlineData(1, 100, 0)]
+    [InlineData(5, 50, 1)]
+    [InlineData(255, 99, 99)]
+    public void InformationOpacity_PreservesLegacyPairUntilEdited(int alpha, int border, int expected)
+    {
+        using var info = new InformationObject { Color = Color.FromArgb((byte)alpha, 10, 20, 30), BorderOpacity = border };
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            var picker = dialog.FindControl<ColorPicker>("ColorPickerControl")!;
+            Assert.False(picker.IsAlphaEnabled);
+            Assert.True(dialog.FindControl<TextBlock>("InformationOpacityLabel")!.IsVisible);
+            Assert.False(dialog.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible);
+            Assert.Equal((decimal)expected, spin.Value);
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(Color.FromArgb((byte)alpha, 10, 20, 30), info.Color);
+            Assert.Equal(border, info.BorderOpacity);
+            picker.Color = Colors.Red;
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(Color.FromArgb((byte)alpha, 255, 0, 0), info.Color);
+            Assert.Equal(border, info.BorderOpacity);
+            spin.Value = 50;
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(Colors.Red, info.Color);
+            Assert.Equal(50, info.BorderOpacity);
+            ClickSetting(dialog, "ResetButton");
+            Assert.Equal(100, info.BorderOpacity);
+            Assert.Equal(255, info.Color.A);
+            ClickSetting(dialog, "CancelButton");
+            Assert.Equal(Colors.Red, info.Color);
+            Assert.Equal(50, info.BorderOpacity);
+            Assert.Equal(10, info.FillOpacity);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InformationOpacity_ExplicitZeroNormalizesInvisibleLegacyAlpha(bool paste)
+    {
+        using var info = new InformationObject { Color = Color.FromArgb(1, 20, 30, 40) };
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            var editor = spin.GetVisualDescendants().OfType<TextBox>().Single();
+            editor.Focus();
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(1, info.Color.A);
+            editor.SelectAll();
+            if (paste)
+            {
+                editor.RaiseEvent(new RoutedEventArgs(TextBox.PastingFromClipboardEvent));
+                editor.SelectedText = "0";
+            }
+            else
+            {
+                editor.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "0" });
+            }
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(0, info.BorderOpacity);
+            Assert.Equal(255, info.Color.A);
+            ClickSetting(dialog, "OkButton");
+            using var restored = InformationObject.FromHudSettings(info.ToHudSettings());
+            Assert.Equal(0, restored.BorderOpacity);
+            Assert.Equal(Color.FromRgb(20, 30, 40), restored.Color);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void InformationOpacity_OtherToolsKeepGenericAlpha()
+    {
+        var arrow = new ArrowObject(default, default) { Color = Colors.Red };
+        var dialog = new DrawingSettingsDialog(arrow, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            Assert.True(dialog.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible);
+            Assert.False(dialog.FindControl<TextBlock>("InformationOpacityLabel")!.IsVisible);
+            Assert.Equal(1m, spin.Minimum);
+            spin.Value = 40;
+            ClickSetting(dialog, "OkButton");
+            Assert.Equal(Color.FromArgb(102, 255, 0, 0), arrow.Color);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void InformationOpacity_BlurCannotCommitAnInvalidEntry()
+    {
+        using var info = new InformationObject { Color = Colors.Blue };
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            var editor = spin.GetVisualDescendants().OfType<TextBox>().Single();
+            editor.Focus();
+            editor.Text = "101";
+            dialog.FindControl<Button>("ApplyButton")!.Focus();
+            ClickSetting(dialog, "OkButton");
+            Assert.True(dialog.IsVisible);
+            editor.Focus();
+            editor.SelectAll();
+            editor.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "25" });
+            ClickSetting(dialog, "OkButton");
+            Assert.False(dialog.IsVisible);
+            Assert.Equal(25, info.BorderOpacity);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void InformationOpacity_BlackDoesNotCollideWithUnsetArgb()
+    {
+        using var info = new InformationObject { Color = Color.FromArgb(0, 12, 23, 34), BorderOpacity = 75 };
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<ColorPicker>("ColorPickerControl")!.Color = Colors.Black;
+            ClickSetting(dialog, "OkButton");
+            using var restored = InformationObject.FromHudSettings(info.ToHudSettings());
+            Assert.Equal(Colors.Black, restored.Color);
+            Assert.Equal(0, restored.BorderOpacity);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void InformationOpacity_InvalidTextDoesNotCommit()
+    {
+        using var info = new InformationObject { Color = Colors.Blue };
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            dialog.FindControl<ColorPicker>("ColorPickerControl")!.Color = Colors.Red;
+            foreach (var text in new[] { "", "-1", "101", "1.5", "invalid" })
+            {
+                spin.Text = text;
+                ClickSetting(dialog, "OkButton");
+                Assert.True(dialog.IsVisible);
+                Assert.Equal(Colors.Blue, info.Color);
+            }
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_InformationPanel_HasNoAutoColorButtons_AndCancelPreservesDefaultFillColor()
+    {
+        using var info = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
+        Assert.False(info.HasCustomFillColor);
+        Assert.False(info.HasCustomFontColor);
+
+        var dialog = new DrawingSettingsDialog(info, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Null(dialog.FindControl<Button>("InformationFillColorResetButton"));
+            Assert.Null(dialog.FindControl<Button>("InformationFontColorResetButton"));
+
+            var cancelBtn = dialog.FindControl<Button>("CancelButton");
+            cancelBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(info.HasCustomFillColor);
+            Assert.False(info.HasCustomFontColor);
+        }
+        finally
+        {
+            dialog.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsDialog_MainVisibleStart_Visibility_Eligibility_Localization_And_Lifecycle()
+    {
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var candles = Enumerable.Range(0, 40)
+            .Select(i => new CoreCandleData(start.AddDays(i), 100m + i, 102m + i, 99m + i, 101m + i, 1000))
+            .ToArray();
+        var transform = new LinearCoordinateTransform(candles[5].Timestamp, candles[35].Timestamp, 80m, 160m, 800, 600);
+        var layerService = new StockAnalyzer.Avalonia.Services.Drawing.DrawingLayerService();
+        var defaultLayer = layerService.EnsureDefaultLayer(StockAnalyzer.Core.Models.Drawing.PanelKey.Main);
+
+        // 1. Only the 5 target tools show MainVisibleStartPanel; non-target MarketAnchors & viewport shapes hide it!
+        foreach (IChartObject unsupported in new IChartObject[]
+        {
+            new FreehandObject(),
+            new RectangleObject(new ChartPoint(candles[1].Timestamp, 100m), new ChartPoint(candles[5].Timestamp, 105m)),
+            new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject(),
+            new TrendLineObject(new ChartPoint(candles[1].Timestamp, 100m), new ChartPoint(candles[5].Timestamp, 105m)),
+            new ElliottWaveObject(),
+            new BarPatternObject(new ChartPoint(candles[1].Timestamp, 100m)),
+            new LongShortPositionObject()
+        })
+        {
+            var d = new DrawingSettingsDialog(unsupported, CreateRegistry(), null, null, candles, _ => transform, layerService);
+            try
+            {
+                d.Show();
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(d.FindControl<StackPanel>("MainVisibleStartPanel")!.IsVisible);
+            }
+            finally
+            {
+                d.Close();
+                (unsupported as IDisposable)?.Dispose();
+            }
+        }
+
+        // Frame 3 show EndTargetPanel; 1-Point 2 hide EndTargetPanel (while all 5 show MainVisibleStartPanel & OffsetSpin)
+        foreach (IChartObject frameTool in new IChartObject[]
+        {
+            new FixedRangeVolumeProfileObject(new ChartPoint(candles[1].Timestamp, 100m), new ChartPoint(candles[5].Timestamp, 105m)),
+            new TimeAtPriceObject(new ChartPoint(candles[1].Timestamp, 100m), new ChartPoint(candles[5].Timestamp, 105m)),
+            new DistributionRangeObject(new ChartPoint(candles[1].Timestamp, 100m), new ChartPoint(candles[5].Timestamp, 105m))
+        })
+        {
+            var d = new DrawingSettingsDialog(frameTool, CreateRegistry(), null, null, candles, _ => transform, layerService);
+            try
+            {
+                d.Show();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(d.FindControl<StackPanel>("MainVisibleStartPanel")!.IsVisible);
+                Assert.True(d.FindControl<Grid>("MainVisibleStartOffsetPanel")!.IsVisible);
+                Assert.True(d.FindControl<Grid>("MainVisibleStartEndTargetPanel")!.IsVisible);
+            }
+            finally
+            {
+                d.Close();
+                (frameTool as IDisposable)?.Dispose();
+            }
+        }
+
+        foreach (IChartObject onePtTool in new IChartObject[]
+        {
+            new AnchoredVwapObject(new ChartPoint(candles[5].Timestamp, 100m)),
+            new StockAnalyzer.Avalonia.Drawing.Objects.GeometricPatternObject(new ChartPoint(candles[5].Timestamp, 100m))
+        })
+        {
+            var d = new DrawingSettingsDialog(onePtTool, CreateRegistry(), null, null, candles, _ => transform, layerService);
+            try
+            {
+                d.Show();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(d.FindControl<StackPanel>("MainVisibleStartPanel")!.IsVisible);
+                Assert.True(d.FindControl<Grid>("MainVisibleStartOffsetPanel")!.IsVisible);
+                Assert.False(d.FindControl<Grid>("MainVisibleStartEndTargetPanel")!.IsVisible);
+            }
+            finally
+            {
+                d.Close();
+                (onePtTool as IDisposable)?.Dispose();
+            }
+        }
+
+        // Frame tool EndTarget & BarOffset Cancel rollback + Apply persistence
+        using var distForOptions = new DistributionRangeObject(new ChartPoint(candles[5].Timestamp, 100m), new ChartPoint(candles[20].Timestamp, 120m));
+        var dDistCancel = new DrawingSettingsDialog(distForOptions, CreateRegistry(), null, null, candles, _ => transform, layerService);
+        try
+        {
+            dDistCancel.Show();
+            Dispatcher.UIThread.RunJobs();
+            dDistCancel.FindControl<CheckBox>("MainVisibleStartCheck")!.IsChecked = true;
+            dDistCancel.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin")!.Value = -15m;
+            dDistCancel.FindControl<ComboBox>("MainVisibleStartEndTargetCombo")!.SelectedIndex = 1;
+            ClickSetting(dDistCancel, "CancelButton");
+            Assert.False(distForOptions.TrackMainVisibleStart);
+            Assert.Equal(0, distForOptions.MainVisibleStartBarOffset);
+            Assert.Equal(StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary, distForOptions.MainVisibleStartEndTarget);
+        }
+        finally { dDistCancel.Close(); }
+
+        var dDistOk = new DrawingSettingsDialog(distForOptions, CreateRegistry(), null, null, candles, _ => transform, layerService);
+        try
+        {
+            dDistOk.Show();
+            Dispatcher.UIThread.RunJobs();
+            dDistOk.FindControl<CheckBox>("MainVisibleStartCheck")!.IsChecked = true;
+            dDistOk.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin")!.Value = -15m;
+            dDistOk.FindControl<ComboBox>("MainVisibleStartEndTargetCombo")!.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            var helpTip = dDistOk.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>("MainVisibleStartHelpTip")!;
+            Assert.True(helpTip.IsVisible);
+            Assert.Contains("s - 15", helpTip.Text);
+            ClickSetting(dDistOk, "OkButton");
+            Assert.True(distForOptions.TrackMainVisibleStart);
+            Assert.Equal(-15, distForOptions.MainVisibleStartBarOffset);
+            Assert.Equal(StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary, distForOptions.MainVisibleStartEndTarget);
+        }
+        finally { dDistOk.Close(); }
+
+        // Live UI validation updates MainVisibleStartReasonText before clicking Apply when offset resolves empty vs eligible
+        var liveDialog = new DrawingSettingsDialog(distForOptions, CreateRegistry(), null, null, candles, _ => transform, layerService);
+        try
+        {
+            liveDialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            var reasonLive = liveDialog.FindControl<TextBlock>("MainVisibleStartReasonText")!;
+            liveDialog.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin")!.Value = 25m; // pushes s + 25 > t_right(20)
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(reasonLive.IsVisible);
+            liveDialog.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin")!.Value = 0m;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(reasonLive.IsVisible);
+        }
+        finally { liveDialog.Close(); }
+
+        // Tracked (0, 1) FixedRangeVolumeProfile RangeBars edit snaps Points[1] before commit (F10 parity) & ProfileData stays cleared on canonical
+        using var frvpTrackedSnap = new FixedRangeVolumeProfileObject(new ChartPoint(candles[10].Timestamp, 95m), new ChartPoint(candles[14].Timestamp, 110m))
+        {
+            LockRange = true,
+            RangeBars = 5,
+            TrackMainVisibleStart = true
+        };
+        var dFrvpSnap = new DrawingSettingsDialog(frvpTrackedSnap, CreateRegistry(), null, null, candles, _ => transform, layerService);
+        try
+        {
+            dFrvpSnap.Show();
+            Dispatcher.UIThread.RunJobs();
+            dFrvpSnap.FindControl<NumericUpDown>("VpRangeBarsSpin")!.Value = 12m;
+            ClickSetting(dFrvpSnap, "OkButton");
+            Assert.Equal(12, frvpTrackedSnap.RangeBars);
+            Assert.Equal(candles[21].Timestamp, frvpTrackedSnap.Points[1].Time); // bar 10..21 = 12 bars inclusive!
+            Assert.Empty(frvpTrackedSnap.ProfileData);
+        }
+        finally { dFrvpSnap.Close(); }
+
+        // 2. Supported tool: composable (Pin=ON, Track=ON) Apply & OK succeed cleanly with mode summary & Cancel rollback
+        using var vwap = new AnchoredVwapObject(new ChartPoint(candles[10].Timestamp, 102m));
+        layerService.AddObjectToLayer(vwap.Id, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, defaultLayer.LayerId);
+
+        var dCancel = new DrawingSettingsDialog(vwap, CreateRegistry(), null, null, candles, _ => transform, layerService);
+        try
+        {
+            dCancel.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(dCancel.FindControl<StackPanel>("MainVisibleStartPanel")!.IsVisible);
+            var check = dCancel.FindControl<CheckBox>("MainVisibleStartCheck")!;
+            Assert.True(check.IsEnabled);
+            check.IsChecked = true;
+            ClickSetting(dCancel, "CancelButton");
+            Assert.False(vwap.TrackMainVisibleStart);
+        }
+        finally { dCancel.Close(); }
+
+        var dApply = new DrawingSettingsDialog(vwap, CreateRegistry(), null, null, candles, _ => transform, layerService);
+        try
+        {
+            dApply.Show();
+            Dispatcher.UIThread.RunJobs();
+            var pinCheck = dApply.FindControl<CheckBox>("PinToChartCheck")!;
+            var mainCheck = dApply.FindControl<CheckBox>("MainVisibleStartCheck")!;
+            var reason = dApply.FindControl<TextBlock>("MainVisibleStartReasonText")!;
+            var helpTip = dApply.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>("MainVisibleStartHelpTip")!;
+
+            // Composable (Pin=ON, Track=ON) is valid without conflict!
+            pinCheck.IsChecked = true;
+            mainCheck.IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(reason.IsVisible);
+            Assert.True(helpTip.IsVisible);
+            Assert.False(string.IsNullOrWhiteSpace(helpTip.Text));
+            ((global::Avalonia.Automation.Provider.IInvokeProvider)global::Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(helpTip.TriggerButton)).Invoke();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(helpTip.IsFlyoutOpen);
+            ClickSetting(dApply, "ApplyButton");
+            Assert.True(vwap.TrackMainVisibleStart);
+            Assert.True(vwap.IsPinnedToChart);
+            Assert.Equal(ScreenSpaceCoordinateTransform.NormalizedTimeBase, vwap.Points[0].Time.Date);
+
+            // Uncheck Pin, keep MainVisibleStart -> converts back to market domain & stays tracked
+            pinCheck.IsChecked = false;
+            mainCheck.IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(helpTip.IsVisible);
+            ClickSetting(dApply, "ApplyButton");
+            Assert.True(vwap.TrackMainVisibleStart);
+            Assert.False(vwap.IsPinnedToChart);
+            Assert.InRange(vwap.Points[0].Time, candles[9].Timestamp, candles[11].Timestamp);
+
+            // Composable (Track=ON -> Pin=ON -> OK) closes window without sticking!
+            pinCheck.IsChecked = true;
+            ClickSetting(dApply, "OkButton");
+            Assert.True(vwap.TrackMainVisibleStart);
+            Assert.True(vwap.IsPinnedToChart);
+            Assert.False(dApply.IsVisible);
+        }
+        finally { dApply.Close(); }
+
+        // 3. Chart type exclusions (including Kagi) and localized reasons in both EN and JA
+        var origLanguage = StockAnalyzer.Avalonia.Services.LocalizationManager.Instance.CurrentLanguage;
+        try
+        {
+            foreach (var locale in new[] { "en", "ja" })
+            {
+                StockAnalyzer.Avalonia.Services.LocalizationManager.Instance.Initialize(locale);
+                foreach (var badChart in new[]
+                {
+                    ChartType.Renko, ChartType.PointAndFigure, ChartType.ThreeLineBreak,
+                    ChartType.Kagi, ChartType.ReverseWatch, ChartType.RelativePerformance
+                })
+                {
+                    using var probe = new AnchoredVwapObject(new ChartPoint(candles[1].Timestamp, 101m));
+                    var ctx = new DrawingViewportEligibilityContext(badChart, true, false, false);
+                    var dBad = new DrawingSettingsDialog(probe, CreateRegistry(), null, null, candles, _ => transform, layerService, ctx);
+                    try
+                    {
+                        dBad.Show();
+                        Dispatcher.UIThread.RunJobs();
+                        var mainCheck = dBad.FindControl<CheckBox>("MainVisibleStartCheck")!;
+                        var reason = dBad.FindControl<TextBlock>("MainVisibleStartReasonText")!;
+                        Assert.False(mainCheck.IsEnabled);
+                        Assert.True(reason.IsVisible);
+                        Assert.False(string.IsNullOrWhiteSpace(reason.Text));
+                        Assert.DoesNotContain("[", reason.Text);
+                    }
+                    finally { dBad.Close(); }
+                }
+
+                // Imported (Pin=ON, Track=ON) on eligible chart: both enabled and no conflict reason shown
+                using var bothObj = new AnchoredVwapObject(new ChartPoint(ScreenSpaceCoordinateTransform.NormalizedTimeBase, 0.5m))
+                {
+                    IsPinnedToChart = true,
+                    TrackMainVisibleStart = true
+                };
+                var dBoth = new DrawingSettingsDialog(bothObj, CreateRegistry(), null, null, candles, _ => transform, layerService);
+                try
+                {
+                    dBoth.Show();
+                    Dispatcher.UIThread.RunJobs();
+                    var mainCheck = dBoth.FindControl<CheckBox>("MainVisibleStartCheck")!;
+                    var reason = dBoth.FindControl<TextBlock>("MainVisibleStartReasonText")!;
+                    var helpTip = dBoth.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>("MainVisibleStartHelpTip")!;
+                    Assert.True(mainCheck.IsEnabled);
+                    Assert.True(mainCheck.IsChecked == true);
+                    Assert.False(reason.IsVisible);
+                    Assert.True(helpTip.IsVisible);
+                    Assert.DoesNotContain("[", helpTip.Text);
+                }
+                finally { dBoth.Close(); }
+            }
+        }
+        finally
+        {
+            StockAnalyzer.Avalonia.Services.LocalizationManager.Instance.Initialize(origLanguage);
+        }
+
+        // 4. Preset prototype with TrackMainVisibleStart=true CAN place onto a screen-space layer on 1:1 Candlestick -> creates composable (1, 1)
+        var presetService = new DrawingToolPresetService();
+        var preset = Assert.IsType<AnchoredVwapObject>(presetService.GetOrCreatePresetObject(DrawingTool.AnchoredVWAP));
+        var dPreset = new DrawingSettingsDialog(preset, CreateRegistry());
+        try
+        {
+            dPreset.Show();
+            Dispatcher.UIThread.RunJobs();
+            dPreset.FindControl<CheckBox>("MainVisibleStartCheck")!.IsChecked = true;
+            ClickSetting(dPreset, "OkButton");
+            Assert.True(preset.TrackMainVisibleStart);
+
+            var controller = new StockAnalyzer.Avalonia.Views.Chart.ChartInteractionController(
+                new StockAnalyzer.Avalonia.Services.Drawing.MagnetSnapService(),
+                new DialogService(),
+                new StockAnalyzer.Avalonia.Services.Drawing.SmartGuideService(),
+                presetService);
+            var vm = new StockAnalyzer.Avalonia.ViewModels.ChartViewModel
+            {
+                Candles = candles,
+                CurrentTool = DrawingTool.AnchoredVWAP
+            };
+            controller.RangeSnapCandlesProvider = () => vm.Candles;
+            var screenLayer = vm.LayerService.CreateLayer(StockAnalyzer.Core.Models.Drawing.PanelKey.Main, "Screen", isScreenSpace: true).TargetId!.Value;
+            vm.LayerService.SetActiveLayerId(StockAnalyzer.Core.Models.Drawing.PanelKey.Main, screenLayer);
+
+            bool placedOnScreenLayer = controller.HandlePointerPressed(
+                new global::Avalonia.Point(200, 300), new global::Avalonia.Point(200, 300), vm, transform, global::Avalonia.Input.KeyModifiers.None, 1);
+            Assert.True(placedOnScreenLayer);
+            var placed = Assert.Single(vm.ObjectManager.Objects);
+            Assert.True(((IMainVisibleStartTrackable)placed).TrackMainVisibleStart);
+        }
+        finally
+        {
+            dPreset.Close();
+            preset.Dispose();
         }
     }
 }

@@ -96,7 +96,10 @@ internal static class McpServerComposition
     public const string ConfigurationFileName = "appsettings.json";
 
     /// <summary>The same file the GUI reads, next to the executable; it is optional, every value has a default.</summary>
-    public static IConfiguration LoadConfiguration(string baseDirectory, string? userSettingsPathOverride = null)
+    public static IConfiguration LoadConfiguration(
+        string baseDirectory,
+        string? userSettingsPathOverride = null,
+        string? dataDirOverride = null)
     {
         var builder = new ConfigurationBuilder()
             .SetBasePath(baseDirectory)
@@ -116,6 +119,20 @@ internal static class McpServerComposition
             {
                 builder.Add(new McpLimitsSnapshot.UserOverlayConfigurationSource(allowedEntries));
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(dataDirOverride))
+        {
+            string fullDataDir = Path.GetFullPath(dataDirOverride.Trim());
+            var dataDirEntries = new KeyValuePair<string, string?>[]
+            {
+                new("MarketDataSettings:DailyDataPath", Path.Combine(fullDataDir, "Daily")),
+                new("MarketDataSettings:WeeklyDataPath", Path.Combine(fullDataDir, "Weekly")),
+                new("MarketDataSettings:MonthlyDataPath", Path.Combine(fullDataDir, "Monthly")),
+                new("MarketDataSettings:MetadataPath", Path.Combine(fullDataDir, "Metadata")),
+                new("MarketDataSettings:TickerListPath", Path.Combine(fullDataDir, "Tickers.csv")),
+            };
+            builder.Add(new McpLimitsSnapshot.UserOverlayConfigurationSource(dataDirEntries));
         }
 
         return BuildSettings(builder);
@@ -412,6 +429,7 @@ internal static class McpServerComposition
     /// <param name="chartExportWriteGateway">Only for tests: the chart export write gateway used instead of the real filesystem gateway.</param>
     /// <param name="chartExportsDirectory">Only for tests and hosts that keep chart exports elsewhere: the root directory for chart image exports.</param>
     /// <param name="noteQueryService">Only for tests: the note query service used instead of the default one.</param>
+    /// <param name="enforceCompleteDataDirectories">Only for tests: explicitly enforces or bypasses the <see cref="ReadOnlyDataTree"/> completeness guard on symbol/ticker tools; defaults to <see langword="true"/> when <paramref name="gatewayWrapper"/> is null.</param>
     public static McpServerRuntime Create(
         IConfiguration configuration,
         LogSink log,
@@ -450,7 +468,8 @@ internal static class McpServerComposition
         IAiDrawingWriteService? aiDrawingWriteService = null,
         string? aiDrawingsDirectory = null,
         bool enableWatchlistWrite = false,
-        WatchlistWorkspaceStore? watchlistStore = null)
+        WatchlistWorkspaceStore? watchlistStore = null,
+        bool? enforceCompleteDataDirectories = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsSnapshot limitSnapshot = McpLimitsSnapshot.Create(limits, configuration);
@@ -623,7 +642,7 @@ internal static class McpServerComposition
             ReadOnlyDataTree tree = services.GetRequiredService<ReadOnlyDataTree>();
             if (!tree.AreDataDirectoriesComplete)
             {
-                log.Warning($"The data folder is incomplete ({string.Join(", ", tree.MissingItems)}); data tools return empty results until it is complete.");
+                log.Warning($"The data folder is incomplete ({string.Join(", ", tree.MissingRequiredDataDirectoryItems)}); data tools return empty results until it is complete.");
             }
             else if (!tree.IsComplete)
             {
@@ -645,7 +664,8 @@ internal static class McpServerComposition
             var factory = services.GetRequiredService<IIndicatorFactory>();
             var catalogProvider = new ScreenerCatalogProvider();
             var catalog = new IndicatorCatalog(factory, catalogProvider);
-            var symbols = new SymbolResolver(gateway);
+            ReadOnlyDataTree? symbolDirectoryGuard = (enforceCompleteDataDirectories ?? (gatewayWrapper is null)) ? tree : null;
+            var symbols = new SymbolResolver(gateway, symbolDirectoryGuard);
             var settings = services.GetRequiredService<IStockAnalyzerSettings>();
             var screenerCatalog = new ScreenerCatalog(catalogProvider, factory);
             var indicatorBinder = new IndicatorSettingsBinder(catalogProvider, factory);
@@ -685,7 +705,7 @@ internal static class McpServerComposition
             var pairScreeningResultStore = new PairScreeningResultStore(timeProvider);
             var tools = new List<IMcpTool>
             {
-                new ListTickersTool(gateway, groupResolver, limits),
+                new ListTickersTool(gateway, groupResolver, limits, symbolDirectoryGuard),
                 new SearchTickersTool(
                     gateway,
                     services.GetRequiredService<IMetadataSearchSnapshotProvider>(),
@@ -749,7 +769,7 @@ internal static class McpServerComposition
                     resultHandles),
                 new CalculateReverseWatchTool(gateway, symbols, limits),
                 new CalculateChartSeriesTool(gateway, symbols, limits, compactDefaults),
-                new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults, services.GetRequiredService<IReadOnlyChartAppearanceSource>(), services.GetRequiredService<IResourceBudgetCoordinator>()),
+                new RenderChartImageTool(gateway, symbols, catalog, indicatorBinder, new IndicatorChainPlan(factory), limits, services.GetRequiredService<IReadOnlyDrawingDocumentSource>(), compactDefaults, services.GetRequiredService<IReadOnlyChartAppearanceSource>(), services.GetRequiredService<IResourceBudgetCoordinator>(), chartExportEnabled: enableChartExport),
                 new RenderSankeyImageTool(limits, services.GetRequiredService<IReadOnlyChartAppearanceSource>()),
                 new CalculateVolumeProfileTool(gateway, symbols, limits, compactDefaults),
                 new AnalyzeMarketStructureTool(gateway, symbols, limits),
@@ -1094,6 +1114,7 @@ internal static class McpServerComposition
         yield return PathDiscovery.ResolveChartExportsDirectoryWithoutCreating();
         yield return chartExportsDirectory;
         yield return chartExportGatewayRoot;
+        yield return Path.GetDirectoryName(settings.DailyDataPath);
         yield return settings.DailyDataPath;
         yield return settings.WeeklyDataPath;
         yield return settings.MonthlyDataPath;

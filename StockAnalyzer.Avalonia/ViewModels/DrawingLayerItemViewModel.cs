@@ -2,6 +2,7 @@ using System;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services.Drawing;
 using StockAnalyzer.Core.Models.Drawing;
 
@@ -18,6 +19,9 @@ public partial class DrawingLayerItemViewModel : ViewModelBase
     private readonly Action _onChangedCallback;
     private readonly Func<DrawingLayerItemViewModel, System.Threading.Tasks.Task>? _deleteConfirmCallback;
     private readonly Func<StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator?>? _coordinatorProvider;
+    private readonly Func<Guid, IChartObject?>? _objectLookup;
+    private readonly Func<int, ICoordinateTransform?>? _panelTransformResolver;
+    private readonly Func<PanelKey, int?>? _panelIndexResolver;
 
     public Guid LayerId { get; }
     public PanelKey Panel { get; }
@@ -30,6 +34,9 @@ public partial class DrawingLayerItemViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isEditLocked = false;
+
+    [ObservableProperty]
+    private bool _isScreenSpace = false;
 
     [ObservableProperty]
     private bool _isExpanded = true;
@@ -62,18 +69,25 @@ public partial class DrawingLayerItemViewModel : ViewModelBase
         Action onChangedCallback,
         Func<DrawingLayerItemViewModel, System.Threading.Tasks.Task>? deleteConfirmCallback = null,
         Func<StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator?>? coordinatorProvider = null,
-        string? panelDisplayName = null)
+        string? panelDisplayName = null,
+        Func<Guid, IChartObject?>? objectLookup = null,
+        Func<int, ICoordinateTransform?>? panelTransformResolver = null,
+        Func<PanelKey, int?>? panelIndexResolver = null)
     {
         _layerService = layerService ?? throw new ArgumentNullException(nameof(layerService));
         _onChangedCallback = onChangedCallback ?? throw new ArgumentNullException(nameof(onChangedCallback));
         _deleteConfirmCallback = deleteConfirmCallback;
         _coordinatorProvider = coordinatorProvider;
+        _objectLookup = objectLookup;
+        _panelTransformResolver = panelTransformResolver;
+        _panelIndexResolver = panelIndexResolver;
 
         LayerId = record.LayerId;
         Panel = record.Panel;
         _name = record.Name;
         _isVisible = record.IsVisible;
         _isEditLocked = record.IsEditLocked;
+        _isScreenSpace = record.IsScreenSpace;
         _panelDisplayName = panelDisplayName ?? (record.Panel.Kind == PanelKind.Main ? "Main" : record.Panel.Kind.ToString());
     }
 
@@ -86,6 +100,7 @@ public partial class DrawingLayerItemViewModel : ViewModelBase
         Name = record.Name;
         IsVisible = record.IsVisible;
         IsEditLocked = record.IsEditLocked;
+        IsScreenSpace = record.IsScreenSpace;
         OnPropertyChanged(nameof(CanDelete));
         DeleteCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(ObjectCount));
@@ -114,6 +129,77 @@ public partial class DrawingLayerItemViewModel : ViewModelBase
                 IsVisible = !IsVisible;
                 _onChangedCallback();
             }
+        }
+    }
+
+    public string? LastConflictNotice { get; private set; }
+
+    [RelayCommand]
+    public void ToggleScreenSpace()
+    {
+        LastConflictNotice = null;
+        if (IsEditLocked) return;
+        var layerRecord = _layerService.GetLayer(LayerId);
+        if (!layerRecord.HasValue || layerRecord.Value.IsEditLocked) return;
+        var conversions = new System.Collections.Generic.Dictionary<Guid, Action>();
+
+        bool prevLayerScreen = layerRecord.Value.IsScreenSpace;
+        bool nextScreenSpace = !prevLayerScreen;
+        var objectIds = layerRecord.Value.ObjectIds;
+
+        ICoordinateTransform? chartTransform = null;
+        if (_objectLookup != null && objectIds.Count > 0)
+        {
+            int panelIdx = Panel.Kind == PanelKind.Main
+                ? -1
+                : (_panelIndexResolver?.Invoke(Panel) ?? Panel.OverlayPanelId ?? -1);
+            chartTransform = _panelTransformResolver?.Invoke(panelIdx);
+
+            // Pre-validate every object whose effective screen-space state changes before mutating anything.
+            for (int i = 0; i < objectIds.Count; i++)
+            {
+                var obj = _objectLookup(objectIds[i]);
+                if (obj == null) return;
+                bool prevEffective = obj.IsPinnedToChart || prevLayerScreen;
+                if (prevEffective == nextScreenSpace) continue;
+                if (!ScreenSpaceCoordinateConverter.TryStage(obj, chartTransform, nextScreenSpace, out var apply)) return;
+                conversions[obj.Id] = apply!;
+            }
+        }
+
+        void ApplyToggle()
+        {
+            if (_objectLookup != null && objectIds.Count > 0)
+            {
+                for (int i = 0; i < objectIds.Count; i++)
+                {
+                    var obj = _objectLookup(objectIds[i]);
+                    if (obj == null) continue;
+                    if (conversions.TryGetValue(obj.Id, out var apply)) apply();
+                    if (!nextScreenSpace)
+                    {
+                        obj.IsPinnedToChart = false;
+                    }
+                }
+            }
+
+            var result = _layerService.SetLayerScreenSpace(LayerId, nextScreenSpace);
+            if (result.IsSuccess)
+            {
+                IsScreenSpace = nextScreenSpace;
+            }
+        }
+
+        var coord = _coordinatorProvider?.Invoke();
+        if (coord != null)
+        {
+            coord.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.LayerScreenSpaceToggle, ApplyToggle);
+            _onChangedCallback();
+        }
+        else
+        {
+            ApplyToggle();
+            _onChangedCallback();
         }
     }
 

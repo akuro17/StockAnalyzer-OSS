@@ -94,7 +94,7 @@ Renders and writes a batch of PNG chart images and a JSON manifest under the can
 - `/inputSchema/properties/yAxisScaleMode/description`: Indicator Y-axis: IndicatorAuto or PriceRange.
 - `/inputSchema/properties/minimal/description`: Chrome/padding options.
 
-Direct `tools/list` summarizes the baseline and overlay parents and externalizes exactly these 33 input annotations. Types, validation keywords and examples remain on the wire. For the complete current registered schema, use `sa_search_tools` with the exact tool name and `includeSchema: true` in progressive mode. This reference is also available via `resources/read` at `stockanalyzer://docs/tools/sa_export_chart_images`.
+Direct `tools/list` summarizes the baseline and overlay parents and externalizes these 33 nested input annotations (`baseline`, `minimal`, `overlays`, `oscillators`) alongside the additional top-level descriptions listed below. Types, validation keywords and examples remain on the wire. For the complete current registered schema, use `sa_search_tools` with the exact tool name and `includeSchema: true` in progressive mode. This reference is also available via `resources/read` at `stockanalyzer://docs/tools/sa_export_chart_images`.
 
 - `/inputSchema/properties/baseline/properties/mode/description`: Baseline mode: Off, Auto, FirstClose, or Value.
 - `/inputSchema/properties/baseline/properties/value/description`: Explicit baseline value when mode is Value (|value| <= 1e15).
@@ -129,22 +129,36 @@ Direct `tools/list` summarizes the baseline and overlay parents and externalizes
 - `/inputSchema/properties/oscillators/items/properties/dynamicPeriodOutputSeriesName/description`: Adaptive period output series name.
 - `/inputSchema/properties/oscillators/items/properties/color/description`: Hex color (#RRGGBB or #AARRGGBB).
 - `/inputSchema/properties/oscillators/items/properties/seriesColors/description`: Series-to-hex color map.
+- `/inputSchema/properties/aspectRatioPer100/description`: Aspect ratio R (W 100 : H R).
+- `/inputSchema/properties/style/description`: Chart style. Default UserSettings.
+- `/inputSchema/properties/background/description`: Background color (UserSettings).
+- `/inputSchema/properties/themeMode/description`: UserSettings theme.
+- `/inputSchema/properties/includeHeader/description`: Draw header (UserSettings default true).
+- `/inputSchema/properties/includeVolume/description`: Draw volume.
+- `/inputSchema/properties/includeHistogram/description`: Draw histogram.
+- `/inputSchema/properties/includeSavedDrawings/description`: Draw saved drawings.
+- `/inputSchema/properties/preset/description`: Layout preset (Sparkline; UserSettings).
+- `/inputSchema/properties/minBarsToRender/description`: Min bars when normalized.
+- `/inputSchema/properties/compactVerticalPaddingPercent/description`: Compact padding %.
+- `/inputSchema/properties/exportSubdir/description`: Export subdir.
+- `/inputSchema/properties/overwrite/description`: Overwrite existing PNGs.
+- `/inputSchema/properties/skipUnchanged/description`: Skip unchanged PNGs.
+- `/inputSchema/properties/exportIndicatorsSeparately/description`: Export standalone indicator PNGs.
+- `/inputSchema/properties/fileNameSuffix/description`: Filename suffix (max 32 chars).
+- `/inputSchema/properties/manifestMode/description`: Manifest: Unique (default) or Merge.
+- `/inputSchema/properties/allowUnregistered/description`: Allow unregistered symbols.
+- `/inputSchema/properties/horizontalLines/description`: Optional horizontal price guide lines on the price panel.
 
 Other extended explanations and examples:
 
 The compact catalog keeps operational constraints on the wire. Longer descriptions and default-profile examples are retained below. The exact runtime schema, including custom limits, remains authoritative.
 
-- `/inputSchema/properties/aspectRatioPer100/description`: Aspect ratio R as Width 100 : Height R (10..1000).
 - Legacy guidance for seriesType: Primary series: Candlestick, CloseLine, CloseArea, None.
 - Legacy guidance for normalize: Normalization: None, Index100, PercentChange.
-- `/inputSchema/properties/minBarsToRender/description`: Minimum bars for normalized series (2..60).
-- `/inputSchema/properties/compactVerticalPaddingPercent/description`: Compact vertical padding percent (0..20).
 - `/inputSchema/properties/overlays/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB).
 - `/inputSchema/properties/overlays/items/properties/seriesColors/description`: Optional series-to-hex color map.
 - `/inputSchema/properties/oscillators/items/properties/color/description`: Optional hex color (#RRGGBB or #AARRGGBB).
 - `/inputSchema/properties/oscillators/items/properties/seriesColors/description`: Optional series-to-hex color map.
-- `/inputSchema/properties/exportSubdir/description`: Optional relative subdirectory below chart exports root.
-- `/inputSchema/properties/fileNameSuffix/description`: Optional filename suffix (max 32 sanitized chars).
 
 ## Typed chart batch result (UserSettings)
 

@@ -14,7 +14,8 @@ public readonly record struct LinkCandidate(
     bool IsLinkableType,
     bool EffectiveEditAllowed,
     PanelKey Panel,
-    LinkRole Role);
+    LinkRole Role,
+    bool IsScreenSpace = false);
 
 /// <summary>
 /// Pure eligibility rules for the Layers Panel "link as parent" / "unlink" buttons.
@@ -44,6 +45,7 @@ public static class DrawingLinkEligibility
             if (!s.IsTargeted || s.Id == parent.Id) continue;
             if (!s.IsLinkableType || !s.EffectiveEditAllowed) continue;
             if (s.Panel != parent.Panel) continue;
+            if (s.IsScreenSpace != parent.IsScreenSpace) continue;
 
             if (s.Role != LinkRole.None)
             {

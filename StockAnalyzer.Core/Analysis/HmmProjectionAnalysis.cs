@@ -32,6 +32,8 @@ public sealed class HmmProjectionResult
     public int CurrentRegimeIndex { get; }
     public double BullStateProbability { get; }
     public int SampleCount { get; }
+    public bool IsConverged { get; init; }
+    public bool FallbackUsed { get; init; }
 
     public HmmProjectionResult(
         IReadOnlyList<Point> projectedPoints,
@@ -151,6 +153,8 @@ public static class HmmProjectionAnalysis
         int clampedMaxIter = Math.Clamp(maxIterations, 1, 200);
         double clampedTol = Math.Max(1e-6, tolerance);
         double prevLogLikelihood = double.NegativeInfinity;
+        bool converged = false;
+        bool fallbackUsed = false;
 
         // 3. Scaled Baum-Welch EM Loop
         for (int iter = 0; iter < clampedMaxIter; iter++)
@@ -176,6 +180,7 @@ public static class HmmProjectionAnalysis
             }
             else
             {
+                fallbackUsed = true;
                 cScale[0] = 1.0;
                 for (int i = 0; i < k; i++)
                 {
@@ -210,6 +215,7 @@ public static class HmmProjectionAnalysis
                 }
                 else
                 {
+                    fallbackUsed = true;
                     cScale[m] = 1.0;
                     for (int j = 0; j < k; j++)
                     {
@@ -310,6 +316,7 @@ public static class HmmProjectionAnalysis
                 }
                 else
                 {
+                    fallbackUsed = true;
                     for (int j = 0; j < k; j++)
                     {
                         transition[i, j] = (i == j) ? 0.8 : (0.2 / (k - 1));
@@ -344,6 +351,7 @@ public static class HmmProjectionAnalysis
                 }
                 else
                 {
+                    fallbackUsed = true;
                     sigmaSq[i] = Math.Max(sigmaG2, 1e-6);
                 }
             }
@@ -357,6 +365,7 @@ public static class HmmProjectionAnalysis
 
             if (iter >= 1 && Math.Abs(logLikelihood - prevLogLikelihood) <= clampedTol)
             {
+                converged = true;
                 break;
             }
             prevLogLikelihood = logLikelihood;
@@ -399,6 +408,7 @@ public static class HmmProjectionAnalysis
         }
         else
         {
+            fallbackUsed = true;
             for (int i = 0; i < k; i++) alpha[0, i] = 1.0 / k;
         }
 
@@ -424,6 +434,7 @@ public static class HmmProjectionAnalysis
             }
             else
             {
+                fallbackUsed = true;
                 for (int j = 0; j < k; j++) alpha[m, j] = 1.0 / k;
             }
         }
@@ -538,7 +549,7 @@ public static class HmmProjectionAnalysis
             sortedTransition,
             currentRegimeIndex,
             bullStateProbability,
-            n);
+            n) { IsConverged = converged, FallbackUsed = fallbackUsed };
     }
 
     private static double ComputeEmission(double x, double mu, double sigmaSq)

@@ -6,7 +6,9 @@
         xmlns:settings="clr-namespace:StockAnalyzer.Core.Models.Settings;assembly=StockAnalyzer.Core"
         xmlns:behaviors="using:StockAnalyzer.Avalonia.Behaviors"
         xmlns:controls="using:StockAnalyzer.Avalonia.Views.Controls"
+        xmlns:dialogs="using:StockAnalyzer.Avalonia.Views.Dialogs"
         xmlns:c="using:StockAnalyzer.Avalonia.Common"
+        xmlns:conv="clr-namespace:StockAnalyzer.Avalonia.Converters;assembly=StockAnalyzer.Avalonia"
         xmlns:drawvals="clr-namespace:StockAnalyzer.Core.Drawing.Values;assembly=StockAnalyzer.Core"
         mc:Ignorable="d" d:DesignWidth="680" d:DesignHeight="520"
         x:Class="StockAnalyzer.Avalonia.Views.Dialogs.DrawingSettingsDialog"
@@ -91,6 +93,38 @@
         </Style>
         <Style Selector="Button.RelPerfActionBtn:pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Hover}"/>
+        </Style>
+        <Style Selector="Border.InfoFolderCard">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8,6"/>
+        </Style>
+        <Style Selector="Border.InfoFolderCard.DropInside">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="2"/>
+            <Setter Property="Padding" Value="7,5"/>
+        </Style>
+        <Style Selector="Border.IndicatorRow">
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="4,3"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+        <Style Selector="Border.IndicatorRow.DropBefore">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="0,2,0,0"/>
+            <Setter Property="Margin" Value="0,-2,0,0"/>
+        </Style>
+        <Style Selector="Border.IndicatorRow.DropAfter">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
+            <Setter Property="BorderThickness" Value="0,0,0,2"/>
+            <Setter Property="Margin" Value="0,0,0,-2"/>
+        </Style>
+        <Style Selector="Border.CatalogRow">
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="4,3"/>
         </Style>
         <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
@@ -202,7 +236,8 @@
                     <StackPanel x:Name="GenericOpacityPanel" IsVisible="False">
                         <Border Classes="SettingsCard">
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                                <TextBlock Text="{l:Localize Param_Opacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="GenericOpacityLabel" Text="{l:Localize Param_Opacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="InformationOpacityLabel" IsVisible="False" Text="{l:Localize Label_BorderOpacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                 <NumericUpDown x:Name="GenericOpacitySpin" Minimum="1" Maximum="100" Value="100" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>
@@ -216,6 +251,55 @@
                                     <TextBlock Text="Transparent" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                     <CheckBox x:Name="LineTextTransparentCheck" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Common Viewport Pinning (ScreenSpace) -->
+                    <StackPanel x:Name="PinToChartPanel" IsVisible="True">
+                        <Border Classes="SettingsCard">
+                            <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{l:Localize Setting_PinToChart}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                        <controls:HelpTip x:Name="PinToChartHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="PinToChartCheck" Grid.Column="1" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <TextBlock x:Name="PinToChartLayerHint"
+                                           Text="{l:Localize Setting_PinToChart_PinnedByLayer}"
+                                           FontSize="{DynamicResource HelperFontSize}"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}"
+                                           IsVisible="False"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Opt-in Main Chart Visible Start Tracking (5 Supported Tools) -->
+                    <StackPanel x:Name="MainVisibleStartPanel" IsVisible="False">
+                        <Border Classes="SettingsCard">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{l:Localize Setting_MainVisibleStart}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                        <controls:HelpTip x:Name="MainVisibleStartHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="MainVisibleStartCheck" Grid.Column="1" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Grid x:Name="MainVisibleStartOffsetPanel" ColumnDefinitions="*, Auto" MinHeight="32">
+                                    <TextBlock Text="{l:Localize Setting_MainVisibleStart_BarOffset}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <NumericUpDown x:Name="MainVisibleStartOffsetSpin" Grid.Column="1" Increment="1" Value="0" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Grid x:Name="MainVisibleStartEndTargetPanel" ColumnDefinitions="*, Auto" MinHeight="32" IsVisible="False">
+                                    <TextBlock Text="{l:Localize Setting_MainVisibleStart_EndTarget}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="MainVisibleStartEndTargetCombo" Grid.Column="1" MinWidth="120" Height="30" SelectedIndex="0" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <ComboBoxItem Content="{l:Localize Enum_MainVisibleStartEndTarget_StartBoundary}"/>
+                                        <ComboBoxItem Content="{l:Localize Enum_MainVisibleStartEndTarget_EndBoundary}"/>
+                                    </ComboBox>
+                                </Grid>
+                                <TextBlock x:Name="MainVisibleStartReasonText"
+                                           TextWrapping="Wrap" FontSize="{DynamicResource HelperFontSize}"
+                                           Foreground="{DynamicResource Brush.Text.Secondary}" IsVisible="False"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -1056,7 +1140,7 @@
                         <ColorPicker x:Name="TapProfileColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
 
-                    <TextBlock Text="Opacity (0-100)" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
+                    <TextBlock Text="{l:Localize Label_OpacityPercent}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
                     <NumericUpDown x:Name="TapOpacitySpin" Minimum="0" Maximum="100" Value="50" FormatString="0"/>
 
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
@@ -1064,7 +1148,7 @@
                         <ColorPicker x:Name="TapFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
 
-                    <TextBlock Text="Fill Opacity (0-100)" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
+                    <TextBlock Text="{l:Localize Label_FillOpacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}"/>
                     <NumericUpDown x:Name="TapFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0"/>
 
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
@@ -1124,26 +1208,136 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Information Tool Settings (Fill Color, Fill Opacity, Font Color, Font Size) -->
-                <StackPanel x:Name="InformationPanel" Spacing="8" IsVisible="False">
+                <!-- Information Tool Settings (Card Appearance + Reorderable Fields, Line Breaks, Individual Font Colors) -->
+                <StackPanel x:Name="InformationPanel" Spacing="12" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="12">
-<Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                        <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <ColorPicker x:Name="InformationFillColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                    </Grid>
-                    <Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                        <TextBlock Text="{l:Localize Label_FillOpacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="InformationFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                    </Grid>
-                    <Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                        <TextBlock Text="{l:Localize Label_FontColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <ColorPicker x:Name="InformationFontColorPicker"  Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                    </Grid>
-                    <Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                        <TextBlock Text="{l:Localize Label_FontSize}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                        <NumericUpDown x:Name="InformationFontSizeSpin" Minimum="8" Maximum="72" Value="12" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                    </Grid>
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="{l:Localize InfoSetting_Section_Appearance}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <ColorPicker x:Name="InformationFillColorPicker" Grid.Column="1" Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Label_FillOpacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="InformationFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Label_FontColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <ColorPicker x:Name="InformationFontColorPicker" Grid.Column="1" Width="50" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Label_FontSize}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="InformationFontSizeSpin" Minimum="8" Maximum="72" Value="12" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="*, Auto, Auto">
+                                <TextBlock Text="{l:Localize InfoSetting_Section_Layout}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}" Margin="0,0,8,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                <Button x:Name="InformationAddLineFolderButton" Grid.Column="1" Content="{l:Localize InfoSetting_AddLine}" Classes="RelPerfActionBtn" Margin="0,0,6,0" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                                <Button x:Name="InformationResetLayoutButton" Grid.Column="2" Content="{l:Localize InfoSetting_ResetLayout}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                            </Grid>
+
+                            <ItemsControl x:Name="InformationLayoutList" DragDrop.AllowDrop="True" Background="Transparent">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="dialogs:InformationLineFolderViewModel">
+                                        <Border Classes="InfoFolderCard" Margin="0,4" DragDrop.AllowDrop="True">
+                                            <StackPanel Spacing="4">
+                                                <Grid ColumnDefinitions="Auto, *, Auto">
+                                                    <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Padding="2" Margin="0,0,4,0" Width="20" Height="20" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
+                                                        <Path Width="8" Height="8" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource Brush.Text.Secondary}">
+                                                            <Path.Data>
+                                                                <Binding Path="IsExpanded">
+                                                                    <Binding.Converter>
+                                                                        <conv:BoolToPathDataConverter ExpandedPath="M 1 2 L 7 2 L 4 6 Z" CollapsedPath="M 2 1 L 6 4 L 2 7 Z"/>
+                                                                    </Binding.Converter>
+                                                                </Binding>
+                                                            </Path.Data>
+                                                        </Path>
+                                                    </ToggleButton>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource DetailFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
+                                                    <Button Grid.Column="2" Content="✕" Command="{Binding DeleteFolderCommand}" IsEnabled="{Binding CanDelete}" IsVisible="{Binding CanDelete}" Classes="RelPerfActionBtn" Padding="6,1" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                </Grid>
+
+                                                <StackPanel IsVisible="{Binding IsExpanded}" Spacing="2" Margin="8,0,0,0">
+                                                    <TextBlock Text="{l:Localize InfoSetting_FolderEmptyHint}" IsVisible="{Binding IsEmpty}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="4,4"/>
+                                                    <ItemsControl ItemsSource="{Binding Items}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="dialogs:InformationLayoutItemRowViewModel">
+                                                                <Border Classes="IndicatorRow" Background="{DynamicResource Brush.Background.Secondary}" Margin="0,1" DragDrop.AllowDrop="True">
+                                                                    <Grid ColumnDefinitions="Auto, Auto, Auto, *, Auto, Auto, Auto, Auto" Background="Transparent">
+                                                                        <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Grip}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" Margin="0,0,6,0" VerticalAlignment="Center" Cursor="SizeAll"/>
+                                                                        <CheckBox Grid.Column="1" IsChecked="{Binding IsVisible, Mode=TwoWay}" MinWidth="0" Padding="0" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                                        <Ellipse Grid.Column="2" Width="8" Height="8" Fill="{Binding SwatchBrush}" IsVisible="{Binding HasSwatchColor}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                                        <TextBlock Grid.Column="3" Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                                                        <Button Grid.Column="4" Content="{Binding SlotModeLabel}" Command="{Binding ToggleSlotModeCommand}" IsVisible="{Binding IsSlot}" Classes="RelPerfActionBtn" Padding="6,2" Margin="4,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                        <ColorPicker Grid.Column="5" Color="{Binding PickerColor, Mode=TwoWay}" Width="40" Height="24" Margin="4,0,2,0" VerticalAlignment="Center"/>
+                                                                        <Button Grid.Column="6" Content="{Binding ColorBadgeLabel}" Command="{Binding ClearColorCommand}" IsEnabled="{Binding HasCustomColor}" Classes="RelPerfActionBtn" Padding="6,2" Margin="0,0,2,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                        <Button Grid.Column="7" Content="✕" Command="{Binding RemoveCommand}" Classes="RelPerfActionBtn" Padding="6,2" Margin="2,0,0,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                    </Grid>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Available Fields Catalog (Folder-grouped at bottom, matching Line list) -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="{l:Localize InfoSetting_Section_Catalog}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
+
+                            <ItemsControl x:Name="InformationCatalogList" Background="Transparent">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="dialogs:InformationCatalogFolderViewModel">
+                                        <Border Classes="InfoFolderCard" Margin="0,4">
+                                            <StackPanel Spacing="4">
+                                                <Grid ColumnDefinitions="Auto, *, Auto">
+                                                    <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Padding="2" Margin="0,0,4,0" Width="20" Height="20" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
+                                                        <Path Width="8" Height="8" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource Brush.Text.Secondary}">
+                                                            <Path.Data>
+                                                                <Binding Path="IsExpanded">
+                                                                    <Binding.Converter>
+                                                                        <conv:BoolToPathDataConverter ExpandedPath="M 1 2 L 7 2 L 4 6 Z" CollapsedPath="M 2 1 L 6 4 L 2 7 Z"/>
+                                                                    </Binding.Converter>
+                                                                </Binding>
+                                                            </Path.Data>
+                                                        </Path>
+                                                    </ToggleButton>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource DetailFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
+                                                </Grid>
+
+                                                <StackPanel IsVisible="{Binding IsExpanded}" Spacing="2" Margin="8,0,0,0">
+                                                    <TextBlock Text="{l:Localize InfoSetting_CatalogEmptyHint}" IsVisible="{Binding IsEmpty}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="4,4"/>
+                                                    <ItemsControl ItemsSource="{Binding Items}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="dialogs:InformationCatalogItemRowViewModel">
+                                                                <Border Classes="CatalogRow" Background="{DynamicResource Brush.Background.Secondary}" Margin="0,1">
+                                                                    <Grid ColumnDefinitions="Auto, Auto, *, Auto" Background="Transparent">
+                                                                        <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Grip}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" Margin="0,0,6,0" VerticalAlignment="Center" Cursor="SizeAll"/>
+                                                                        <Ellipse Grid.Column="1" Width="8" Height="8" Fill="{Binding SwatchBrush}" IsVisible="{Binding HasSwatchColor}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                                        <TextBlock Grid.Column="2" Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                                                        <Button Grid.Column="3" Content="+" Command="{Binding AddItemCommand}" Classes="RelPerfActionBtn" Padding="8,2" Margin="4,0,0,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                    </Grid>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -1973,7 +2167,7 @@
                     </Grid>
 
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                        <TextBlock Text="Opacity (0-100)" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                        <TextBlock Text="{l:Localize Label_OpacityPercent}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="OpacitySpin" Minimum="0" Maximum="100" Value="50" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
 
@@ -1983,7 +2177,7 @@
                     </Grid>
 
                     <Grid ColumnDefinitions="*, Auto" MinHeight="32">
-                        <TextBlock Text="Fill Opacity (0-100)" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                        <TextBlock Text="{l:Localize Label_FillOpacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                         <NumericUpDown x:Name="VpFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
 

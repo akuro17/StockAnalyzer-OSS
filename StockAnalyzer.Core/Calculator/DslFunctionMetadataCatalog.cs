@@ -68,7 +68,7 @@ public static partial class DslFunctionMetadataCatalog
 
     private static FrozenDictionary<string, DslFunctionMetadata> BuildCatalog()
     {
-        var map = new Dictionary<string, DslFunctionMetadata>(1092, StringComparer.Ordinal);
+        var map = new Dictionary<string, DslFunctionMetadata>(1120, StringComparer.Ordinal);
 
         void Add(string name, DslFunctionCategory cat, string summary, string example)
         {
@@ -1082,6 +1082,7 @@ public static partial class DslFunctionMetadataCatalog
 
         AddV12Entries(Add);
         AddV13Entries(Add);
+        AddV14Entries(Add);
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }

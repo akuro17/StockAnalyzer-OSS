@@ -82,6 +82,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private bool _drawingsOwnerIsSynthetic;
     private readonly Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>> _contextLayersStore = new();
     private ChartDrawingContextType _currentContextType = ChartDrawingContextType.Standard;
+    private bool _workspaceInfoHudInitialized;
     private readonly IMessenger _messenger;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
     private CancellationTokenSource? _loadCts; // Cancellation for timeframe switching
@@ -248,6 +249,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private IReadOnlyList<CoreCandleData>? _lastDailyProofSnapshot;
     private (IReadOnlyList<CoreCandleData> Candles, string Symbol, TimeFrame Frame, object Provider)? _loadedFullHistoryWindow;
     private IReadOnlyList<CoreCandleData>? _lastFullHistoryProofSnapshot;
+    private (IReadOnlyList<CoreCandleData> Candles, DateTime? Cutoff)? _loadedSourceCutoff;
 
     /// <summary>
     /// Increments every time <see cref="Candles"/> is reassigned with freshly-fetched data (initial
@@ -261,6 +263,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     public long DataRevision { get; private set; }
 
     internal Services.Export.ExportViewport ExportViewport { get; set; }
+    internal Func<int, ICoordinateTransform?>? PanelTransformResolver { get; set; }
+    internal ICoordinateTransform? ResolvePanelTransform(int panelIndex) => PanelTransformResolver?.Invoke(panelIndex);
     internal IReadOnlyList<CoreCandleData>? ExportLookback => _extendedCalculationCandles;
     internal int ExportLookbackCount => _extendedLookbackBarCount;
     internal string? ExportUniverseGroup => _clickedUniverseGroupId;
@@ -397,7 +401,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     [ObservableProperty] private StockAnalyzer.Core.Models.Analysis.ReverseWatchCurvePoint? _latestReverseWatchPoint;
 
-    public ObservableCollection<CoreIndicatorSettings> Indicators { get; } = new();
+    public ObservableCollection<CoreIndicatorSettings> Indicators { get; } = new DynamicPeriodSettingsCollection();
+    internal DynamicPeriodSettingsCollection PeriodSettings => (DynamicPeriodSettingsCollection)Indicators;
 
     /// <summary>Snapshot of the data drawing objects need for (re)calculation: candles, indicator results/settings and symbol.</summary>
     public Drawing.DrawingCalculationContext CreateDrawingCalculationContext()
@@ -718,6 +723,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             return;
         }
 
+        var pendingPeriodApply = PeriodSettings.Consume(newIndicators);
         Indicators.Clear();
         var idMap = new Dictionary<string, string>();
         var clonedList = new List<CoreIndicatorSettings>();
@@ -744,6 +750,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             Indicators.Add(clone);
         }
 
+        FinishDynamicPeriodApply(pendingPeriodApply, idMap);
         RequestRender(RenderReason.DataChanged);
     }
 
@@ -771,6 +778,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             return;
         }
 
+        var pendingPeriodApply = PeriodSettings.Consume(changedIndicator);
         var existing = Indicators.FirstOrDefault(i => i != null && i.Id == changedIndicator.Id);
         if (existing != null)
         {
@@ -862,7 +870,14 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 }
                 RequestRender(rangeMembershipChanged ? RenderReason.DataChanged : RenderReason.VisualChanged);
             }
+            FinishDynamicPeriodApply(pendingPeriodApply);
         }
+    }
+
+    internal void FinishDynamicPeriodApply(DynamicPeriodSettingsCollection.PendingApply? pending,
+        IReadOnlyDictionary<string, string>? remap = null)
+    {
+        if (PeriodSettings.Finish(pending, remap)) CalculateIndicatorsAsync();
     }
 
     private static SeriesColorConfig? FindMatchingSeriesColor(
@@ -1026,6 +1041,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     private void OnSymbolChanged(string value)
     {
+        InvalidateHilbertDiagnostics();
         ClearIndicatorSoftWarning();
         ResetMainYScale();
         ResetAllPanelYScales();
@@ -1189,6 +1205,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     [RelayCommand]
     private void CancelIndicatorCalculation()
     {
+        InvalidateHilbertDiagnostics();
         Interlocked.Increment(ref _indicatorCalcId);
         try { _indicatorCalcCts?.Cancel(); } catch (ObjectDisposedException) { }
         IsHeavyIndicatorCalculating = false;
@@ -1231,6 +1248,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     private int _indicatorCalcId = 0;
     private Dictionary<string, long> _lastMathVersions = new();
+    private long _lastPeriodGeneration = -1;
     private int _lastCandleCount = 0;
     private string? _lastSymbol;
     private string? _previousSymbol;
@@ -1258,9 +1276,70 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     // Buffer reuse to prevent heap allocations in hot-path (ZeroAllocation)
     private readonly List<CoreIndicatorSettings> _subscribedIndicators = new();
 
+    private sealed record HilbertRows(CoreIndicatorSettings Settings, long Version, IIndicatorResult Result,
+        IReadOnlyList<CoreCandleData> Candles, int Generation, IReadOnlyList<DrawingCalculatedValue> Rows);
+    private Dictionary<string, HilbertRows>? _hilbertRows;
+    private long _hilbertContextRevision;
+
+    private void InvalidateHilbertDiagnostics()
+    {
+        _hilbertContextRevision++;
+        if (_hilbertRows == null) return;
+        _hilbertRows = null;
+        OnPropertyChanged(nameof(HilbertDiagnosticsRevision));
+    }
+
+    internal long HilbertDiagnosticsRevision => _hilbertContextRevision;
+
+    private static bool SupportsHilbertDiagnostics(ChartType chartType) =>
+        chartType is ChartType.Candlestick or ChartType.Line or ChartType.Area or ChartType.Dot or ChartType.OHLCBar or ChartType.Invisible;
+
+    // The caller must reject a historical index before entering this latest-only lookup.
+    internal IReadOnlyList<DrawingCalculatedValue>? GetHilbertDiagnosticRows(CoreIndicatorSettings setting,
+        IIndicatorResult? chosenResult, int index)
+    {
+        if (index < 0 || index != Candles.Count - 1 || !SupportsHilbertDiagnostics(ChartType)
+            || IsSameAxisComparisonEnabled || !setting.IsEnabled || chosenResult is not IndicatorResult
+            || _hilbertRows == null || !_hilbertRows.TryGetValue(setting.Id, out var entry)
+            || !ReferenceEquals(entry.Settings, setting) || entry.Version != setting.MathematicalVersion
+            || !ReferenceEquals(entry.Result, chosenResult) || !ReferenceEquals(entry.Candles, Candles)
+            || entry.Generation != _indicatorCalcId)
+            return null;
+        return entry.Rows;
+    }
+
+    private void PublishHilbertDiagnostics(int generation, long contextRevision,
+        IReadOnlyList<CoreCandleData> candles, string symbol, TimeframeType timeFrame, ChartType chartType,
+        bool confirmed, (CoreIndicatorSettings Setting, long Version)[] settings,
+        IReadOnlyDictionary<string, IIndicatorResult>? previous,
+        IReadOnlyDictionary<string, IIndicatorResult> results)
+    {
+        if (!confirmed || generation != _indicatorCalcId || contextRevision != _hilbertContextRevision
+            || !ReferenceEquals(candles, Candles) || Symbol != symbol || SelectedTimeFrame != timeFrame
+            || ChartType != chartType || IsSameAxisComparisonEnabled || !ReferenceEquals(results, IndicatorResults))
+            return;
+
+        Dictionary<string, HilbertRows>? published = null;
+        foreach (var (setting, version) in settings)
+        {
+            if (!setting.IsEnabled || setting.TypeEnum != IndicatorType.HilbertTransform || version != setting.MathematicalVersion || !Indicators.Contains(setting)
+                || !results.TryGetValue(setting.Id, out var result) || result is not IndicatorResult
+                || !result.IsSuccessful || result.Count != candles.Count
+                || (previous?.TryGetValue(setting.Id, out var old) == true && ReferenceEquals(old, result))
+                || result.CustomData is not Core.Analysis.HilbertPolarSnapshot sample || sample.FinalIndex != candles.Count - 1)
+                continue;
+            var rows = new List<DrawingCalculatedValue>(4);
+            Core.Drawing.HilbertPolarCalculatedValueRows.AppendSnapshot(sample.Hilbert, sample.Polar, rows);
+            (published ??= new(StringComparer.Ordinal)).Add(setting.Id, new(setting, version, result, candles, generation, rows.AsReadOnly()));
+        }
+        _hilbertRows = published;
+    }
+
     private void CalculateIndicatorsAsync()
     {
         var currentId = Interlocked.Increment(ref _indicatorCalcId);
+        InvalidateHilbertDiagnostics();
+        long hilbertContextRevision = _hilbertContextRevision;
 
         // Debounce: Cancel previous pending task if any
         _indicatorCalcCts?.Cancel();
@@ -1278,7 +1357,17 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             && string.Equals(Symbol, loadedProof.Symbol, StringComparison.Ordinal)
             && loadedProof.Frame == SelectedTimeFrame.ToCoreTimeFrame()
             && ReferenceEquals(historyProvider, loadedProof.Provider);
+        long periodGeneration = PeriodSettings.Generation;
+        var periodBindings = PeriodSettings.Bindings;
         var snapshotSettings = Indicators.ToList(); // Still need a stable list for BG calculation
+        var hilbertSettings = snapshotSettings.Where(s => s.IsEnabled && s.TypeEnum == IndicatorType.HilbertTransform)
+            .Select(s => (s, s.MathematicalVersion)).ToArray();
+        var priorResultsForHilbert = IndicatorResults;
+        bool confirmedHilbert = loadedHistoryWindow && snapshotCandles.Count > 0 && SupportsHilbertDiagnostics(ChartType)
+            && !IsSameAxisComparisonEnabled && (_loadedSourceCutoff is { } cutoffProof && ReferenceEquals(cutoffProof.Candles, snapshotCandles))
+            && (SelectedTimeFrame.ToCoreTimeFrame() == TimeFrame.D1
+                || (TimeFrameAggregator.IsPeriodFrame(SelectedTimeFrame.ToCoreTimeFrame()) && cutoffProof.Cutoff is DateTime cutoff
+                    && !TimeFrameAggregator.IsPartialPeriod(snapshotCandles[^1].Timestamp, SelectedTimeFrame.ToCoreTimeFrame(), TimeFrameAggregator.ReferenceDate(cutoff, null))));
         string? effectiveDynamicGroupId = snapshotSettings.Any(s => s.IsEnabled && HasEmptyUniverseGroupId(s))
             ? _clickedUniverseGroupId
             : null;
@@ -1306,14 +1395,16 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
         if (snapshotCandles.Count == 0 || snapshotSettings.Count == 0)
         {
-            dispatcher.Post<(ChartViewModel vm, int id)>(static (state) =>
+            dispatcher.Post<(ChartViewModel vm, int id)>((state) =>
             {
-                if (state.id != state.vm._indicatorCalcId || state.vm._isDisposed) return;
+                if (state.id != state.vm._indicatorCalcId || state.vm._isDisposed ||
+                    state.vm.PeriodSettings.Generation != periodGeneration) return;
 
                 state.vm.IsHeavyIndicatorCalculating = false;
                 state.vm.HeavyIndicatorProgressText = string.Empty;
                 state.vm.ClearIndicatorSoftWarning();
                 state.vm.IndicatorResults = new Dictionary<string, IIndicatorResult>();
+                state.vm.PeriodSettings.PublishProof(periodGeneration, state.vm.IndicatorResults);
                 state.vm.RequestRender(RenderReason.DataChanged);
                 state.vm._messenger.Send(new StockAnalyzer.Avalonia.Common.IndicatorResultsUpdatedMessage());
             }, (this, currentId));
@@ -1387,6 +1478,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     adapterCount == _lastAdapterCount &&
                     extendedLookbackSnapshot == _lastExtendedLookbackBarCount &&
                     string.Equals(effectiveDynamicGroupId, _lastDynamicUniverseGroupId, StringComparison.Ordinal) &&
+                    periodGeneration == _lastPeriodGeneration &&
                     snapshotSettings.Count == _lastMathVersions.Count)
                 {
                     bool mathChanged = false;
@@ -1708,6 +1800,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                                 TaskScheduler.Default);
                     }
 
+                    IEnumerable<CoreIndicatorSettings> calculationSettings = periodBindings.Count == 0 ? pipelineSettings
+                        : new DynamicPeriodCalculationSettings(pipelineSettings, periodBindings);
                     string? aggregatedWarningText = null;
                     try
                     {
@@ -1715,7 +1809,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                         {
                             var diagRun = await diagPipeline.CalculateChartIndicatorsWithDiagnosticsAsync(
                                 targetCandles,
-                                pipelineSettings,
+                                calculationSettings,
                                 secondaryCandlesBySymbol,
                                 rawSecondaryCandlesBySymbol,
                                 timeFrame.ToCoreTimeFrame(),
@@ -1732,15 +1826,15 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                             results = _analysisPipelineService is Core.Services.Analysis.ICrossTickerTimeFrameCalculation crossTickerPipeline
                                 ? await crossTickerPipeline.CalculateIndicatorsAsync(
                                     targetCandles,
-                                    pipelineSettings,
+                                    calculationSettings,
                                     secondaryCandlesBySymbol,
                                     rawSecondaryCandlesBySymbol,
                                     timeFrame.ToCoreTimeFrame(),
                                     endDate: null,
                                     cts.Token).ConfigureAwait(false)
                                 : _analysisPipelineService is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tfPipeline
-                                    ? await tfPipeline.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol, timeFrame.ToCoreTimeFrame(), cts.Token).ConfigureAwait(false)
-                                    : await _analysisPipelineService.CalculateIndicatorsAsync(targetCandles, pipelineSettings, secondaryCandlesBySymbol);
+                                    ? await tfPipeline.CalculateIndicatorsAsync(targetCandles, calculationSettings, secondaryCandlesBySymbol, timeFrame.ToCoreTimeFrame(), cts.Token).ConfigureAwait(false)
+                                    : await _analysisPipelineService.CalculateIndicatorsAsync(targetCandles, calculationSettings, secondaryCandlesBySymbol);
                         }
                     }
                     finally
@@ -1783,24 +1877,31 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     // Update cache on successful full recalc
                     var newVersions = new Dictionary<string, long>();
                     foreach (var s in snapshotSettings) newVersions[s.Id] = s.MathematicalVersion;
-                    _lastFullHistoryProofSnapshot = targetCandles is FullHistoryIndicatorInput<CoreCandleData> ? snapshotCandles : null;
-                    _lastDailyProofSnapshot = FullHistoryIndicatorInput<CoreCandleData>.Original(targetCandles) is CanonicalDailyIndicatorInput<CoreCandleData> ? snapshotCandles : null;
-                    _lastMathVersions = newVersions;
-                    _lastCandleCount = snapshotCandles.Count;
-                    _lastSymbol = symbol;
-                    _lastTimeFrame = timeFrame;
-                    _lastChartType = chartType;
-                    _lastEffectiveSize = effectiveSize;
-                    _lastAdapterCount = adapterCount;
-                    _lastExtendedLookbackBarCount = extendedLookbackSnapshot;
-                    _lastDynamicUniverseGroupId = effectiveDynamicGroupId;
+
 
                     // Commit results and aggregated soft warning banner together on UI dispatcher
-                    dispatcher.Post<(ChartViewModel vm, int id, IReadOnlyDictionary<string, IIndicatorResult> results, CancellationTokenSource cts, IReadOnlyList<CoreIndicatorSettings>? ignoredTimeframe, string? warningText)>(static (state) =>
+                    dispatcher.Post<(ChartViewModel vm, int id, IReadOnlyDictionary<string, IIndicatorResult> results, CancellationTokenSource cts, IReadOnlyList<CoreIndicatorSettings>? ignoredTimeframe, string? warningText)>((state) =>
                     {
-                        if (state.id != state.vm._indicatorCalcId || state.cts.IsCancellationRequested || state.vm._isDisposed) return;
+                        if (state.id != state.vm._indicatorCalcId || state.cts.IsCancellationRequested || state.vm._isDisposed ||
+                            state.vm.PeriodSettings.Generation != periodGeneration) return;
 
+                        state.vm._lastFullHistoryProofSnapshot = targetCandles is FullHistoryIndicatorInput<CoreCandleData> ? snapshotCandles : null;
+                        state.vm._lastDailyProofSnapshot = FullHistoryIndicatorInput<CoreCandleData>.Original(targetCandles) is CanonicalDailyIndicatorInput<CoreCandleData> ? snapshotCandles : null;
+                        state.vm._lastMathVersions = newVersions;
+                        state.vm._lastCandleCount = snapshotCandles.Count;
+                        state.vm._lastSymbol = symbol;
+                        state.vm._lastTimeFrame = timeFrame;
+                        state.vm._lastChartType = chartType;
+                        state.vm._lastEffectiveSize = effectiveSize;
+                        state.vm._lastAdapterCount = adapterCount;
+                        state.vm._lastExtendedLookbackBarCount = extendedLookbackSnapshot;
+                        state.vm._lastDynamicUniverseGroupId = effectiveDynamicGroupId;
+                        state.vm._lastPeriodGeneration = periodGeneration;
                         state.vm.IndicatorResults = state.results;
+                        state.vm.PeriodSettings.PublishProof(periodGeneration, state.results);
+                        state.vm.PublishHilbertDiagnostics(currentId, hilbertContextRevision, snapshotCandles, symbol, timeFrame, chartType,
+                            confirmedHilbert && !extensionActive && ReferenceEquals(CanonicalDailyIndicatorInput<CoreCandleData>.Original(FullHistoryIndicatorInput<CoreCandleData>.Original(targetCandles)), snapshotCandles),
+                            hilbertSettings, priorResultsForHilbert, state.results);
                         bool showWarningNow = state.vm._performanceProfileService?.ResolveEffectiveResources().IsHeavyCalculationProgressAndWarningEnabled ?? true;
                         if (showWarningNow && !string.IsNullOrEmpty(state.warningText))
                         {
@@ -1837,11 +1938,13 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
 
                 // ID check moved to dispatcher callback to avoid 'this' capture in Task.Run closure
-                dispatcher.Post<(ChartViewModel vm, int id, IReadOnlyDictionary<string, IIndicatorResult> results, CancellationTokenSource cts, IReadOnlyList<CoreIndicatorSettings>? ignoredTimeframe)>(static (state) =>
+                dispatcher.Post<(ChartViewModel vm, int id, IReadOnlyDictionary<string, IIndicatorResult> results, CancellationTokenSource cts, IReadOnlyList<CoreIndicatorSettings>? ignoredTimeframe)>((state) =>
                 {
-                    if (state.id != state.vm._indicatorCalcId || state.cts.IsCancellationRequested || state.vm._isDisposed) return;
+                    if (state.id != state.vm._indicatorCalcId || state.cts.IsCancellationRequested || state.vm._isDisposed ||
+                        state.vm.PeriodSettings.Generation != periodGeneration) return;
 
                     state.vm.IndicatorResults = state.results;
+                    state.vm.PeriodSettings.PublishProof(periodGeneration, state.results);
                     if (state.ignoredTimeframe != null)
                     {
                         foreach (var ignored in state.ignoredTimeframe)
@@ -2063,6 +2166,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     partial void OnIndicatorResultsChanged(IReadOnlyDictionary<string,IIndicatorResult>? value)
     {
+        if (_hilbertRows != null) InvalidateHilbertDiagnostics();
         if (IsSameAxisComparisonEnabled) _ = RefreshComparisonOutputsAsync();
     }
 
@@ -2131,6 +2235,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ComparisonOutputs = EmptyComparisonOutputs;
         if (_isDisposed || _sameAxisComparisonPrepared is not { ErrorCode:null } cmp || !IsSameAxisComparisonEnabled)
             return Task.CompletedTask;
+        long periodGeneration = PeriodSettings.Generation;
+        var periodBindings = PeriodSettings.Bindings;
         var settings = Indicators.Where(s=>s.IsEnabled).Select(s=>s.Snapshot()).ToArray();
         if (settings.Length == 0) return Task.CompletedTask;
         var targets = new Dictionary<string,string>(_comparisonIndicatorTargets,StringComparer.Ordinal);
@@ -2167,9 +2273,11 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     if (member.Omission is not null || member.Basis is not { } basis) { warnings.Add($"Comparison member '{member.CanonicalSymbol}' has no valid basis.");continue; }
                     var bars=Core.Rendering.ComparisonMemberProjection.SourceCandles(member);
                     var idx=Core.Rendering.ComparisonMemberProjection.BuildIndices(cmp.Dates,member);
+                    IEnumerable<CoreIndicatorSettings> input = periodBindings.Count == 0 ? group
+                        : new DynamicPeriodCalculationSettings(group.ToArray(), periodBindings);
                     var raw=pipeline is Core.Services.Analysis.ITimeFrameAwareIndicatorCalculation tf
-                        ? await tf.CalculateIndicatorsAsync(bars,group,null,frame,cmp.Dates.Count==0 ? null : cmp.Dates[^1],CancellationToken.None).ConfigureAwait(false)
-                        : await pipeline.CalculateIndicatorsAsync(bars,group).ConfigureAwait(false);
+                        ? await tf.CalculateIndicatorsAsync(bars,input,null,frame,cmp.Dates.Count==0 ? null : cmp.Dates[^1],CancellationToken.None).ConfigureAwait(false)
+                        : await pipeline.CalculateIndicatorsAsync(bars,input).ConfigureAwait(false);
                     foreach (var s in group)
                     {
                         if (s.TypeEnum is not { } type || !raw.TryGetValue(s.Id,out var result) || !result.IsSuccessful)
@@ -2195,7 +2303,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             { output.Clear();warnings.Add(ex.Message); }
             dispatcher.Post(() =>
             {
-                if (_isDisposed || generation!=_comparisonOutputGeneration || !ReferenceEquals(cmp,_sameAxisComparisonPrepared)) return;
+                if (_isDisposed || generation!=_comparisonOutputGeneration || !ReferenceEquals(cmp,_sameAxisComparisonPrepared) ||
+                    PeriodSettings.Generation != periodGeneration) return;
                 ComparisonOutputs=output;
                 if(warnings.Count>0){IndicatorSoftWarningText=string.Join(" ",warnings);HasIndicatorSoftWarning=true;}
                 RequestRender(RenderReason.DataChanged);
@@ -2222,6 +2331,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     partial void OnIsSameAxisComparisonEnabledChanged(bool value)
     {
+        InvalidateHilbertDiagnostics();
         if (value)
         {
             SyncSameAxisPrimarySymbol(Symbol);
@@ -2674,6 +2784,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             OnPropertyChanged(nameof(HasActiveSubWindowIndicators));
         }
 
+        if (e.PropertyName == nameof(CoreIndicatorSettings.DynamicPeriodOutputSeriesName) &&
+            sender is CoreIndicatorSettings rebound && PeriodSettings.RemoveConsumerBinding(rebound.Id))
+        {
+            CalculateIndicatorsAsync();
+        }
+
         // Only trigger full recalculation for mathematical parameter changes.
         // Visual-only property changes (Color, Thickness, Style) do NOT need action here.
         // Rendering for visual changes is handled by:
@@ -2682,6 +2798,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         if (e.PropertyName == nameof(CoreIndicatorSettings.MathematicalVersion) ||
             e.PropertyName == nameof(CoreIndicatorSettings.IsEnabled))
         {
+            if (sender is CoreIndicatorSettings setting)
+                PeriodSettings.ValidateLiveBinding(setting);
             CalculateIndicatorsAsync();
             RequestRender(RenderReason.DataChanged); // SYNC: Ensure UI layout and panels update immediately
         }
@@ -3366,6 +3484,33 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// <summary>
     /// Re-binds or initializes the drawing coordinator for the active symbol and timeframe.
     /// </summary>
+    internal bool IsSymbolSyntheticPublic => IsSymbolSynthetic(Symbol);
+
+    [ObservableProperty]
+    private string? _drawingTrackingNotice;
+
+    internal Drawing.DrawingViewportEligibilityContext CreateViewportEligibilityContext(bool hasSameAxisComparison = false) =>
+        new(ChartType, IsMainWindowVisible, IsSymbolSynthetic(Symbol), hasSameAxisComparison);
+
+    internal void DisableMainVisibleStartOnTimeframeChange()
+    {
+        foreach (var obj in ObjectManager.GetAllManagedObjects())
+        {
+            if (Drawing.DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj))
+            {
+                Drawing.DrawingPlacementPolicy.DisableMainVisibleStart(obj, ObjectManager, Candles, GetConfiguredDslExecutionOps());
+            }
+        }
+        DrawingTrackingNotice = null;
+    }
+
+    private void OnProjectionStatusChanged(Drawing.IChartObject source, Drawing.MainVisibleStartStatus status)
+    {
+        DrawingTrackingNotice = status == Drawing.MainVisibleStartStatus.Eligible
+            ? null
+            : Drawing.DrawingPlacementPolicy.GetLocalizedReason(status);
+    }
+
     private bool IsSymbolSynthetic(string? symbol)
     {
         if (string.IsNullOrWhiteSpace(symbol)) return false;
@@ -3589,16 +3734,98 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private Services.Drawing.ChartDrawingPayload BuildDrawingsPayload(Dictionary<ChartDrawingContextType, List<IChartObject>> snapshot)
     {
         _contextLayersStore[_currentContextType] = LayerService.GetAllLayers().ToList();
+
+        // InformationObject is persisted solely in WorkspaceSettings (D2-A), never in per-ticker DrawingRepository files.
+        var excludedInfoIds = new HashSet<Guid>();
+        var filteredObjects = new Dictionary<ChartDrawingContextType, List<IChartObject>>(snapshot.Count);
+        foreach (var (ctx, list) in snapshot)
+        {
+            var filtered = new List<IChartObject>(list.Count);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is Drawing.Objects.InformationObject info)
+                {
+                    excludedInfoIds.Add(info.Id);
+                }
+                else
+                {
+                    filtered.Add(list[i]);
+                }
+            }
+            filteredObjects[ctx] = filtered;
+        }
+
+        Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>> filteredLayers;
+        if (excludedInfoIds.Count == 0)
+        {
+            filteredLayers = new Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>>(_contextLayersStore);
+        }
+        else
+        {
+            filteredLayers = new Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>>(_contextLayersStore.Count);
+            foreach (var (ctx, layers) in _contextLayersStore)
+            {
+                var mapped = new List<DrawingLayerRecord>(layers.Count);
+                for (int i = 0; i < layers.Count; i++)
+                {
+                    var l = layers[i];
+                    var keptIds = l.ObjectIds.Where(id => !excludedInfoIds.Contains(id)).ToList();
+                    mapped.Add(new DrawingLayerRecord(l.LayerId, l.Name, l.Panel, l.IsVisible, l.IsEditLocked, keptIds, l.IsScreenSpace));
+                }
+                filteredLayers[ctx] = mapped;
+            }
+        }
+
         return new Services.Drawing.ChartDrawingPayload
         {
             ExpectedImage=_groupBaseImage,
             AdoptedDocument=_drawingsOwnerSymbol is not null && !_drawingsOwnerIsSynthetic
-                ? Drawing.Serialization.DrawingDocumentCodec.CaptureAdopted(ObjectManager,snapshot,
-                    new DrawingDocumentKey(_drawingsOwnerSymbol,_drawingsOwnerTimeFrame),checked(_drawingsBaseRevision+1),_contextLayersStore) : null,
-            Objects = snapshot,
-            Layers = new Dictionary<ChartDrawingContextType, List<DrawingLayerRecord>>(_contextLayersStore),
+                ? Drawing.Serialization.DrawingDocumentCodec.CaptureAdopted(ObjectManager,filteredObjects,
+                    new DrawingDocumentKey(_drawingsOwnerSymbol,_drawingsOwnerTimeFrame),checked(_drawingsBaseRevision+1),filteredLayers) : null,
+            Objects = filteredObjects,
+            Layers = filteredLayers,
             LinkGroups = ObjectManager.GetLinkGroupIndexRecords()
         };
+    }
+
+    public StockAnalyzer.Core.Models.Drawing.InformationHudSettings? CaptureInformationHud()
+    {
+        var info = ObjectManager.InformationObject;
+        if (info == null) return null;
+
+        var hud = info.ToHudSettings();
+        if (LayerService.GetLayerForObject(info.Id)?.IsScreenSpace == true)
+        {
+            hud.IsPinnedToChart = true;
+        }
+        return hud;
+    }
+
+    public void ApplyInformationHud(StockAnalyzer.Core.Models.Drawing.InformationHudSettings? hud)
+    {
+        _workspaceInfoHudInitialized = true;
+        var existing = ObjectManager.DetachInformationObject();
+        if (existing != null)
+        {
+            LayerService.RemoveObjectFromLayer(existing.Id);
+            ObjectManager.RetireDetachedObject(existing);
+        }
+
+        if (hud is not { IsActive: true })
+        {
+            return;
+        }
+
+        var infoObj = Drawing.Objects.InformationObject.FromHudSettings(hud);
+        infoObj.Snapshot = null;
+        if (!infoObj.IsPinnedToChart)
+        {
+            infoObj.ClampToViewportOnSymbolSwitch = true;
+        }
+
+        ObjectManager.RestoreInformationObject(infoObj);
+        var defaultLayer = LayerService.EnsureDefaultLayer(PanelKey.Main);
+        LayerService.AddObjectToLayer(infoObj.Id, PanelKey.Main, defaultLayer.LayerId);
     }
 
     private Services.Drawing.DrawingSaveOutcome SaveDrawingsIfCurrent(string symbol, TimeframeType timeframe, Services.Drawing.ChartDrawingPayload payload)
@@ -3614,6 +3841,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     private void ReloadDrawingsFromRepository(string symbol, TimeframeType timeframe)
     {
+        bool isSymbolSwitch = !string.IsNullOrEmpty(_drawingsOwnerSymbol) &&
+                              !string.Equals(_drawingsOwnerSymbol, symbol, StringComparison.OrdinalIgnoreCase);
+
+        var carriedHud = CaptureInformationHud();
+        StockAnalyzer.Core.Models.Drawing.InformationHudSettings? legacyMigratedHud = null;
+
         ObjectManager.Clear();
         _contextLayersStore.Clear();
         _drawingsHasEverBeenNonEmptyForOwner = false;
@@ -3628,6 +3861,42 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             {
                 if (restoredPayload.Objects != null)
                 {
+                    var legacyInfoIds = new HashSet<Guid>();
+                    foreach (var (ctx, objList) in restoredPayload.Objects)
+                    {
+                        for (int i = objList.Count - 1; i >= 0; i--)
+                        {
+                            if (objList[i] is Drawing.Objects.InformationObject legacyInfo)
+                            {
+                                legacyInfoIds.Add(legacyInfo.Id);
+                                if (carriedHud == null && !_workspaceInfoHudInitialized && legacyMigratedHud == null)
+                                {
+                                    legacyMigratedHud = legacyInfo.ToHudSettings();
+                                }
+                                objList.RemoveAt(i);
+                                legacyInfo.Dispose();
+                            }
+                        }
+                    }
+
+                    if (legacyInfoIds.Count > 0 && restoredPayload.Layers != null)
+                    {
+                        foreach (var layerList in restoredPayload.Layers.Values)
+                        {
+                            for (int i = 0; i < layerList.Count; i++)
+                            {
+                                var l = layerList[i];
+                                if (l.ObjectIds.Any(legacyInfoIds.Contains))
+                                {
+                                    layerList[i] = new DrawingLayerRecord(
+                                        l.LayerId, l.Name, l.Panel, l.IsVisible, l.IsEditLocked,
+                                        l.ObjectIds.Where(id => !legacyInfoIds.Contains(id)).ToList(),
+                                        l.IsScreenSpace);
+                                }
+                            }
+                        }
+                    }
+
                     ObjectManager.LoadSnapshot(restoredPayload.Objects);
                     if (restoredPayload.LinkGroups != null)
                     {
@@ -3666,6 +3935,21 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         {
             LayerService.InitializeLayers(null);
         }
+
+        var hudToRestore = carriedHud ?? legacyMigratedHud;
+        if (hudToRestore != null)
+        {
+            var infoObj = Drawing.Objects.InformationObject.FromHudSettings(hudToRestore);
+            infoObj.Snapshot = null;
+            if (isSymbolSwitch && !infoObj.IsPinnedToChart)
+            {
+                infoObj.ClampToViewportOnSymbolSwitch = true;
+            }
+            ObjectManager.RestoreInformationObject(infoObj);
+            var defaultLayer = LayerService.EnsureDefaultLayer(PanelKey.Main);
+            LayerService.AddObjectToLayer(infoObj.Id, PanelKey.Main, defaultLayer.LayerId);
+        }
+        _workspaceInfoHudInitialized = true;
     }
 
     /// <summary>
@@ -3713,7 +3997,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     private bool ShouldPersistDrawingsSnapshot(Dictionary<ChartDrawingContextType, List<IChartObject>> snapshot)
     {
-        if (snapshot.Values.Any(list => list.Count > 0))
+        if (snapshot.Values.Any(list => list.Any(o => o is not Drawing.Objects.InformationObject)))
         {
             _drawingsHasEverBeenNonEmptyForOwner = true;
             return true;
@@ -3798,6 +4082,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ComparisonTargets.CollectionChanged += OnComparisonTargetsChanged;
         SameAxisComparisonSeries.CollectionChanged += OnSameAxisComparisonSeriesChanged;
         _themeManager.PropertyChanged += OnThemeManagerPropertyChanged;
+        ObjectManager.Projections.StatusChanged += OnProjectionStatusChanged;
 
         ApplyGlobalSameAxisSettings(_chartSettingsManager.Current);
 
@@ -4052,6 +4337,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     {
         if (e.PropertyName == nameof(Core.Theme.IThemeManager.CurrentTheme))
         {
+            InvalidateHilbertDiagnostics();
             UpdateColorsFromTheme();
             UpdateColorsFromSettings(); // Settings override theme defaults
             RequestRender(RenderReason.ForceRedraw);
@@ -4126,6 +4412,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ComparisonTargets.CollectionChanged += OnComparisonTargetsChanged;
         SameAxisComparisonSeries.CollectionChanged += OnSameAxisComparisonSeriesChanged;
         _themeManager.PropertyChanged += OnThemeManagerPropertyChanged;
+        ObjectManager.Projections.StatusChanged += OnProjectionStatusChanged;
 
         ApplyGlobalSameAxisSettings(_chartSettingsManager.Current);
         _chartSettingsManager.SettingsChanged += OnGlobalSettingsChanged;
@@ -4396,21 +4683,30 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             int fetchCount = MaxCandleCount + requiredLookback;
 
             object? sourceProvider = (object?)_timeFrameManager ?? _dataService;
-            var data = _timeFrameManager != null
+            string sourceSymbol = Symbol;
+            var sourceTimeframe = SelectedTimeFrame;
+            var batch = _timeFrameManager is ITimeFrameSourceCutoff capable
+                ? await Task.Run(() =>
+                {
+                    using IDisposable? bgScope = lookupSnapshot is not null
+                        ? Core.Services.SymbolLookupSnapshotScope.Enter(lookupSnapshot) : null;
+                    return capable.GetCandlesWithSourceCutoffAsync(sourceSymbol, tf, fetchCount, token);
+                }, token) : default(CandleBatchWithSourceCutoff?);
+            var data = batch?.Candles ?? (_timeFrameManager != null
                 ? await Task.Run(() =>
                 {
                     using IDisposable? bgScope = lookupSnapshot is not null
                         ? Core.Services.SymbolLookupSnapshotScope.Enter(lookupSnapshot)
                         : null;
-                    return _timeFrameManager.GetCandlesAsync(Symbol, tf, fetchCount, token);
+                    return _timeFrameManager.GetCandlesAsync(sourceSymbol, tf, fetchCount, token);
                 }, token)
                 : await Task.Run(() =>
                 {
                     using IDisposable? bgScope = lookupSnapshot is not null
                         ? Core.Services.SymbolLookupSnapshotScope.Enter(lookupSnapshot)
                         : null;
-                    return _dataService.LoadCandlesAsync(Symbol, tf, fetchCount);
-                }, token);
+                    return _dataService.LoadCandlesAsync(sourceSymbol, tf, fetchCount);
+                }, token));
 
             token.ThrowIfCancellationRequested();
 
@@ -4434,12 +4730,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             CoreCandleData[]? extendedCandlesForCalc = actualExtraLookback > 0 ? newCandles : null;
 
             var dispatcher = _dispatcherService;
-            var predictionSymbol = Symbol;
-            var predictionTimeframe = SelectedTimeFrame;
+            var predictionSymbol = sourceSymbol;
+            var predictionTimeframe = sourceTimeframe;
             dispatcher.Post<(ChartViewModel vm, CoreCandleData[] candles, CoreCandleData[]? extendedCandles, int extraLookback,
-                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, CancellationToken token)>(static (state) =>
+                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, DateTime? cutoff, CancellationToken token)>(static (state) =>
             {
-                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, loadToken) = state;
+                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, cutoff, loadToken) = state;
                 if (vm._isDisposed || loadToken.IsCancellationRequested || vm.Symbol != symbol
                     || vm.SelectedTimeFrame != timeframe) return;
 
@@ -4452,6 +4748,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 vm._canonicalDailyLoaded = loadedFrame == TimeFrame.D1 && timeframe.ToCoreTimeFrame() == loadedFrame ? (published, symbol) : null;
                 vm._loadedFullHistoryWindow = provider is not null && timeframe.ToCoreTimeFrame() == loadedFrame
                     ? (published, symbol, loadedFrame, provider) : null;
+                vm._loadedSourceCutoff = (published, cutoff);
                 vm.Candles = published;
                 vm.DataRevision++;
                 vm.MonitoringObservationTask = vm.StartRefreshMonitoring(symbol, timeframe, candles, loadToken);
@@ -4500,7 +4797,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     vm.CalculateComparisonDataAsync();
                 }
             }, (this, renderedCandles, extendedCandlesForCalc, actualExtraLookback,
-                 predictionSymbol, predictionTimeframe, tf, sourceProvider, token));
+                 predictionSymbol, predictionTimeframe, tf, sourceProvider, batch?.LastSourceDailyTimestamp, token));
         }
         catch (OperationCanceledException)
         {
@@ -4551,6 +4848,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     /// </summary>
     private void OnSelectedTimeFrameChanged(TimeframeType value)
     {
+        DisableMainVisibleStartOnTimeframeChange();
+        InvalidateHilbertDiagnostics();
         ClearIndicatorSoftWarning();
         if (!_applyingRlReplay) ClearRlPresentation();
         _predictionRequestId++;
@@ -4655,6 +4954,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     private void OnChartTypeChanged(ChartType value)
     {
+        InvalidateHilbertDiagnostics();
         OnPropertyChanged(nameof(CanUseManualYScale));
         ToggleAutoYScaleCommand.NotifyCanExecuteChanged();
         if (_dispatcherService is not null) AttentionHeatmap.SetChartType(value);
@@ -4667,6 +4967,14 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         var newContext = GetContextType(value);
         if (newContext != _currentContextType)
         {
+            var carriedHud = CaptureInformationHud();
+            var detachedInfo = ObjectManager.DetachInformationObject();
+            if (detachedInfo != null)
+            {
+                LayerService.RemoveObjectFromLayer(detachedInfo.Id);
+                ObjectManager.RetireDetachedObject(detachedInfo);
+            }
+
             _contextLayersStore[_currentContextType] = LayerService.GetAllLayers().ToList();
             ObjectManager.SwitchContext(newContext);
             _currentContextType = newContext;
@@ -4680,11 +4988,20 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 LayerService.InitializeLayers(null);
             }
 
+            if (carriedHud != null)
+            {
+                ApplyInformationHud(carriedHud);
+            }
+
             UpdateDrawingCoordinator();
         }
         else
         {
             ObjectManager.SwitchContext(newContext);
+            if (ObjectManager.InformationObject is { } sameCtxInfo)
+            {
+                sameCtxInfo.Snapshot = null;
+            }
         }
 
         if (value == ChartType.RelativePerformance)
@@ -4736,6 +5053,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     // Trigger update when candles change
     partial void OnCandlesChanged(IReadOnlyList<CoreCandleData> value)
     {
+        InvalidateHilbertDiagnostics();
         if (_isDisposed) return;
 
         _spiralAnalysisDataSource?.SetCandles(value);
@@ -4748,7 +5066,10 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         {
             ResetMainYScale();
             ResetAllPanelYScales();
-            // Clear indicators and state when data is empty
+            // Clear indicators and state when data is empty; a pending result must not restore old proof.
+            Interlocked.Increment(ref _indicatorCalcId);
+            _indicatorCalcCts?.Cancel();
+            PeriodSettings.ClearCalculationProof();
             IndicatorResults = null;
             CurrentPrice = 0;
             return;
@@ -4987,7 +5308,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     public void OnDrawingFinished(IChartObject obj)
     {
-        if (_isDisposed) return;
+        if (_isDisposed || Drawing.ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(obj, LayerService)) return;
 
         if (obj is Drawing.Objects.DtwProjectionObject dtwObj)
         {
@@ -5038,6 +5359,25 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         return (generation, nextCts.Token);
     }
 
+    private static bool IsBoundedSsaDrawing(Drawing.IChartObject obj) =>
+        obj is Drawing.Objects.SsaMultiComponentObject or Drawing.Objects.SsaProjectionObject or Drawing.Objects.SsaSupportResistanceObject;
+
+    private static Drawing.Objects.SsaPreparedRequest? PrepareSsaDrawing(Drawing.IChartObject obj,
+        IReadOnlyList<CoreCandleData> candles, Drawing.Objects.SsaRequestScheduling scheduling) => obj switch
+    {
+        Drawing.Objects.SsaMultiComponentObject multi => multi.PrepareBoundedRequest(candles, scheduling),
+        Drawing.Objects.SsaProjectionObject projection => projection.PrepareBoundedRequest(candles, scheduling),
+        Drawing.Objects.SsaSupportResistanceObject support => support.PrepareBoundedRequest(candles, scheduling),
+        _ => null
+    };
+
+    private bool TryPublishSsaDrawing(Drawing.Objects.SsaPreparedRequest request, IReadOnlyList<CoreCandleData> original,
+        string symbol, TimeframeType timeframe)
+    {
+        return !_isDisposed && ReferenceEquals(Candles, original) && Symbol == symbol && SelectedTimeFrame == timeframe
+            && ObjectManager.Objects.Contains(request.Owner) && request.TryPublish();
+    }
+
     internal void ScheduleDeferredRecalculations(
         IReadOnlyList<Drawing.IChartObject> objects,
         IReadOnlyList<CoreCandleData> candles,
@@ -5061,22 +5401,63 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             }
         }
 
-        int? maxDslOps = GetConfiguredDslExecutionOps();
         if (!shouldOffload)
         {
-            var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol, maxDslOps);
+            var context = new Drawing.DrawingCalculationContext(candles, indicatorResults, indicatorSettings, symbol, GetConfiguredDslExecutionOps());
+            var synchronousTimeframe = SelectedTimeFrame;
             foreach (var obj in objects)
             {
-                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
+                if (Drawing.DrawingPinPolicy.IsViewport(obj) || Drawing.DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) continue;
+                if (IsBoundedSsaDrawing(obj))
+                {
+                    var request = PrepareSsaDrawing(obj, candles, Drawing.Objects.SsaRequestScheduling.Synchronous);
+                    if (request != null)
+                    {
+                        request.Calculate(candles, default);
+                        TryPublishSsaDrawing(request, candles, symbol, synchronousTimeframe);
+                    }
+                }
+                else Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
             }
             return;
         }
 
+        List<Drawing.Objects.SsaPreparedRequest>? ssaRequests = null;
+        bool hasLegacy = false;
+        bool hasSsa = false;
+        for (int i = 0; i < objects.Count; i++)
+        {
+            var obj = objects[i];
+            if (Drawing.DrawingPinPolicy.IsViewport(obj) || Drawing.DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) continue;
+            if (IsBoundedSsaDrawing(obj))
+            {
+                hasSsa = true;
+                var request = PrepareSsaDrawing(obj, candles, Drawing.Objects.SsaRequestScheduling.Deferred);
+                if (request != null) (ssaRequests ??= new()).Add(request);
+            }
+            else hasLegacy = true;
+        }
+        if (hasSsa) RequestRender(RenderReason.DataChanged);
+        if (!hasLegacy && ssaRequests == null) return;
+        StartAcceptedDeferredBatch(objects, candles, indicatorResults, indicatorSettings, symbol, ssaRequests, GetConfiguredDslExecutionOps());
+    }
+
+    // Captures for a worker must not be created on a wholly rejected bounded request.
+    private void StartAcceptedDeferredBatch(
+        IReadOnlyList<Drawing.IChartObject> objects,
+        IReadOnlyList<CoreCandleData> candles,
+        IReadOnlyDictionary<string, IIndicatorResult>? indicatorResults,
+        IReadOnlyList<CoreIndicatorSettings>? indicatorSettings,
+        string symbol,
+        List<Drawing.Objects.SsaPreparedRequest>? ssaRequests,
+        int? maxDslOps)
+    {
         var (generation, ct) = BeginDeferredRecalculationWork();
         if (ct.IsCancellationRequested) return;
 
         var objectSnapshot = objects.ToArray();
         var candleSnapshot = candles.ToArray();
+        var requestTimeframe = SelectedTimeFrame;
         var settingsSnapshot = indicatorSettings?.ToArray();
         Task.Run(() =>
         {
@@ -5088,15 +5469,28 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 {
                     return;
                 }
-                Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
+                if (Drawing.DrawingPinPolicy.IsViewport(obj) || Drawing.DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) continue;
+                if (IsBoundedSsaDrawing(obj))
+                {
+                    if (ssaRequests != null)
+                        for (int i = 0; i < ssaRequests.Count; i++)
+                            if (ReferenceEquals(ssaRequests[i].Owner, obj))
+                            {
+                                ssaRequests[i].Calculate(candleSnapshot, default);
+                                break;
+                            }
+                }
+                else Drawing.DeferredComputationRecalculator.TryRecalculate(obj, context);
             }
-
             if (!ct.IsCancellationRequested && !_isDisposed && generation == Volatile.Read(ref _deferredRecalcGeneration))
             {
                 _dispatcherService.Post(() =>
                 {
-                    if (!_isDisposed && generation == Volatile.Read(ref _deferredRecalcGeneration))
+                    if (!_isDisposed && !ct.IsCancellationRequested && generation == Volatile.Read(ref _deferredRecalcGeneration))
                     {
+                        if (ssaRequests != null)
+                            foreach (var request in ssaRequests)
+                                TryPublishSsaDrawing(request, candles, symbol, requestTimeframe);
                         RequestRender(RenderReason.DataChanged);
                     }
                 });
@@ -5106,6 +5500,24 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     private void ScheduleSingleObjectRecalculation(Drawing.IChartObject obj, IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan)
     {
+        if (Drawing.DrawingPinPolicy.IsViewport(obj) || Drawing.DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return;
+        if (IsBoundedSsaDrawing(obj))
+        {
+            bool offload = ShouldOffloadDeferredObject(obj, candles.Count, GetAsyncOffloadThreshold());
+            var request = PrepareSsaDrawing(obj, candles, offload ? Drawing.Objects.SsaRequestScheduling.Deferred : Drawing.Objects.SsaRequestScheduling.Synchronous);
+            if (request == null) { RequestRender(RenderReason.DataChanged); return; }
+            string symbol = Symbol;
+            var timeframe = SelectedTimeFrame;
+            if (!offload)
+            {
+                request.Calculate(candles, timeframeSpan);
+                if (TryPublishSsaDrawing(request, candles, symbol, timeframe)) RequestRender(RenderReason.DataChanged);
+                return;
+            }
+            RequestRender(RenderReason.DataChanged);
+            StartAcceptedSsaRecalculation(request, candles, timeframeSpan, symbol, timeframe);
+            return;
+        }
         int? maxDslOps = GetConfiguredDslExecutionOps();
         if (!ShouldOffloadDeferredObject(obj, candles.Count, GetAsyncOffloadThreshold()))
         {
@@ -5116,6 +5528,32 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             return;
         }
 
+        StartLegacyDeferredRecalculation(obj, candles, timeframeSpan, maxDslOps);
+    }
+
+    private void StartAcceptedSsaRecalculation(Drawing.Objects.SsaPreparedRequest request,
+        IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan, string symbol, TimeframeType timeframe)
+    {
+        var (ssaGeneration, ssaToken) = BeginDeferredRecalculationWork();
+        if (ssaToken.IsCancellationRequested) return;
+        var snapshot = candles.ToArray();
+        Task.Run(() =>
+        {
+            if (ssaToken.IsCancellationRequested || _isDisposed || ssaGeneration != Volatile.Read(ref _deferredRecalcGeneration)) return;
+            request.Calculate(snapshot, timeframeSpan);
+            if (ssaToken.IsCancellationRequested || _isDisposed || ssaGeneration != Volatile.Read(ref _deferredRecalcGeneration)) return;
+            _dispatcherService.Post(() =>
+            {
+                if (!ssaToken.IsCancellationRequested && ssaGeneration == Volatile.Read(ref _deferredRecalcGeneration)
+                    && TryPublishSsaDrawing(request, candles, symbol, timeframe))
+                    RequestRender(RenderReason.DataChanged);
+            });
+        }, ssaToken);
+    }
+
+    private void StartLegacyDeferredRecalculation(Drawing.IChartObject obj,
+        IReadOnlyList<CoreCandleData> candles, TimeSpan timeframeSpan, int? maxDslOps)
+    {
         var (generation, ct) = BeginDeferredRecalculationWork();
         if (ct.IsCancellationRequested) return;
 
@@ -5312,7 +5750,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         var targetsList = new List<(Drawing.RelativePerformanceLineObject Obj, string[] Symbols, int FetchCount)>();
         foreach (var obj in ObjectManager.Objects)
         {
-            if (obj is Drawing.RelativePerformanceLineObject relLine && relLine.ComparisonSymbols.Count > 0)
+            if (!Drawing.DrawingPinPolicy.IsViewport(obj) && obj is Drawing.RelativePerformanceLineObject relLine && relLine.ComparisonSymbols.Count > 0)
             {
                 targetsList.Add((relLine, relLine.ComparisonSymbols.ToArray(), relLine.ComputeRequiredFetchCount(candlesSnapshot)));
             }
@@ -5388,6 +5826,127 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         }, ct);
     }
 
+    internal Drawing.DrawingCalculationContext CreateProjectionContext()
+        => new(Candles, IndicatorResults, Indicators, Symbol, GetConfiguredDslExecutionOps());
+
+    internal async Task<bool> CalculateSpecialProjectionAsync(Drawing.IChartObject copy,
+        Drawing.DrawingCalculationContext context, TimeframeType timeframe, bool replay, CancellationToken token)
+    {
+        if (context.Candles is not { Count: > 0 } bars || _isDisposed) return false;
+        if (copy is Drawing.RelativePerformanceLineObject relative)
+        {
+            if (relative.ComparisonSymbols.Count == 0)
+                return Drawing.PinnedDrawingProjection.Calculate(copy, context);
+            // Alignment can fetch additional history. A replay cannot authorize that fetch.
+            if (replay || !ChartType.IsTimeBased() || ChartType == ChartType.RelativePerformance) return false;
+            var aligner = _comparisonDataAligner ?? new ComparisonDataAligner(_dataService);
+            var aligned = await aligner.AlignAsync(context.Symbol, relative.ComparisonSymbols.ToArray(),
+                timeframe.ToCoreTimeFrame(), relative.ComputeRequiredFetchCount(bars), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            relative.SetAlignedData(aligned, context.Symbol, bars);
+            return true;
+        }
+        if (copy is not Drawing.Objects.DtwProjectionObject dtw || _marketStructureService == null || dtw.Points.Count < 2)
+            return false;
+        await Task.Delay(Common.ChartConstants.DtwSearchDebounceDelay, token).ConfigureAwait(false);
+        var t1 = dtw.Points[0].Time;
+        var t2 = dtw.Points[1].Time;
+        if (t1 > t2) (t1, t2) = (t2, t1);
+        if (t1 < bars[0].Timestamp || t2 > bars[^1].Timestamp) return false;
+        int start = 0, end = bars.Count - 1;
+        while (start < bars.Count && bars[start].Timestamp < t1) start++;
+        while (end >= 0 && bars[end].Timestamp > t2) end--;
+        if (start >= end) return false;
+        var result = await SearchDrawingPatternsAsync(dtw, bars, start, end - start + 1, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (!result.IsSuccessful || result.Patterns?.FirstOrDefault() is not { } top) return false;
+        var active = dtw.UseDbaEnsemble && result.DbaBarycenterPercentChange.Count > 0
+            ? result.DbaBarycenterPercentChange : top.FuturePercentChange;
+        if (active is not { Count: > 0 }) return false;
+        var paths = BuildDtwPaths(dtw, bars, end, timeframe.ToTimeSpan(), result, top, active);
+        dtw.ProjectedPath = paths.Main;
+        dtw.UpperBandPath = paths.Upper;
+        dtw.LowerBandPath = paths.Lower;
+        dtw.MatchedStartTime = paths.Start;
+        dtw.MatchedEndTime = paths.End;
+        dtw.BestMatchDistance = top.Distance;
+        dtw.BestMatchSimilarity = top.Probability * IndicatorDefaultConstants.PercentScale;
+        dtw.IsUnmatched = false;
+        return true;
+    }
+
+    private Task<Core.Models.MarketStructure.PatternOverlayResult> SearchDrawingPatternsAsync(
+        Drawing.Objects.DtwProjectionObject dtwObj, IReadOnlyList<CoreCandleData> candles,
+        int startIndex, int queryLength, CancellationToken cancellationToken)
+    {
+        var mlCandles = candles.Select(c => CandleData.CreateUnchecked(
+            c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToList();
+
+        return _marketStructureService!.SearchSimilarPatternsAsync(
+            candles: mlCandles,
+            lookback: 0,
+            topK: 5,
+            futureSteps: dtwObj.FutureSteps,
+            threshold: 0.3, // We can lower this if it still doesn't hit
+            queryLength: queryLength,
+            queryStartIndex: startIndex,
+            useStructural: true,
+            useDbaEnsemble: dtwObj.UseDbaEnsemble,
+            topKMatches: dtwObj.TopKMatches,
+            cancellationToken: cancellationToken);
+    }
+
+    private static (List<Core.Models.Point> Main, List<Core.Models.Point> Upper, List<Core.Models.Point> Lower,
+        DateTime? Start, DateTime? End) BuildDtwPaths(Drawing.Objects.DtwProjectionObject dtwObj,
+        IReadOnlyList<CoreCandleData> candles, int endIndex, TimeSpan timeframeSpan,
+        Core.Models.MarketStructure.PatternOverlayResult result, Core.Models.MarketStructure.OverlayPattern topOverlay,
+        IReadOnlyList<double> activePct)
+    {
+        // Map the relative percentage changes to absolute chart coordinates starting from the end of the selection
+        var projectedPoints = new List<StockAnalyzer.Core.Models.Point>(activePct.Count);
+        var upperPoints = new List<StockAnalyzer.Core.Models.Point>();
+        var lowerPoints = new List<StockAnalyzer.Core.Models.Point>();
+        var lastCandle = candles[endIndex];
+        var basePrice = (double)lastCandle.Close;
+        bool hasEnsembleBand = dtwObj.UseDbaEnsemble
+            && result.DbaUpperBandPercentChange.Count == activePct.Count
+            && result.DbaLowerBandPercentChange.Count == activePct.Count;
+
+
+        for (int i = 0; i < activePct.Count; i++)
+        {
+            var targetIndex = endIndex + i + 1; // +1 to start after the selection
+            DateTime targetTime;
+            if (targetIndex < candles.Count)
+            {
+                targetTime = candles[targetIndex].Timestamp;
+            }
+            else
+            {
+                // Extrapolate future timestamps if we run out of real candle data
+                int extendedSteps = targetIndex - candles.Count + 1;
+                targetTime = candles[^1].Timestamp + (timeframeSpan * extendedSteps);
+            }
+
+            double xTicks = targetTime.Ticks;
+            projectedPoints.Add(new StockAnalyzer.Core.Models.Point(xTicks, basePrice * (1.0 + activePct[i] / 100.0)));
+            if (hasEnsembleBand)
+            {
+                upperPoints.Add(new StockAnalyzer.Core.Models.Point(xTicks, basePrice * (1.0 + result.DbaUpperBandPercentChange[i] / 100.0)));
+                lowerPoints.Add(new StockAnalyzer.Core.Models.Point(xTicks, basePrice * (1.0 + result.DbaLowerBandPercentChange[i] / 100.0)));
+            }
+        }
+
+        // Resolve matched pattern timestamps for chart highlight
+        DateTime? matchStart = null;
+        DateTime? matchEnd = null;
+        if (topOverlay.StartIndex >= 0 && topOverlay.StartIndex < candles.Count)
+            matchStart = candles[topOverlay.StartIndex].Timestamp;
+        if (topOverlay.EndIndex >= 0 && topOverlay.EndIndex < candles.Count)
+            matchEnd = candles[topOverlay.EndIndex].Timestamp;
+        return (projectedPoints, upperPoints, lowerPoints, matchStart, matchEnd);
+    }
+
     private async Task ExecuteDtwSearchAsync(
         Drawing.Objects.DtwProjectionObject dtwObj,
         int requestId,
@@ -5448,21 +6007,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             // as the query. If the framework expects arbitrary historical queries, the service logic might need adapting.
             // For now, we'll try sending the whole dataset and using queryLength.
             // Convert visible candles to ML-compatible CandleData
-            var mlCandles = _candles.Select(c => CandleData.CreateUnchecked(
-                c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToList();
-
-            var result = await _marketStructureService.SearchSimilarPatternsAsync(
-                candles: mlCandles,
-                lookback: 0,
-                topK: 5,
-                futureSteps: dtwObj.FutureSteps,
-                threshold: 0.3, // We can lower this if it still doesn't hit
-                queryLength: queryLength,
-                queryStartIndex: startIndex,
-                useStructural: true,
-                useDbaEnsemble: dtwObj.UseDbaEnsemble,
-                topKMatches: dtwObj.TopKMatches,
-                cancellationToken: cancellationToken);
+            var result = await SearchDrawingPatternsAsync(dtwObj, _candles, startIndex, queryLength, cancellationToken);
 
             if (cancellationToken.IsCancellationRequested || requestId != _dtwRequestIdCounter || _isDisposed)
             {
@@ -5480,49 +6025,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
                 if (topOverlay != null && activePct != null && activePct.Count > 0)
                 {
-                    // Map the relative percentage changes to absolute chart coordinates starting from the end of the selection
-                    var projectedPoints = new List<StockAnalyzer.Core.Models.Point>(activePct.Count);
-                    var upperPoints = new List<StockAnalyzer.Core.Models.Point>();
-                    var lowerPoints = new List<StockAnalyzer.Core.Models.Point>();
-                    var lastCandle = _candles[endIndex];
-                    var basePrice = (double)lastCandle.Close;
-                    bool hasEnsembleBand = dtwObj.UseDbaEnsemble
-                        && result.DbaUpperBandPercentChange.Count == activePct.Count
-                        && result.DbaLowerBandPercentChange.Count == activePct.Count;
-
-                    var timeframeSpan = SelectedTimeFrame.ToTimeSpan();
-
-                    for (int i = 0; i < activePct.Count; i++)
-                    {
-                        var targetIndex = endIndex + i + 1; // +1 to start after the selection
-                        DateTime targetTime;
-                        if (targetIndex < _candles.Count)
-                        {
-                            targetTime = _candles[targetIndex].Timestamp;
-                        }
-                        else
-                        {
-                            // Extrapolate future timestamps if we run out of real candle data
-                            int extendedSteps = targetIndex - _candles.Count + 1;
-                            targetTime = _candles[^1].Timestamp + (timeframeSpan * extendedSteps);
-                        }
-
-                        double xTicks = targetTime.Ticks;
-                        projectedPoints.Add(new StockAnalyzer.Core.Models.Point(xTicks, basePrice * (1.0 + activePct[i] / 100.0)));
-                        if (hasEnsembleBand)
-                        {
-                            upperPoints.Add(new StockAnalyzer.Core.Models.Point(xTicks, basePrice * (1.0 + result.DbaUpperBandPercentChange[i] / 100.0)));
-                            lowerPoints.Add(new StockAnalyzer.Core.Models.Point(xTicks, basePrice * (1.0 + result.DbaLowerBandPercentChange[i] / 100.0)));
-                        }
-                    }
-
-                    // Resolve matched pattern timestamps for chart highlight
-                    DateTime? matchStart = null;
-                    DateTime? matchEnd = null;
-                    if (topOverlay.StartIndex >= 0 && topOverlay.StartIndex < _candles.Count)
-                        matchStart = _candles[topOverlay.StartIndex].Timestamp;
-                    if (topOverlay.EndIndex >= 0 && topOverlay.EndIndex < _candles.Count)
-                        matchEnd = _candles[topOverlay.EndIndex].Timestamp;
+                    var (projectedPoints, upperPoints, lowerPoints, matchStart, matchEnd) =
+                        BuildDtwPaths(dtwObj, _candles, endIndex, SelectedTimeFrame.ToTimeSpan(), result, topOverlay, activePct);
 
                     // Dispatch to UI thread to update the object and request redraw
                     dispatcher.Post<(ChartViewModel vm, Drawing.Objects.DtwProjectionObject dtwObj, List<StockAnalyzer.Core.Models.Point> points, List<StockAnalyzer.Core.Models.Point> upper, List<StockAnalyzer.Core.Models.Point> lower, DateTime? start, DateTime? end, double distance, double similarityPercent)>(static (state) =>

@@ -151,6 +151,7 @@ public static class DrawingDocumentCodec
 
     private sealed record TypedState(DrawingDeclaration Original, string Canonical);
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IChartObject,TypedState> TypedObjects = new();
+    internal static void InvalidateTypedCache(IChartObject obj) => TypedObjects.Remove(obj);
 
     // ChartPoint only carries integral ticks. Keep the declared control as authority and use ticks solely as
     // the editable displacement from its original GUI representative, never as its original numeric X.
@@ -348,15 +349,17 @@ public static class DrawingDocumentCodec
                 localRuntimeToPersistent[runtimeId] = persistentId;
                 objectIds.Add(persistentId);
 
-                var effectiveCoordKind = groupSource?.Kind ?? ((screenSpaceObjectIds.Contains(runtimeId) || screenSpaceObjectIds.Contains(persistentId))
+                bool isEffectiveScreen = obj.IsPinnedToChart || screenSpaceObjectIds.Contains(runtimeId) || screenSpaceObjectIds.Contains(persistentId);
+                var effectiveCoordKind = groupSource?.Kind ?? (isEffectiveScreen
                     ? DrawingCoordinateKind.ViewportNormalized
                     : coordKind);
 
                 if (TypedObjects.TryGetValue(obj,out var typedState))
                 {
-                    var d = CaptureTyped(obj,typedState.Original.CoordinateKind);
-                    if (d.Source.GetRawText()==typedState.Canonical) d=typedState.Original;
-                    var metaValues = new Dictionary<string,object?> { ["IsVisible"]=obj.IsVisible,["IsLocked"]=obj.IsLocked,["CustomName"]=obj.CustomName,
+                    var targetTypedKind = groupSource?.Kind ?? (isEffectiveScreen ? DrawingCoordinateKind.ViewportNormalized : typedState.Original.CoordinateKind);
+                    var d = CaptureTyped(obj,targetTypedKind);
+                    if (d.CoordinateKind == typedState.Original.CoordinateKind && d.Source.GetRawText()==typedState.Canonical) d=typedState.Original;
+                    var metaValues = new Dictionary<string,object?> { ["IsVisible"]=obj.IsVisible,["IsLocked"]=obj.IsLocked,["IsPinnedToChart"]=obj.IsPinnedToChart,["CustomName"]=obj.CustomName,
                         ["Color"]="#"+obj.Color.ToUInt32().ToString("X8",CultureInfo.InvariantCulture),["Thickness"]=obj.Thickness };
                     objectRecords.Add(new DrawingObjectRecord(persistentId,obj.GetType().Name,
                         obj.PanelIndex == -1 ? PanelKey.Main : PanelKey.OverlayGroup(obj.PanelIndex),d.CoordinateKind,null,metaValues,d){StoredLineage=lineage});
@@ -496,6 +499,7 @@ public static class DrawingDocumentCodec
                         var values=record.StyleAndParameters;
                         if (values.TryGetValue("IsVisible",out var vis) && bool.TryParse(vis?.ToString(),out var v)) instance.IsVisible=v;
                         if (values.TryGetValue("IsLocked",out var locked) && bool.TryParse(locked?.ToString(),out var l)) instance.IsLocked=l;
+                        if (values.TryGetValue("IsPinnedToChart",out var pinned) && bool.TryParse(pinned?.ToString(),out var pin)) instance.IsPinnedToChart=pin;
                         if (values.TryGetValue("CustomName",out var name)) instance.CustomName=name?.ToString();
                         if (values.TryGetValue("Color",out var color) && Color.TryParse(color?.ToString(),out var raw)) instance.Color=raw;
                         if (values.TryGetValue("Thickness",out var width))
@@ -521,6 +525,7 @@ public static class DrawingDocumentCodec
 
                     // Boundary check for relative bar patterns (R12)
                     ValidateRelativeBarBounds(instance);
+                    DrawingPinPolicy.SetDomain(instance, record.CoordinateKind == DrawingCoordinateKind.ViewportNormalized);
 
                     // Restore projection values (ZIndex and PanelIndex)
                     instance.PanelIndex = record.Panel.Kind == PanelKind.Main ? -1 : (record.Panel.OverlayPanelId ?? -1);
@@ -731,6 +736,18 @@ public static class DrawingDocumentCodec
                 }
                 value = clonedCandles;
             }
+            else if (value is IEnumerable<InformationLayoutItemRecord> layoutItems)
+            {
+                var clonedItems = new List<InformationLayoutItemRecord>();
+                foreach (var item in layoutItems)
+                {
+                    if (item != null)
+                    {
+                        clonedItems.Add(item.Clone());
+                    }
+                }
+                value = clonedItems;
+            }
 
             var camelName = JsonNamingPolicy.CamelCase.ConvertName(prop.Name);
             result[camelName] = value;
@@ -751,7 +768,7 @@ public static class DrawingDocumentCodec
 
         var propMap = properties.ToDictionary(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name), p => p, StringComparer.OrdinalIgnoreCase);
 
-        // Strict validation: reject any unknown parameters (R06)
+        // Strict validation: reject any unknown parameters (R06), while ignoring retired M3 legacy keys on load.
         var allPublicNames = new HashSet<string>(
             concreteType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(p => p.GetIndexParameters().Length == 0)
@@ -760,6 +777,15 @@ public static class DrawingDocumentCodec
 
         foreach (var key in parameters.Keys)
         {
+            if (string.Equals(key, StockAnalyzer.Core.Drawing.DrawingStoredOptions.LegacyMainVisibleStartBarSpanKey, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (!typeof(IMainVisibleStartTrackable).IsAssignableFrom(concreteType)
+                && string.Equals(key, StockAnalyzer.Core.Drawing.DrawingStoredOptions.TrackMainVisibleStartKey, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             if (!propMap.ContainsKey(key) && !allPublicNames.Contains(key))
             {
                 throw new NotSupportedException($"Unknown property '{key}' on chart object type '{concreteType.Name}'.");
@@ -792,6 +818,18 @@ public static class DrawingDocumentCodec
                         Low = gc.Low,
                         Close = gc.Close
                     });
+                }
+                converted = freshList;
+            }
+            else if (converted is IEnumerable<InformationLayoutItemRecord> layoutItems)
+            {
+                var freshList = new List<InformationLayoutItemRecord>();
+                foreach (var item in layoutItems)
+                {
+                    if (item != null)
+                    {
+                        freshList.Add(item.Clone());
+                    }
                 }
                 converted = freshList;
             }
@@ -894,6 +932,28 @@ public static class DrawingDocumentCodec
                     else if (item is JsonElement el)
                     {
                         list.Add(JsonSerializer.Deserialize<GhostCandle>(el.GetRawText(), SerializerOptions)!);
+                    }
+                }
+                return list;
+            }
+        }
+
+        // Handle List<InformationLayoutItemRecord> deep conversion
+        if (targetType == typeof(List<InformationLayoutItemRecord>))
+        {
+            if (rawValue is System.Collections.IEnumerable enumerable)
+            {
+                var list = new List<InformationLayoutItemRecord>();
+                foreach (var item in enumerable)
+                {
+                    if (item is InformationLayoutItemRecord rec)
+                    {
+                        list.Add(rec.Clone());
+                    }
+                    else if (item is JsonElement el)
+                    {
+                        var deserialized = JsonSerializer.Deserialize<InformationLayoutItemRecord>(el.GetRawText(), SerializerOptions);
+                        if (deserialized != null) list.Add(deserialized);
                     }
                 }
                 return list;

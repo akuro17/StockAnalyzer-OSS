@@ -104,6 +104,8 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `SmcBreakerBlock` | `300` | `CoreSmcBreakerBlockParameter` | `SweepPrecedenceWindowBars` (int, default `10`), `BreakerSignalMode` (SmcBreakerSignalMode, default `0 (OnTouch)`), `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `ZigZagThresholdPercent` (decimal, default `5.0`), `AtrPeriod` (int, default `14`), `ZoneRangeMode` (SmcZoneRangeMode, default `0 (FullCandle)`), `MaxObLookbackBars` (int, default `20`), `MinObBodyAtrRatio` (decimal, default `0.20`), `MaxTouchSignalsPerZone` (int, default `1`), `MaxZoneAgeBars` (int, default `500`), `MaxActiveZones` (int, default `50`), `SignalPersistenceBars` (int, default `0`) | `false` | `"Main"`, `"Direction"`, `"BullishBreaker"`, `"BearishBreaker"` |
 | `SmcFairValueGap` | `301` | `CoreSmcFvgParameter` | `FillMode` (SmcFvgFillMode, default `2 (DynamicShrink)`), `FvgSignalMode` (SmcFvgSignalMode, default `0 (OnCreation)`), `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `AtrPeriod` (int, default `14`), `FvgMinAtrMultiplier` (decimal, default `0.20`), `FvgMinPercent` (decimal, default `0.1`), `MaxTouchSignalsPerZone` (int, default `1`), `MaxZoneAgeBars` (int, default `500`), `MaxActiveZones` (int, default `50`), `SignalPersistenceBars` (int, default `0`) | `false` | `"Main"`, `"Direction"`, `"BullishFvg"`, `"BearishFvg"` |
 | `SmcInversionFvg` | `302` | `CoreSmcInversionFvgParameter` | `IfvgSignalMode` (SmcIfvgSignalMode, default `0 (OnInversion)`), `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `AtrPeriod` (int, default `14`), `FvgMinAtrMultiplier` (decimal, default `0.20`), `FvgMinPercent` (decimal, default `0.1`), `MaxTouchSignalsPerZone` (int, default `1`), `MaxZoneAgeBars` (int, default `500`), `MaxActiveZones` (int, default `50`), `SignalPersistenceBars` (int, default `0`) | `false` | `"Main"`, `"Direction"`, `"BullishIfvg"`, `"BearishIfvg"` |
+| `StructureConfluence` | `333` | `CoreStructureConfluenceParameter` | (no parameters) | `false` | `"Structure"`, `"Liquidity"`, `"Imbalance"`, `"Agreement"` |
+| `OrderedStructureEvidence` | `344` | `CoreOrderedStructureEvidenceParameter` | (no parameters) | `false` | `"Event"`, `"Stage"` |
 
 ### Category: Math
 
@@ -113,6 +115,7 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `ReturnHistogram` | `309` | `CoreReturnHistogramParameter` | `SelectedBin` (int, default `0`) | `false` | `"Count"`, `"Frequency"`, `"CurrentBin"` |
 | `CausalHaar` | `312` | `CoreCausalHaarParameter` | `Level` (int, default `2`) | `true` | `"Approximation"`, `"Detail"` |
 | `CalendarReturns` | `313` | `CoreCalendarReturnsParameter` | (no parameters) | `false` | `"Samples"`, `"Mean"`, `"WinRate"` |
+| `CalendarMarginals` | `341` | `CoreCalendarMarginalsParameter` | (no parameters) | `false` | `"MonthSamples"`, `"MonthMean"`, `"MonthWinRate"`, `"WeekdaySamples"`, `"WeekdayMean"`, `"WeekdayWinRate"` |
 
 ### Category: Oscillator
 
@@ -160,6 +163,8 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `TSI` | `196` | `CoreTsiParameter` | `LongPeriod` (int, default `25`), `ShortPeriod` (int, default `13`), `SignalPeriod` (int, default `7`) | `false` | `"TSI"`, `"Signal"`, `"Histogram"` |
 | `StochRSI` | `197` | `CoreStochRsiParameter` | `RsiPeriod` (int, default `14`), `StochPeriod` (int, default `14`), `KPeriod` (int, default `3`), `DPeriod` (int, default `3`) | `false` | `"PercentK"`, `"PercentD"` |
 | `OscillatorConfirmation` | `307` | `CoreOscillatorConfirmationParameter` | (no parameters) | `false` | `"Converges"`, `"Reentry"` |
+| `ReversalEvidence` | `334` | `CoreReversalEvidenceParameter` | (no parameters) | `false` | `"LowerWick"`, `"UpperWick"`, `"Body"`, `"Reversal"` |
+| `ReversalContext` | `343` | `CoreReversalContextParameter` | (no parameters) | `false` | `"Setup"`, `"Reversal"` |
 
 ### Category: Other
 
@@ -236,7 +241,16 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `WilliamsFractal` | `304` | `CoreWilliamsFractalParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishWilliamsFractal"`, `"BearishWilliamsFractal"` |
 | `RsiFailureSwing` | `305` | `CoreRsiFailureSwingParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishRsiFailureSwing"`, `"BearishRsiFailureSwing"` |
 | `SpreadVolume` | `318` | `CoreSpreadVolumeParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishSpreadVolume"`, `"BearishSpreadVolume"` |
-| `TripleReversal` | `319` | `CoreTripleReversalParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`) | `false` | `"Main"`, `"Direction"`, `"BullishTripleReversal"`, `"BearishTripleReversal"` |
+| `TripleReversal` | `319` | `CoreTripleReversalParameter` | `DirectionMode` (PatternDirectionMode, default `0 (Both)`), `MinTripleTopFormationBars` (int, default `5`, range `[5, 119]`), `MinTripleBottomFormationBars` (int, default `5`, range `[5, 119]`) | `false` | `"Main"`, `"Direction"`, `"BullishTripleReversal"`, `"BearishTripleReversal"` |
+| `Rectangle` | `322` | `CoreRectangleParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
+| `RisingWedge` | `323` | `CoreRisingWedgeParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
+| `FallingWedge` | `324` | `CoreFallingWedgeParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
+| `AscendingTriangle` | `325` | `CoreAscendingTriangleParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
+| `DescendingTriangle` | `326` | `CoreDescendingTriangleParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
+| `SymmetricTriangle` | `327` | `CoreSymmetricTriangleParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
+| `Pennant` | `328` | `CorePennantParameter` | `MinFormationBars` (int, default `4`, range `[4, 16]`) | `false` | `"Breakout"`, `"Formation"` |
+| `CupHandle` | `329` | `CoreCupHandleParameter` | (no parameters) | `false` | `"CupHandle"` |
+| `SpreadVolumeEvidence` | `342` | `CoreSpreadVolumeEvidenceParameter` | (no parameters) | `false` | `"Direction"`, `"SpreadRatio"`, `"VolumeRatio"`, `"CloseLocation"` |
 
 ### Category: TradingRules
 
@@ -314,10 +328,15 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `BreakoutPersistence` | `310` | `CoreBreakoutPersistenceParameter` | (no parameters) | `false` | `"HighRate"`, `"LowRate"`, `"AdverseRatio"` |
 | `ResidualChannel` | `311` | `CoreResidualChannelParameter` | (no parameters) | `true` | `"Fit"`, `"Upper"`, `"Lower"` |
 | `SwingChannel` | `314` | `CoreSwingChannelParameter` | (no parameters) | `true` | `"Support"`, `"Upper"`, `"Break"` |
-| `FibonacciMap` | `315` | `CoreFibonacciMapParameter` | `RetracementRatio` (decimal, default `0.618`), `ExtensionRatio` (decimal, default `1.618`) | `true` | `"Retrace"`, `"Extension"`, `"TimeHit"` |
-| `GannMap` | `316` | `CoreGannMapParameter` | `TimeRatio` (int, default `1`), `PriceRatio` (int, default `1`), `SquareStep` (int, default `1`) | `true` | `"Ray"`, `"Balance"`, `"Cross"`, `"SquareUp"`, `"SquareDown"` |
 | `RangeImpulse` | `317` | `CoreRangeImpulseParameter` | (no parameters) | `true` | `"Equilibrium"`, `"Position"`, `"PremiumSide"`, `"Impulse"` |
-| `BoundaryBreakout` | `320` | `CoreBoundaryBreakoutParameter` | (no parameters) | `false` | `"Shape"`, `"Break"` |
+| `BoundaryBreakout` | `320` | `CoreBoundaryBreakoutParameter` | `MinRectangleFormationBars` (int, default `4`, range `[4, 61]`), `MinRisingWedgeFormationBars` (int, default `4`, range `[4, 61]`), `MinFallingWedgeFormationBars` (int, default `4`, range `[4, 61]`), `MinAscendingTriangleFormationBars` (int, default `4`, range `[4, 61]`), `MinDescendingTriangleFormationBars` (int, default `4`, range `[4, 61]`), `MinSymmetricTriangleFormationBars` (int, default `4`, range `[4, 61]`), `MinPennantFormationBars` (int, default `4`, range `[4, 16]`) | `false` | `"Shape"`, `"Break"`, `"Rectangle"`, `"RisingWedge"`, `"FallingWedge"`, `"AscendingTriangle"`, `"DescendingTriangle"`, `"SymmetricTriangle"`, `"Pennant"` |
+| `DailyAmd` | `331` | `CoreDailyAmdParameter` | (no parameters) | `false` | `"Phase"`, `"Side"` |
+| `NominalCycles` | `332` | `CoreNominalCyclesParameter` | `CyclePeriod` (NominalCyclePeriod, default `0 (Auto)`) | `true` | `"ObservedPeriod"`, `"Phase"`, `"FLD"`, `"VtlLow"`, `"VtlHigh"`, `"Signal"`, `"Target"` |
+| `MarketPhases` | `335` | `CoreMarketPhasesParameter` | (no parameters) | `false` | `"Phase"`, `"BarsInState"` |
+| `DowConfirmation` | `336` | `CoreDowConfirmationParameter` | (no parameters) | `false` | `"Trend"`, `"VolumeConfirmed"` |
+| `MarketPhaseTransitions` | `338` | `CoreMarketPhaseTransitionsParameter` | (no parameters) | `false` | `"Changed"`, `"FromPhase"`, `"ToPhase"`, `"PriorBars"` |
+| `SwingRetestLevels` | `339` | `CoreSwingRetestLevelsParameter` | (no parameters) | `true` | `"Retest"`, `"TestedTop"`, `"TestedBottom"` |
+| `DailyAmdRange` | `340` | `CoreDailyAmdRangeParameter` | (no parameters) | `true` | `"RangeHigh"`, `"RangeLow"`, `"PhaseAge"` |
 
 ### Category: Volatility
 
@@ -383,7 +402,6 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `Volume` | `132` | `(none)` | (no parameters) | `false` | `"Volume"` |
 | `RollingVWAP` | `172` | `CoreRollingVwapParameter` | `Period` (int, default `20`, range `[1, 10000]`) | `true` | `"RollingVWAP"` |
 | `KVO` | `198` | `CoreKvoParameter` | `FastPeriod` (int, default `34`), `SlowPeriod` (int, default `55`), `SignalPeriod` (int, default `13`) | `false` | `"KVO"`, `"Signal"`, `"Histogram"` |
-| `LiquidityMap` | `321` | `CoreLiquidityMapParameter` | (no parameters) | `true` | `"BuyLevel"`, `"SellLevel"`, `"EqualHigh"`, `"EqualLow"`, `"Illiquidity"` |
 
 ### Category: WaveTheory
 
@@ -414,6 +432,7 @@ Enums are serialized as integers. The member name in parentheses is for readabil
 - **`HoughNormalizationMode`**: `0` = `Raw`, `1` = `Relative`, `2` = `Log`, `3` = `MinMax`, `4` = `ZScore`
 - **`MarketBreadthMetricMode`**: `0` = `AdRatio`, `1` = `PctAboveMa`, `2` = `AdLine`, `3` = `NetNewHighs`, `4` = `Trin`, `5` = `Cvi`
 - **`MovingAverageType`**: `0` = `ALMA`, `1` = `DEMA`, `2` = `EMA`, `3` = `HMA`, `4` = `KAMA`, `5` = `LRMA`, `6` = `LSMA`, `7` = `SMA`, `8` = `SMMA`, `9` = `TEMA`, `10` = `TMA`, `11` = `WMA`, `12` = `ZLEMA`
+- **`NominalCyclePeriod`**: `0` = `Auto`, `5` = `Bars5`, `10` = `Bars10`, `20` = `Bars20`, `40` = `Bars40`, `80` = `Bars80`
 - **`NonlinearRegressionModel`**: `0` = `Exponential`, `1` = `Logarithmic`, `2` = `Power`, `3` = `Logistic`
 - **`PatternDirectionMode`**: `0` = `Both`, `1` = `BullishOnly`, `2` = `BearishOnly`
 - **`PivotPointType`**: `0` = `Standard`, `1` = `Fibonacci`, `2` = `Woodie`, `3` = `Camarilla`

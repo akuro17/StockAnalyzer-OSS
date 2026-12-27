@@ -696,7 +696,11 @@ public partial class ChartBaseControl : Control, ICustomHitTest
             _subscribedViewModel.Indicators.CollectionChanged -= OnIndicatorsCollectionChanged;
             _subscribedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _subscribedViewModel.ObjectManager.Synced -= OnObjectManagerChanged;
+            _subscribedViewModel.LayerService.LayerStateChanged -= QueuePinUpdate;
+            _subscribedViewModel.ObjectManager.Projections.Changed -= OnProjectionChanged;
+            _subscribedViewModel.ObjectManager.Projections.Clear();
             _subscribedViewModel.ResetViewRequested -= OnResetViewRequested;
+            _subscribedViewModel.PanelTransformResolver = null;
 
             // Critical Fix: Clear large buffers when VM is detached to prevent memory bloat
             // Especially important since ChartBaseControl may be cached by Avalonia's ViewSwitcher.
@@ -715,7 +719,11 @@ public partial class ChartBaseControl : Control, ICustomHitTest
             _subscribedViewModel.Indicators.CollectionChanged += OnIndicatorsCollectionChanged;
             _subscribedViewModel.PropertyChanged += OnViewModelPropertyChanged;
             _subscribedViewModel.ObjectManager.Synced += OnObjectManagerChanged;
+            _subscribedViewModel.LayerService.LayerStateChanged += QueuePinUpdate;
+            _subscribedViewModel.ObjectManager.Projections.Changed += OnProjectionChanged;
             _subscribedViewModel.ResetViewRequested += OnResetViewRequested;
+            _subscribedViewModel.PanelTransformResolver = panelIndex =>
+                panelIndex < 0 ? _dataCoordinator.Transform : _pipeline.SubWindowTransformCoordinator.GetTransform(panelIndex);
         }
     }
 
@@ -727,8 +735,77 @@ public partial class ChartBaseControl : Control, ICustomHitTest
         InvalidateImmediate();
     }
 
+    private readonly SubWindowTransformCoordinator _pinSubPanels = new();
+    private bool _pinUpdateQueued;
+
+    private void OnProjectionChanged()
+    {
+        if (_subscribedViewModel?.ObjectManager.InformationObject is { } hud)
+            hud.Snapshot = null;
+        SafeInvalidateVisual();
+    }
+
+    private void QueuePinUpdate()
+    {
+        if (_pinUpdateQueued) return;
+        _pinUpdateQueued = true;
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(RefreshPinnedDrawings, global::Avalonia.Threading.DispatcherPriority.Render);
+    }
+
+    private void RefreshPinnedDrawings()
+    {
+        _pinUpdateQueued = false;
+        if (_isRendering) { QueuePinUpdate(); return; }
+        if (_subscribedViewModel is not { } vm) return;
+        var manager = vm.ObjectManager;
+        var projections = manager.Projections;
+        projections.BeginFrame();
+        var objects = manager.ActiveDrawings;
+        var current = _currentDrawingObject;
+        bool subPanelsReady = false;
+        DrawingCalculationContext? context = null;
+        var eligibility = vm.CreateViewportEligibilityContext(_currentSnapshot?.SameAxisComparison != null);
+        for (int i = 0; i <= objects.Count; i++)
+        {
+            bool preview = i == objects.Count;
+            var source = preview ? current : objects[i];
+            if (source == null || !source.IsVisible || !DrawingPinPolicy.NeedsProjection(source)) continue;
+            bool screen = preview ? _interactionController.IsCurrentDrawingEffectiveScreenSpace(vm, source)
+                : ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(source, vm.LayerService);
+            if (!preview) DrawingPinPolicy.SetDomain(source, screen);
+            bool trackMain = DrawingPlacementPolicy.IsMainVisibleStartEnabled(source);
+            if (!screen && !trackMain) continue;
+            context ??= vm.CreateProjectionContext();
+            if (source.PanelIndex >= 0 && !subPanelsReady && _currentSnapshot != null)
+            {
+                var layout = ChartTypeProfileRegistry.Get(vm.ChartType).LayoutProvider.CreateLayout(
+                    new Rect(Bounds.Size), vm.Indicators, vm.EffectiveIsSubWindowVisible, vm.IsMainWindowVisible,
+                    EffectiveMarginTop, EffectiveMarginBottom, EffectiveMarginRight, EffectiveMarginLeft);
+                _pinSubPanels.UpdateTransforms(layout, _currentSnapshot, _dataCoordinator.Transform,
+                    vm.EffectiveIsSubWindowVisible, vm.InvertOscillator);
+                subPanelsReady = true;
+            }
+            ICoordinateTransform? panel = source.PanelIndex < 0 ? _dataCoordinator.Transform :
+                subPanelsReady ? _pinSubPanels.GetTransform(source.PanelIndex) : null;
+            if (trackMain)
+            {
+                projections.UpdateMainVisibleStart(source, panel, context.Value,
+                    vm.DataRevision, vm.LayerService.Revision, vm.SelectedTimeFrame, vm.IsApplyingRlReplay || vm.RlPresentation != null,
+                    eligibility, isEffectiveScreenSpace: screen, special: vm.CalculateSpecialProjectionAsync);
+            }
+            else
+            {
+                projections.Update(source, panel, context.Value,
+                    vm.DataRevision, vm.LayerService.Revision, vm.SelectedTimeFrame, vm.IsApplyingRlReplay || vm.RlPresentation != null,
+                    vm.CalculateSpecialProjectionAsync);
+            }
+        }
+        projections.EndFrame();
+    }
+
     private void OnObjectManagerChanged()
     {
+        QueuePinUpdate();
         SafeInvalidateVisual();
     }
 
@@ -991,6 +1068,8 @@ public partial class ChartBaseControl : Control, ICustomHitTest
         if (ViewModel == null) return;
         // Phase 3.5: Delegate to ChartDataCoordinator
         _dataCoordinator.UpdateSnapshot(ViewModel, new Rect(Bounds.Size), effectiveSuppression);
+        if (_isRendering) QueuePinUpdate();
+        else RefreshPinnedDrawings();
 
         if (ViewModel != null && ViewModel.ChartType == ChartType.ReverseWatch)
         {
@@ -1121,7 +1200,8 @@ public partial class ChartBaseControl : Control, ICustomHitTest
                     ) : null,
                 _currentDrawingObject, // Pass Current Drawing Object (evaluated via property: Freehand/Highlighter or Controller)
                 _layeredScene, ViewModel.RlPresentation, (float)RlFontSize, _rlForeground,
-                _hoveredAxis
+                _hoveredAxis,
+                _currentDrawingObject != null && _interactionController.IsCurrentDrawingEffectiveScreenSpace(ViewModel, _currentDrawingObject)
                 ));
         }
         finally
@@ -1352,6 +1432,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+        if (_draggedObject != null || _currentDrawingObject != null) QueuePinUpdate();
 
         var position = e.GetPosition(this);
         var renderMarginTop = GetRenderMarginTop();
@@ -1690,6 +1771,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        QueuePinUpdate();
 
         // Hold-key axis scale mode (Alt+1/2/3) goes first: a press with Alt missing ends the mode (rollback) and falls through
         // to the normal handling below; a press with Alt held starts/ignores the scale drag and is consumed here.
@@ -2205,6 +2287,7 @@ public partial class ChartBaseControl : Control, ICustomHitTest
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        QueuePinUpdate();
         _vpCoordinator.IsPointerCaptured = false;
         _vpCoordinator.NotifyPointerReleased(_currentSnapshot);
         _tapCoordinator.IsPointerCaptured = false;

@@ -1,4 +1,5 @@
 using System;
+using StockAnalyzer.Core.MathUtils;
 
 namespace StockAnalyzer.Core.Analysis;
 
@@ -92,14 +93,22 @@ public static class SsaRankSelector
         ArgumentNullException.ThrowIfNull(eigenvalues);
         ArgumentNullException.ThrowIfNull(sortedIndices);
 
-        int l = sortedIndices.Length;
-        double[] sorted = new double[l];
-        for (int i = 0; i < l; i++)
-        {
-            sorted[i] = eigenvalues[sortedIndices[i]];
-        }
+        return EstimateSignalRank(eigenvalues.AsSpan(), sortedIndices.AsSpan(), method, maxRank, targetEnergy);
+    }
 
-        return EstimateSignalRank(sorted, method, targetEnergy, maxRank);
+    public static int EstimateSignalRank(ReadOnlySpan<double> eigenvalues, ReadOnlySpan<int> sortedIndices,
+        SsaRankSelectionMethod method, int maxRank, double targetEnergy = DefaultTargetEnergy)
+    {
+        int l = sortedIndices.Length;
+        double[] rented = LargeBufferPool<double>.Rent(l);
+        try
+        {
+            Span<double> sorted = rented.AsSpan(0, l);
+            for (int i = 0; i < l; i++)
+                sorted[i] = eigenvalues[sortedIndices[i]];
+            return EstimateSignalRank(sorted, method, targetEnergy, maxRank);
+        }
+        finally { LargeBufferPool<double>.Return(rented); }
     }
 
     private static int SelectKaiser(ReadOnlySpan<double> lambda, double sumLambda, int l)

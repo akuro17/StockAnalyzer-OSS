@@ -1178,11 +1178,13 @@ public partial class MainWindowViewModel : ViewModelBase,
         {
             _dispatcherService.Post(() =>
             {
+                var pendingPeriodApply = ChartViewModel.PeriodSettings.Consume(message.Value);
                 ChartViewModel.Indicators.Clear();
                 foreach (var indicator in message.Value)
                 {
                     ChartViewModel.Indicators.Add(indicator);
                 }
+                ChartViewModel.FinishDynamicPeriodApply(pendingPeriodApply);
 
                 _layoutSaveScheduler.RequestSave(LayoutChangeReason.SelectionChanged);
             });
@@ -1205,12 +1207,14 @@ public partial class MainWindowViewModel : ViewModelBase,
 
                     if (isMathChange)
                     {
+                        var pendingPeriodApply = ChartViewModel.PeriodSettings.Consume(message.Value);
                         // MATH PARAMETER CHANGE: Instance replacement triggers full recalculation
                         int index = ChartViewModel.Indicators.IndexOf(existing);
                         if (index >= 0)
                         {
                             message.Value.MathematicalVersion = Math.Max(existing.MathematicalVersion + 1, existing.MathematicalVersion + message.Value.MathematicalVersion);
                             ChartViewModel.Indicators[index] = message.Value;
+                            ChartViewModel.FinishDynamicPeriodApply(pendingPeriodApply);
                         }
                     }
                     else
@@ -1324,6 +1328,7 @@ public partial class MainWindowViewModel : ViewModelBase,
         settings.ChartType = ChartViewModel.ChartType.ToString();
         settings.IsMainWindowVisible = ChartViewModel.IsMainWindowVisible;
         settings.IsSubWindowVisible = ChartViewModel.IsSubWindowVisible;
+        settings.InformationHud = ChartViewModel.CaptureInformationHud();
         settings.TickerListSidebarWidth = TickerListViewModel.SidebarGridWidth;
         settings.IsMetadataSyncEnabled = TickerListViewModel.IsMetadataSyncEnabled;
         settings.IsImputeMissingMetadataEnabled = TickerListViewModel.IsImputeMissingMetadataEnabled;
@@ -1390,6 +1395,7 @@ public partial class MainWindowViewModel : ViewModelBase,
                     ChartType = cvm.ChartType.ToString(),
                     IsMainWindowVisible = cvm.IsMainWindowVisible,
                     IsSubWindowVisible = cvm.IsSubWindowVisible,
+                    InformationHud = cvm.CaptureInformationHud(),
                     // Apply indicator fallback for internal panel charts too
                     Indicators = (cvm.Indicators.Count > 0 || !cvm.IsSyncEnabled)
                         ? cvm.Indicators.Select(i => i.Clone()).ToList()
@@ -1423,6 +1429,8 @@ public partial class MainWindowViewModel : ViewModelBase,
         {
             ChartViewModel.MaxCandleCount = settings.MaxCandleCount;
         }
+
+        ChartViewModel.ApplyInformationHud(settings.InformationHud);
 
         TickerListViewModel.IsMetadataSyncEnabled = settings.IsMetadataSyncEnabled;
         TickerListViewModel.IsImputeMissingMetadataEnabled = settings.IsImputeMissingMetadataEnabled;
@@ -1548,6 +1556,7 @@ public partial class MainWindowViewModel : ViewModelBase,
                                 StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
                                 cvm.Indicators.Add(indicator);
                             }
+                            cvm.ApplyInformationHud(chartSettings.InformationHud);
                         }
                     }
                     collection.Add(item);

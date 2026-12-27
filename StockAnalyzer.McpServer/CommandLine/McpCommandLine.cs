@@ -127,7 +127,8 @@ internal sealed record McpCommandLineResult(
     bool EnableNotesWrite = false,
     bool EnablePortfolioWrite = false,
     bool EnableChartExport = false,
-    bool EnableDrawingsWrite = false)
+    bool EnableDrawingsWrite = false,
+    string? DataDir = null)
 {
     public bool EnableWatchlistWrite { get; init; }
 }
@@ -149,9 +150,10 @@ internal static class McpCommandLine
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
     public const string EnablePortfolioWriteToken = "--enable-portfolio-write";
-    public const string EnableChartExportToken = "--enable-chart-export";
+    public const string EnableChartExportToken = McpToolsetProfiles.EnableChartExportToken;
     public const string EnableWatchlistWriteToken = "--enable-watchlist-write";
     public const string EnableDrawingsWriteToken = "--enable-drawings-write";
+    public const string DataDirToken = "--data-dir";
     public const string ToolsetToken = McpToolsetProfiles.ToolsetToken;
     public const string ResponseFormatToken = McpToolsetProfiles.ResponseFormatToken;
     public const string DualFormat = McpToolsetProfiles.DualResponseFormat;
@@ -197,6 +199,7 @@ internal static class McpCommandLine
         bool compactDefaults = false;
         bool? progressiveDiscovery = null;
         string? toolName = null;
+        string? dataDir = null;
         IReadOnlyList<string>? toolsets = null;
         McpResponseFormat? responseFormat = null;
         int processed = 0;
@@ -309,6 +312,26 @@ internal static class McpCommandLine
             {
                 enableDrawingsWrite = true;
             }
+            else if (string.Equals(token, DataDirToken, StringComparison.Ordinal))
+            {
+                if (dataDir is not null)
+                {
+                    return InvalidMessage(DuplicateArgumentMessage(token));
+                }
+
+                if (!TryReadValue(args, ref index, token, out string? rawDataDir, out string? dataDirErr))
+                {
+                    return InvalidMessage(dataDirErr!);
+                }
+
+                if (StartsLikeOption(rawDataDir!))
+                {
+                    return InvalidMessage(InvalidDataDirMessage(rawDataDir!));
+                }
+
+                dataDir = rawDataDir!;
+                processed++;
+            }
             else if (string.Equals(token, CompactDefaultsToken, StringComparison.Ordinal))
             {
                 if (compactDefaults)
@@ -416,7 +439,8 @@ internal static class McpCommandLine
             enableNotesWrite,
             enablePortfolioWrite,
             enableChartExport,
-            enableDrawingsWrite) { EnableWatchlistWrite = enableWatchlistWrite };
+            enableDrawingsWrite,
+            dataDir) { EnableWatchlistWrite = enableWatchlistWrite };
     }
 
     private static McpCommandLineResult ParseExportCharts(string[] args)
@@ -1509,6 +1533,9 @@ internal static class McpCommandLine
 
     public static string InvalidResponseFormatMessage(string value)
         => $"Invalid {ResponseFormatToken} value '{TruncateForEcho(value)}'. Allowed: {DualFormat}, {TextOnlyFormat}. Run with {HelpToken}.";
+
+    public static string InvalidDataDirMessage(string value)
+        => $"Invalid {DataDirToken} value '{TruncateForEcho(value)}'. Expected a non-empty directory path. Run with {HelpToken}.";
 
     /// <summary>The line (LF-terminated) that <see cref="InitPortfolioToken"/> prints for <paramref name="status"/>; <paramref name="dataRoot"/> is the full data folder path.</summary>
     public static string InitPortfolioMessage(PortfolioInitializeStatus status, string dataRoot) => status switch

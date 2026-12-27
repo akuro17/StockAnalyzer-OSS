@@ -1,9 +1,10 @@
 using System;
 using System.Buffers;
+using System.Threading;
 
 namespace StockAnalyzer.Core.MathUtils;
 
-/// <summary>Tunables of one <see cref="NelderMeadOptimizer.Minimize"/> run (numerical-analysis settings, not domain values).</summary>
+/// <summary>Tunables of one <see cref="NelderMeadOptimizer"/> run (numerical-analysis settings, not domain values).</summary>
 /// <param name="MaxIterations">Upper bound on simplex iterations per run.</param>
 /// <param name="FunctionTolerance">Converged when the objective spread across the simplex is at most this (absolute).</param>
 /// <param name="ParameterTolerance">Converged when every vertex is within this (absolute) of the best vertex in every coordinate.</param>
@@ -48,6 +49,9 @@ public static class NelderMeadOptimizer
     /// A start point the objective rejects is allowed (the simplex then walks to the feasible region if one is reachable).
     /// </summary>
     public static NelderMeadResult Minimize(Objective objective, Span<double> x, NelderMeadOptions? tunables = null)
+        => Minimize(objective, x, tunables, CancellationToken.None);
+
+    public static NelderMeadResult Minimize(Objective objective, Span<double> x, NelderMeadOptions? tunables, CancellationToken cancellationToken)
     {
         var options = tunables ?? NelderMeadOptions.Default;
         int n = x.Length;
@@ -56,6 +60,7 @@ public static class NelderMeadOptimizer
             throw new ArgumentException("At least one parameter is required.", nameof(x));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         int vertices = n + 1;
         int scratchLength = vertices * n + vertices + 3 * n;
         double[]? rented = scratchLength > MathBufferLimits.StackAllocThreshold ? ArrayPool<double>.Shared.Rent(scratchLength) : null;
@@ -70,13 +75,13 @@ public static class NelderMeadOptimizer
             Span<double> trial2 = scratch.Slice(vertices * n + vertices + 2 * n, n);
 
             x.CopyTo(simplex[..n]);
-            values[0] = Evaluate(objective, simplex[..n]);
+            values[0] = Evaluate(objective, simplex[..n], cancellationToken);
             for (int i = 0; i < n; i++)
             {
                 Span<double> vertex = simplex.Slice((i + 1) * n, n);
                 x.CopyTo(vertex);
                 vertex[i] += x[i] != 0.0 ? options.InitialRelativeStep * Math.Abs(x[i]) : options.InitialAbsoluteStep;
-                values[i + 1] = Evaluate(objective, vertex);
+                values[i + 1] = Evaluate(objective, vertex, cancellationToken);
             }
 
             int iteration = 0;
@@ -109,12 +114,12 @@ public static class NelderMeadOptimizer
                 double worstValue = values[n];
 
                 Combine(trial, centroid, worst, Reflection);
-                double reflected = Evaluate(objective, trial);
+                double reflected = Evaluate(objective, trial, cancellationToken);
 
                 if (reflected < values[0])
                 {
                     Combine(trial2, centroid, worst, Expansion);
-                    double expanded = Evaluate(objective, trial2);
+                    double expanded = Evaluate(objective, trial2, cancellationToken);
                     if (expanded < reflected)
                     {
                         trial2.CopyTo(worst);
@@ -136,7 +141,7 @@ public static class NelderMeadOptimizer
                     // Contract towards the better of the worst and reflected points.
                     bool outside = reflected < worstValue;
                     Combine(trial2, centroid, worst, outside ? Contraction : -Contraction);
-                    double contracted = Evaluate(objective, trial2);
+                    double contracted = Evaluate(objective, trial2, cancellationToken);
                     if (contracted < (outside ? reflected : worstValue))
                     {
                         trial2.CopyTo(worst);
@@ -152,13 +157,14 @@ public static class NelderMeadOptimizer
                             {
                                 vertex[d] = best[d] + Shrink * (vertex[d] - best[d]);
                             }
-                            values[v] = Evaluate(objective, vertex);
+                            values[v] = Evaluate(objective, vertex, cancellationToken);
                         }
                     }
                 }
             }
 
             SortVertices(simplex, values, n);
+            cancellationToken.ThrowIfCancellationRequested();
             simplex[..n].CopyTo(x);
             return new NelderMeadResult(values[0], iteration, converged);
         }
@@ -171,8 +177,9 @@ public static class NelderMeadOptimizer
         }
     }
 
-    private static double Evaluate(Objective objective, ReadOnlySpan<double> point)
+    private static double Evaluate(Objective objective, ReadOnlySpan<double> point, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         double value = objective(point);
         return double.IsNaN(value) ? double.PositiveInfinity : value;
     }

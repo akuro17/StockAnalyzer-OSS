@@ -13,7 +13,7 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
-public class FixedRangeVolumeProfileObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class FixedRangeVolumeProfileObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
@@ -62,6 +62,23 @@ public class FixedRangeVolumeProfileObject : IChartObject, IDisposable, IDrawing
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
+    private int _mainVisibleStartBarOffset;
+
+    [System.ComponentModel.Browsable(false)]
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool TrackMainVisibleStart { get; set; } = false;
+    [System.ComponentModel.Browsable(false)]
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget MainVisibleStartEndTarget { get; set; } = StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary;
+    [System.ComponentModel.Browsable(false)]
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public int MainVisibleStartBarOffset
+    {
+        get => _mainVisibleStartBarOffset;
+        set => _mainVisibleStartBarOffset = StockAnalyzer.Core.Drawing.DrawingStoredOptions.ClampMainVisibleStartBarOffset(value);
+    }
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
@@ -88,6 +105,81 @@ public class FixedRangeVolumeProfileObject : IChartObject, IDisposable, IDrawing
     public SKColor SkiaValueColor => new SKColor(ValueAreaColor.R, ValueAreaColor.G, ValueAreaColor.B, (byte)(255 * Opacity));
     public SKColor SkiaPocColor => new SKColor(EffectivePocColor.R, EffectivePocColor.G, EffectivePocColor.B, (byte)(255 * Opacity));
     public SKColor SkiaFillColor => new SKColor(FillColor.R, FillColor.G, FillColor.B, (byte)Math.Clamp((int)(255 * (FillOpacity / 100.0)), 0, 255));
+
+    internal void ClearProjectedResultForEmptyRange()
+    {
+        RepeatMode = VolumeProfileRepeatMode.Default;
+        LockRange = false;
+        _pendingRangeBars = null;
+        ProfileData = new List<VolumeBin>();
+        Segments.Clear();
+        VAH = 0m;
+        VAL = 0m;
+        _rangeBars = 0;
+    }
+
+    void StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool.ClearProjectedResultForEmptyRange() => ClearProjectedResultForEmptyRange();
+
+    internal bool RecalculateRange(IReadOnlyList<CoreCandleData> candles, DateTime rangeStart, DateTime rangeEnd)
+    {
+        ClearProjectedResultForEmptyRange();
+        if (Points.Count < 2 || candles == null || candles.Count == 0 || rangeStart > rangeEnd)
+        {
+            return false;
+        }
+
+        var range = candles.Where(c => c.Timestamp >= rangeStart && c.Timestamp <= rangeEnd).ToList();
+        if (range.Count == 0)
+        {
+            return false;
+        }
+
+        _rangeBars = range.Count;
+        ProfileData = VolumeAnalysis.CalculateProfile(range, VolumeProfileSegmentBuilder.DrawingRowCount);
+        var va = VolumeAnalysis.CalculateValueArea(ProfileData);
+        VAH = va.VAH;
+        VAL = va.VAL;
+
+        int startBarIdx = FindNearestBarIndex(range[0].Timestamp, candles);
+        var pocBin = VolumeAnalysis.FindPointOfControl(ProfileData);
+        Segments.Add(new VolumeProfileSegment
+        {
+            StartIndex = startBarIdx,
+            Count = range.Count,
+            StartTime = range[0].Timestamp,
+            EndTime = range[^1].Timestamp,
+            IsPartial = false,
+            Bins = ProfileData,
+            POC = pocBin?.Price,
+            VAH = VAH,
+            VAL = VAL
+        });
+        return ProfileData.Count > 0;
+    }
+
+    internal void SuspendLockRangeForProjection()
+    {
+        LockRange = false;
+        _pendingRangeBars = null;
+    }
+
+    void StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool.ApplyPendingRangeBarsSnap(IReadOnlyList<CoreCandleData> candles)
+    {
+        if (_pendingRangeBars is int targetBars && targetBars > 0 && Points.Count >= 2 && candles is { Count: > 0 })
+        {
+            _pendingRangeBars = null;
+            AdjustRightPointToBars(targetBars, candles);
+        }
+    }
+
+    void StockAnalyzer.Avalonia.Drawing.IMainVisibleStartTrackable.ClearDerivedState()
+    {
+        ProfileData = new List<VolumeBin>();
+        Segments.Clear();
+        VAH = 0m;
+        VAL = 0m;
+        _rangeBars = 0;
+    }
 
     // Reused across Render() calls (ZeroAllocation Render Loop, SA_RENDERING_PERFORMANCE.md §1)
     // instead of a `new SKPaint` per frame. Color-dependent properties are refreshed

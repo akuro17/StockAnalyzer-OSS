@@ -165,7 +165,10 @@ public static class ChartSpecImageProjector
             }
 
             IReadOnlyList<AiChartSelectedSeries> selected = AiChartSeriesSelector.Select(entry.Type, result, windowStart, windowCount, settings.ParameterObject);
-            if (selected.Count == 0)
+            IReadOnlyList<decimal?>? histogram = !entry.IsOverlay && spec.Appearance.IncludeHistogram
+                ? AiChartSeriesSelector.SelectHistogram(entry.Type, result, windowStart, windowCount, settings.ParameterObject)
+                : null;
+            if (selected.Count == 0 && histogram is null)
             {
                 continue;
             }
@@ -191,9 +194,6 @@ public static class ChartSpecImageProjector
             }
             else
             {
-                IReadOnlyList<decimal?>? histogram = spec.Appearance.IncludeHistogram
-                    ? AiChartSeriesSelector.SelectHistogram(entry.Type, result, windowStart, windowCount, settings.ParameterObject)
-                    : null;
                 oscillators.Add(new AiChartOscillator(
                     Id: entry.Id,
                     Series: lineSeries,

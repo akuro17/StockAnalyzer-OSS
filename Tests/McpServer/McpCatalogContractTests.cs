@@ -226,6 +226,11 @@ public sealed class McpCatalogContractTests
             Assert.Equal($"Stored bars loaded for indicator calculations (max {limit}).", fields["lookbackBars"]!["description"]!.GetValue<string>());
             Assert.Equal("Accept unregistered symbols with stored daily bars. Default false.", fields["allowUnregistered"]!["description"]!.GetValue<string>());
         }
+        Assert.True(fields["horizontalLines"]!.AsObject().Remove("description"));
+        if (fields["bars"] is JsonObject barsField)
+        {
+            Assert.True(barsField.Remove("description"));
+        }
         foreach (var (field, legacyDescription) in ComparisonDescriptions(name))
         {
             Assert.Equal(legacyDescription, fields[field]!["description"]!.GetValue<string>());
@@ -454,13 +459,38 @@ public sealed class McpCatalogContractTests
         return raw;
     }
 
-    private static (string Field, string Original)[] ComparisonDescriptions(string name) =>
-    [
-        ("seriesType", "Primary series type."),
-        ("normalize", "Series normalization."),
-        ("yAxisScaleMode", name == RenderToolName ? "Standalone indicator Y-axis: IndicatorAuto or PriceRange." : "Indicator Y-axis: IndicatorAuto or PriceRange."),
-        ("minimal", name == RenderToolName ? "Chrome visibility and outer padding options." : "Chrome/padding options.")
-    ];
+    private static (string Field, string Original)[] ComparisonDescriptions(string name)
+    {
+        var common = new List<(string Field, string Original)>
+        {
+            ("seriesType", "Primary series type."),
+            ("normalize", "Series normalization."),
+            ("yAxisScaleMode", name == RenderToolName ? "Standalone indicator Y-axis: IndicatorAuto or PriceRange." : "Indicator Y-axis: IndicatorAuto or PriceRange."),
+            ("minimal", name == RenderToolName ? "Chrome visibility and outer padding options." : "Chrome/padding options."),
+            ("aspectRatioPer100", name == RenderToolName ? "Aspect ratio R: Width 100 : Height R." : "Aspect ratio R (W 100 : H R)."),
+            ("background", name == RenderToolName ? "Background: White, LightGray, Transparent, or #RRGGBB (UserSettings)." : "Background color (UserSettings)."),
+            ("style", name == RenderToolName ? "Chart style. Default AiRecognitionV1." : "Chart style. Default UserSettings."),
+            ("themeMode", name == RenderToolName ? "Theme for UserSettings. Default Current." : "UserSettings theme."),
+            ("includeHeader", name == RenderToolName ? "Draw header band (UserSettings default true)." : "Draw header (UserSettings default true)."),
+            ("includeVolume", name == RenderToolName ? "Draw volume panel. Default true (false for Sparkline/None)." : "Draw volume."),
+            ("preset", name == RenderToolName ? "Layout preset (Sparkline; UserSettings only)." : "Layout preset (Sparkline; UserSettings)."),
+            ("minBarsToRender", name == RenderToolName ? "Minimum bars for normalized series." : "Min bars when normalized."),
+            ("compactVerticalPaddingPercent", name == RenderToolName ? "Compact vertical padding percent." : "Compact padding %."),
+        };
+        if (name == ExportToolName)
+        {
+            common.Add(("includeHistogram", "Draw histogram."));
+            common.Add(("includeSavedDrawings", "Draw saved drawings."));
+            common.Add(("exportSubdir", "Export subdir."));
+            common.Add(("overwrite", "Overwrite existing PNGs."));
+            common.Add(("skipUnchanged", "Skip unchanged PNGs."));
+            common.Add(("exportIndicatorsSeparately", "Export standalone indicator PNGs."));
+            common.Add(("fileNameSuffix", "Filename suffix (max 32 chars)."));
+            common.Add(("manifestMode", "Manifest: Unique (default) or Merge."));
+            common.Add(("allowUnregistered", "Allow unregistered symbols."));
+        }
+        return common.ToArray();
+    }
 
     // This inverse edits exact byte spans of direct tools/list, not serialized JSON or strings with matching text.
     internal static string ProjectComparisonCatalog(string raw)
@@ -496,7 +526,24 @@ public sealed class McpCatalogContractTests
             {
                 int schema = Child(t, "inputSchema"), p = Child(schema, "properties");
                 Assert.Equal("savedDrawingsTargetSymbol", ReadWireObject(bytes, p)[^1].Name);
-                RemoveLast(schema, "comparisonSeries", "savedDrawingsTargetSymbol", """{"type":"string"}""");
+                RemoveLast(
+                    schema,
+                    "comparisonSeries",
+                    "horizontalLines",
+                    """{"type":"array","minItems":1,"items":{"type":"object","properties":{"price":{"type":"number"},"label":{"type":"string"},"lineStyle":{"type":"string","enum":["Solid","Dashed","Dotted"]},"color":{"type":"string"},"outOfRange":{"type":"string","enum":["Hide","PinToEdge","ExpandRange"]}},"required":["price"],"additionalProperties":false}}""");
+                if (name == RenderToolName)
+                {
+                    RemoveLast(
+                        schema,
+                        "horizontalLines",
+                        "bars",
+                        """{"type":"array","minItems":1,"items":{"type":"object","properties":{"date":{"type":"string"},"open":{"type":"number"},"high":{"type":"number"},"low":{"type":"number"},"close":{"type":"number"},"volume":{"type":"number"}},"required":["date","open","high","low","close"],"additionalProperties":false}}""");
+                    RemoveLast(schema, "bars", "savedDrawingsTargetSymbol", """{"type":"string"}""");
+                }
+                else
+                {
+                    RemoveLast(schema, "horizontalLines", "savedDrawingsTargetSymbol", """{"type":"string"}""");
+                }
                 int cmp = Child(Child(p, "comparisonSeries"), "items");
                 Assert.Equal(new[]{"symbol","chartType","color","visible"}, ReadWireObject(bytes, Child(cmp,"properties")).Select(m => m.Name));
                 RemoveLast(cmp, "chartType","color", """{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"}""");
@@ -511,7 +558,8 @@ public sealed class McpCatalogContractTests
                 {
                     var keys = ReadWireObject(bytes, Child(p,field));
                     bool first = field == "minimal";
-                    Assert.Equal(first ? new[]{"type","properties","additionalProperties"} : new[]{"type","enum"}, keys.Select(k=>k.Name));
+                    Assert.Equal("type", keys[0].Name);
+                    Assert.DoesNotContain(keys, k => k.Name == "description");
                     int at = first ? keys[0].NameStart : keys[0].ValueEnd;
                     string prop = "\"description\":" + JsonSerializer.Serialize(text);
                     changes.Add((at, at, first ? prop + "," : "," + prop));

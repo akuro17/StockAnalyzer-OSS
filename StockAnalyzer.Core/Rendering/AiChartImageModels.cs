@@ -121,7 +121,36 @@ public sealed record AiChartImageRequest(
     PriceScaleType PriceScale = PriceScaleType.Linear,
     AiChartHeaderMetadata? HeaderMetadata = null,
     AiChartLayoutOptions? LayoutOptions = null,
-    ChartTypeSeries? TypedSeries = null);
+    ChartTypeSeries? TypedSeries = null,
+    IReadOnlyList<AiChartHorizontalLine>? HorizontalLines = null);
+
+public enum AiChartHorizontalLineStyle
+{
+    Solid = 0,
+    Dashed = 1,
+    Dotted = 2
+}
+
+public enum AiChartHorizontalLineOutOfRangeMode
+{
+    Hide = 0,
+    PinToEdge = 1,
+    ExpandRange = 2
+}
+
+public sealed record AiChartHorizontalLine(
+    decimal Price,
+    string? Label = null,
+    AiChartHorizontalLineStyle LineStyle = AiChartHorizontalLineStyle.Dashed,
+    string? ColorHex = null,
+    AiChartHorizontalLineOutOfRangeMode OutOfRange = AiChartHorizontalLineOutOfRangeMode.Hide);
+
+public sealed record AiChartHorizontalLinePlacement(
+    int Index,
+    decimal Price,
+    double YPx,
+    bool IsVisible,
+    string? ClipReason = null);
 
 /// <summary>
 /// The mapping of the price panel. Pixels are image pixels in pixel-edge coordinates (origin top left), rounded to two decimals; prices are in the
@@ -174,7 +203,8 @@ public sealed record AiChartImageResult(
     IReadOnlyList<string>? Warnings = null,
     decimal? NormalizationBaseClose = null,
     decimal? ResolvedBaseline = null,
-    ChartImageSeriesMetadata? TypedSeries = null);
+    ChartImageSeriesMetadata? TypedSeries = null,
+    IReadOnlyList<AiChartHorizontalLinePlacement>? HorizontalLines = null);
 
 /// <summary>
 /// Domain rendering failure carrying a closed-set machine-readable <see cref="ErrorCode"/>

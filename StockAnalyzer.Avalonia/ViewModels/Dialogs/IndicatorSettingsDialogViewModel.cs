@@ -228,6 +228,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     /// clears and repopulates the bound ObservableCollection (see UpdateReferenceOptions remarks).
     /// </summary>
     private bool _isRefreshingReferenceOptions;
+    private DynamicPeriodEditSession? _periodEdit;
 
     public IndicatorReferenceOption? SelectedSourceIndicatorOption
     {
@@ -301,8 +302,15 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
             if (_isRefreshingReferenceOptions) return;
             if (SelectedIndicator != null)
             {
-                SelectedIndicator.DynamicPeriodIndicatorId = value?.Id;
-                IndicatorTimeframeUiRules.ResetIfChained(SelectedIndicator);
+                var consumer = SelectedIndicator;
+                void Bind()
+                {
+                    consumer.DynamicPeriodIndicatorId = value?.Id;
+                    IndicatorTimeframeUiRules.ResetIfChained(consumer);
+                }
+                if (consumer.DynamicPeriodIndicatorId != value?.Id && _periodEdit != null)
+                    _periodEdit.Choose(consumer, value, Bind);
+                else Bind();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasDynamicPeriodDriver));
                 OnPropertyChanged(nameof(HiddenParameterTags));
@@ -324,10 +332,15 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
         {
             if (SelectedIndicator == null) return;
 
-            bool changed = DynamicPeriodDriverHelper.TrySetHasDynamicPeriodDriver(
-                SelectedIndicator, AvailableDynamicPeriodDrivers, value);
-
-            IndicatorTimeframeUiRules.ResetIfChained(SelectedIndicator);
+            var consumer = SelectedIndicator;
+            bool changed = false;
+            void Toggle()
+            {
+                changed = DynamicPeriodDriverHelper.TrySetHasDynamicPeriodDriver(consumer, AvailableDynamicPeriodDrivers, value);
+                IndicatorTimeframeUiRules.ResetIfChained(consumer);
+            }
+            if (_periodEdit != null) _periodEdit.Toggle(consumer, Toggle);
+            else Toggle();
             OnPropertyChanged();
             if (changed)
             {
@@ -364,6 +377,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     /// </summary>
     public void UpdateReferenceOptions()
     {
+        if (_isDisposed || _isRefreshingReferenceOptions) return;
         _isRefreshingReferenceOptions = true;
         try
         {
@@ -377,7 +391,8 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
                 SelectedIndicator?.SourceIndicatorId,
                 SelectedIndicator?.DynamicPeriodIndicatorId,
                 registeredSources,
-                registeredDrivers);
+                registeredDrivers,
+                SelectedIndicator, _periodEdit);
         }
         finally
         {
@@ -776,6 +791,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
         }
 
         BuildCatalog();
+        LocalizationManager.Instance.LocaleChanged += RefreshCatalogCaptions;
 
         // Load templates asynchronously
         _ = LoadTemplatesAsync();
@@ -806,6 +822,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     public void Initialize(IEnumerable<CoreIndicatorSettings> currentIndicators)
     {
         if (_isDisposed) return;
+        _periodEdit = (currentIndicators as DynamicPeriodSettingsCollection)?.BeginEdit(UpdateReferenceOptions);
         BaseIndicators.Clear();
         SubWindowIndicators.Clear();
         Indicators.Clear();
@@ -861,8 +878,8 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
         {
             var type = kvp.Key;
             var settings = kvp.Value;
-            // Price is listed in its own category; SkewnessKurtosis is hidden from new-add UI in favor of split Skewness / Kurtosis (D-1=B) while staying registered for saved workspaces/Core/Screener/MCP.
-            if (type == IndicatorType.Price || type == IndicatorType.SkewnessKurtosis) continue;
+            // Price is listed in its own category; legacy combined types in HiddenLegacyIndicatorTypes are hidden from new-add UI while staying registered for saved workspaces/Core/Screener/MCP.
+            if (type == IndicatorType.Price || DefaultCoreIndicatorSettings.HiddenLegacyIndicatorTypes.Contains(type)) continue;
 
             tempItems.Add(new IndicatorCatalogItem
             {
@@ -876,6 +893,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
         // Sort alphabetically by ShortName for better searchability
         foreach (var item in tempItems.OrderBy(i => i.ShortName))
         {
+            item.RefreshCaption(LocalizationManager.Instance);
             AllCatalogItems.Add(item);
         }
 
@@ -892,6 +910,14 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
 
         // Show all items initially
         ApplyFilters();
+    }
+
+    private void RefreshCatalogCaptions(object? sender, EventArgs args)
+    {
+        // Keep row identity (including PriceType) and the unsaved library editor intact.
+        if (_isDisposed) return;
+        foreach (var item in AllCatalogItems)
+            item.RefreshCaption(LocalizationManager.Instance);
     }
 
     /// <summary>
@@ -923,7 +949,8 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
             var searchText = SearchText.Trim();
             filtered = filtered.Where(item =>
                 item.DisplayName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
-                item.ShortName.Contains(searchText, StringComparison.OrdinalIgnoreCase));
+                item.ShortName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
+                IndicatorMethodDiscovery.Matches(item.Type, searchText));
         }
 
         foreach (var item in filtered)
@@ -1189,22 +1216,37 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     [RelayCommand]
     private async Task SetAsDefaultAsync()
     {
-        if (SelectedLibraryIndicatorSettings == null || SelectedCatalogItem == null) return;
+        var item = SelectedCatalogItem;
+        if (SelectedLibraryIndicatorSettings == null || item == null) return;
 
         var userDefault = SelectedLibraryIndicatorSettings.Clone();
         userDefault.UseShortName = UseShortName;
         userDefault.DisplayName = LibraryIndicatorPreviewName;
         userDefault.IsEnabled = true;
-        if (SelectedCatalogItem.Type == IndicatorType.Price && SelectedCatalogItem.PriceType.HasValue)
+        if (item.Type == IndicatorType.Price && item.PriceType.HasValue)
         {
-            userDefault.PriceSource = SelectedCatalogItem.PriceType.Value;
+            userDefault.PriceSource = item.PriceType.Value;
         }
 
-        _userDefaultSettingsCache[SelectedCatalogItem.Type] = userDefault;
-        await _userDefaultService.SaveUserDefaultAsync(userDefault);
+        try
+        {
+            await _userDefaultService.SaveUserDefaultAsync(userDefault);
+        }
+        catch (InvalidOperationException ex) when (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex))
+        {
+            NotifyUserDefaultConflict(ex);
+            return;
+        }
+        _userDefaultSettingsCache[item.Type] = userDefault;
 
         var msg = LocalizationManager.Instance["Msg_SavedAsDefault"] ?? "saved as default setting";
         ToastService.ShowNotification($"{userDefault.DisplayName} {msg}");
+    }
+
+    private void NotifyUserDefaultConflict(InvalidOperationException error)
+    {
+        _logger.LogWarning(error, "Indicator defaults were not changed due to a legacy type conflict.");
+        ToastService.ShowNotification(LocalizationManager.Instance["Msg_IndicatorDefaultLegacyConflict"]);
     }
 
     /// <summary>
@@ -1325,6 +1367,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     [RelayCommand]
     private void RemoveAllIndicators()
     {
+        _periodEdit?.Clear();
         BaseIndicators.Clear();
         SubWindowIndicators.Clear();
         Indicators.Clear();
@@ -1336,14 +1379,16 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     private void Save()
     {
         if (_isDisposed) return;
+        var payload = Indicators.ToList();
+        _periodEdit?.Stage(payload, payload);
         if (OnApplyCallback != null)
         {
-            OnApplyCallback.Invoke(Indicators.ToList());
+            OnApplyCallback.Invoke(payload);
         }
         else
         {
             // Fallback: Send message to update Main Window
-            WeakReferenceMessenger.Default.Send(new IndicatorSettingsChangedMessage(Indicators.ToList()));
+            WeakReferenceMessenger.Default.Send(new IndicatorSettingsChangedMessage(payload));
         }
 
         DialogResult = true;
@@ -1354,20 +1399,23 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     private void Apply()
     {
         if (_isDisposed) return;
+        var payload = Indicators.ToList();
+        _periodEdit?.Stage(payload, payload);
         if (OnApplyCallback != null)
         {
-            OnApplyCallback.Invoke(Indicators.ToList());
+            OnApplyCallback.Invoke(payload);
         }
         else
         {
             // Fallback: Send message to update Main Window WITHOUT closing
-            WeakReferenceMessenger.Default.Send(new IndicatorSettingsChangedMessage(Indicators.ToList()));
+            WeakReferenceMessenger.Default.Send(new IndicatorSettingsChangedMessage(payload));
         }
     }
 
     [RelayCommand]
     private void Cancel()
     {
+        _periodEdit?.Clear();
         DialogResult = false;
         RequestClose?.Invoke(false);
     }
@@ -1386,6 +1434,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
                 sysDefault.IsEnabled = true;
                 sysDefault.UpdateDisplayName();
 
+                _periodEdit?.Forget(SelectedIndicator.Id);
                 Indicators[index] = sysDefault;
                 SelectedIndicator = sysDefault;
 
@@ -1395,24 +1444,37 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
         }
         else
         {
-            if (SelectedCatalogItem == null) return;
+            var item = SelectedCatalogItem;
+            if (item == null) return;
 
-            _userDefaultSettingsCache.Remove(SelectedCatalogItem.Type);
-            await _userDefaultService.ResetToSystemDefaultAsync(SelectedCatalogItem.Type);
-
-            if (SelectedLibraryIndicatorSettings?.ParameterObject != null)
+            var editor = SelectedLibraryIndicatorSettings;
+            try
             {
-                SelectedLibraryIndicatorSettings.ParameterObject.PropertyChanged -= OnLibraryParameterChanged;
+                await _userDefaultService.ResetToSystemDefaultAsync(item.Type);
             }
-
-            SelectedLibraryIndicatorSettings = GetSystemDefaultSettings(SelectedCatalogItem.Type);
-
-            if (SelectedLibraryIndicatorSettings.ParameterObject != null)
+            catch (InvalidOperationException ex) when (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex))
             {
-                SelectedLibraryIndicatorSettings.ParameterObject.PropertyChanged += OnLibraryParameterChanged;
+                NotifyUserDefaultConflict(ex);
+                return;
             }
+            _userDefaultSettingsCache.Remove(item.Type);
 
-            UpdateLibraryIndicatorPreviewName();
+            // A new selection or editor may have replaced the original while the reset was pending.
+            if (ReferenceEquals(SelectedCatalogItem, item) && ReferenceEquals(SelectedLibraryIndicatorSettings, editor))
+            {
+                if (editor?.ParameterObject != null)
+                {
+                    editor.ParameterObject.PropertyChanged -= OnLibraryParameterChanged;
+                }
+
+                SelectedLibraryIndicatorSettings = GetSystemDefaultSettings(item.Type);
+                if (SelectedLibraryIndicatorSettings.ParameterObject != null)
+                {
+                    SelectedLibraryIndicatorSettings.ParameterObject.PropertyChanged += OnLibraryParameterChanged;
+                }
+
+                UpdateLibraryIndicatorPreviewName();
+            }
 
             var msg = LocalizationManager.Instance["Msg_ResetToSystemDefault"] ?? "Reset to system default";
             ToastService.ShowNotification(msg);
@@ -1530,6 +1592,7 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
                 }
 
                 // Atomically replace current indicators.
+                _periodEdit?.Clear();
                 BaseIndicators.Clear();
                 SubWindowIndicators.Clear();
                 foreach (var ind in newClones)
@@ -1633,12 +1696,14 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
     {
         if (_isDisposed) return;
         _isDisposed = true;
+        LocalizationManager.Instance.LocaleChanged -= RefreshCatalogCaptions;
 
         if (SelectedLibraryIndicatorSettings?.ParameterObject != null)
         {
             SelectedLibraryIndicatorSettings.ParameterObject.PropertyChanged -= OnLibraryParameterChanged;
         }
 
+        _periodEdit = null;
         _seriesStyleEditor.Dispose();
         WeakReferenceMessenger.Default.UnregisterAll(this);
         GC.SuppressFinalize(this);

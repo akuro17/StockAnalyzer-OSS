@@ -139,8 +139,22 @@ public class ChartObjectManager
     private int _batchDepth = 0;
     private bool _hasPendingChanged = false;
 
+    internal PinnedDrawingProjection Projections { get; }
+    internal IReadOnlyList<IChartObject> ActiveDrawings => _currentObjects;
+
+    internal List<IChartObject> GetAllManagedObjects()
+    {
+        var all = new List<IChartObject>();
+        foreach (var list in _contextStore.Values)
+        {
+            all.AddRange(list);
+        }
+        return all;
+    }
+
     public ChartObjectManager()
     {
+        Projections = new(this);
         // Initialize store
         foreach (ChartDrawingContextType type in Enum.GetValues(typeof(ChartDrawingContextType)))
         {
@@ -338,6 +352,60 @@ public class ChartObjectManager
         return true;
     }
 
+    /// <summary>
+    /// Attaches a tab-retained <see cref="Objects.InformationObject"/> into the active context
+    /// without raising <see cref="Changed"/> (prevents spurious per-ticker repository saves).
+    /// </summary>
+    internal void RestoreInformationObject(Objects.InformationObject info)
+    {
+        if (info == null || InformationObject != null) return;
+        _informationObject = info;
+        info.ZIndex = _currentObjects.Count;
+        lock (_renderScopeLock)
+        {
+            _currentObjects.Add(info);
+        }
+        unchecked
+        {
+            Revision++;
+        }
+        Synced?.Invoke();
+    }
+
+    /// <summary>
+    /// Detaches and returns the current <see cref="Objects.InformationObject"/> without disposing it.
+    /// </summary>
+    internal Objects.InformationObject? DetachInformationObject()
+    {
+        var info = InformationObject;
+        if (info == null) return null;
+
+        lock (_renderScopeLock)
+        {
+            _currentObjects.Remove(info);
+        }
+        _informationObject = null;
+        _selectedIds.Remove(info.Id);
+        _lockedIds.Remove(info.Id);
+        RecalculateZIndices();
+        unchecked
+        {
+            Revision++;
+        }
+        Synced?.Invoke();
+        return info;
+    }
+
+    /// <summary>
+    /// Routes a previously detached drawing object through the Render Scope retirement queue
+    /// so active render frames drop scene references cleanly before disposal.
+    /// </summary>
+    internal void RetireDetachedObject(IChartObject? chartObject)
+    {
+        if (chartObject == null) return;
+        DisposeRetiredObjects(new List<IChartObject>(1) { chartObject });
+    }
+
     internal Action<string>? ReportGroupRefusal {get;set;}
     internal bool RefuseGroupRemoval(Guid id) => GetObject(id) is {} obj && Serialization.DrawingDocumentCodec.IsGroupMember(obj) && ReportRefusal();
     internal bool RefuseGroupRemoval(IEnumerable<Guid> ids) => ids.Any(RefuseGroupRemoval);
@@ -360,7 +428,7 @@ public class ChartObjectManager
         int index = _currentObjects.FindIndex(o => o.Id == id);
         if (index < 0) return false;
 
-        if (IsLocked(id)) return false; // ロック中オブジェクトは削除拒否
+        if (IsLocked(id)) return false; // Reject deletion of locked objects
 
         if (_currentObjects[index] is Objects.InformationObject)
         {
@@ -436,6 +504,10 @@ public class ChartObjectManager
         if (timeOffset.HasValue || priceOffset.HasValue)
         {
             clone.Translate(timeOffset ?? TimeSpan.Zero, priceOffset ?? 0m);
+            if (timeOffset.HasValue && timeOffset.Value != TimeSpan.Zero && DrawingPlacementPolicy.IsMainVisibleStartEnabled(clone))
+            {
+                DrawingPlacementPolicy.DisableMainVisibleStart(clone);
+            }
         }
 
         if (AddObject(clone))
@@ -501,6 +573,10 @@ public class ChartObjectManager
             if (timeOffset.HasValue || priceOffset.HasValue)
             {
                 clone.Translate(timeOffset ?? TimeSpan.Zero, priceOffset ?? 0m);
+                if (timeOffset.HasValue && timeOffset.Value != TimeSpan.Zero && DrawingPlacementPolicy.IsMainVisibleStartEnabled(clone))
+                {
+                    DrawingPlacementPolicy.DisableMainVisibleStart(clone);
+                }
             }
 
             if (AddObject(clone))
@@ -627,7 +703,8 @@ public class ChartObjectManager
             if (targetPanelIndex.HasValue && obj.PanelIndex != targetPanelIndex.Value) continue;
             if (!IsVisible(obj.Id)) continue;
 
-            if (TransformedGroupRegistry.HitLeaf(obj,screenPoint,transform,Common.ChartConstants.DefaultHitTestTolerance))
+            if (PinnedDrawingProjection.Resolve(obj) is { } visible &&
+                TransformedGroupRegistry.HitLeaf(visible,screenPoint,transform,Common.ChartConstants.DefaultHitTestTolerance))
             {
                 return obj;
             }
@@ -754,7 +831,7 @@ public class ChartObjectManager
                 // Same rule as IsVisible(id), read from the snapshot object (IsVisible(id) would enumerate the live list).
                 if (obj.PanelIndex == panelIndex && obj.IsVisible)
                 {
-                    TransformedGroupRegistry.RenderLeaf(canvas,obj,transform);
+                    if (PinnedDrawingProjection.Resolve(obj) is { } visible) TransformedGroupRegistry.RenderLeaf(canvas,visible,transform);
                 }
             }
         }

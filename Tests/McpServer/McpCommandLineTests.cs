@@ -988,6 +988,34 @@ public sealed class McpCommandLineTests : IDisposable
         Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.ExportChartsToken, "--comparison-series", "7203-T:NotAChartType" }).Command);
     }
 
+    [Fact]
+    public void DataDirFlag_ParsesValidDirectory_RejectsInvalidUsage_AndOverridesMarketDataConfiguration()
+    {
+        McpCommandLineResult ok = McpCommandLine.Parse(new[] { McpCommandLine.DataDirToken, "custom-data-dir", McpCommandLine.EnableChartExportToken });
+        Assert.IsType<McpCommand.Run>(ok.Command);
+        Assert.Equal("custom-data-dir", ok.DataDir);
+        Assert.True(ok.EnableChartExport);
+
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.DataDirToken }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.DataDirToken, "  " }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.DataDirToken, McpCommandLine.EnableExecutionToken }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.DataDirToken, "dir1", McpCommandLine.DataDirToken, "dir2" }).Command);
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[] { McpCommandLine.VersionToken, McpCommandLine.DataDirToken, "dir1" }).Command);
+
+        using McpServerRuntime helpRuntime = CreateRuntime();
+        Assert.Contains(McpCommandLine.DataDirToken, McpHelpText.Overview(helpRuntime.Tools, includeExecutionTools: false), StringComparison.Ordinal);
+
+        string overrideDir = Path.Combine(Path.GetTempPath(), "sa_datadir_cfg_" + Guid.NewGuid().ToString("N"));
+        string nonExistentUserSettings = Path.Combine(overrideDir, "missing_user_settings.json");
+        var cfg = McpServerComposition.LoadConfiguration(AppContext.BaseDirectory, nonExistentUserSettings, dataDirOverride: overrideDir);
+        string expectedFull = Path.GetFullPath(overrideDir);
+        Assert.Equal(Path.Combine(expectedFull, "Daily"), cfg["MarketDataSettings:DailyDataPath"]);
+        Assert.Equal(Path.Combine(expectedFull, "Weekly"), cfg["MarketDataSettings:WeeklyDataPath"]);
+        Assert.Equal(Path.Combine(expectedFull, "Monthly"), cfg["MarketDataSettings:MonthlyDataPath"]);
+        Assert.Equal(Path.Combine(expectedFull, "Metadata"), cfg["MarketDataSettings:MetadataPath"]);
+        Assert.Equal(Path.Combine(expectedFull, "Tickers.csv"), cfg["MarketDataSettings:TickerListPath"]);
+    }
+
     private McpServerRuntime CreateRuntime(params (string Key, int Value)[] limits)
         => CreateRuntimeWithExecution(false, limits);
 

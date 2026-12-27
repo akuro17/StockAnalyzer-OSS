@@ -57,7 +57,8 @@ public sealed record ChartStyleHashSnapshot(
     string? IndicatorId = null,
     int? LookbackBars = null,
     string? TypedChartKey = null,
-    string? ComparisonSeriesKey = null);
+    string? ComparisonSeriesKey = null,
+    string? HorizontalLinesKey = null);
 
 /// <summary>
 /// Builds canonical <c>key=value\n</c> text from resolved logical chart settings and hashes it with <see cref="ContentHash.OfText"/>.
@@ -164,7 +165,8 @@ public static class ChartStyleHashBuilder
         int defaultLookbackBars = 2000,
         ChartBackgroundSpec? effectiveBackgroundSpec = null,
         ChartImageSeriesMetadata? typedSeries = null,
-        string? comparisonSeriesKey = null)
+        string? comparisonSeriesKey = null,
+        string? horizontalLinesKey = null)
     {
         bool isAiRecognitionV1 = string.Equals(styleName, AiChartImageStyle.Name, StringComparison.Ordinal);
         if (snapshot is null && !isAiRecognitionV1)
@@ -268,7 +270,8 @@ public static class ChartStyleHashBuilder
             IndicatorId: standaloneIndicatorId,
             LookbackBars: sparseLookbackBars,
             TypedChartKey: typedSeries?.EffectiveParameters.StyleKey,
-            ComparisonSeriesKey: comparisonSeriesKey));
+            ComparisonSeriesKey: comparisonSeriesKey,
+            HorizontalLinesKey: horizontalLinesKey));
     }
 
     /// <summary>Builds the canonical LF-delimited, invariant-culture key-value text (excluding physical font family).</summary>
@@ -434,6 +437,11 @@ public static class ChartStyleHashBuilder
             AppendLine(sb, "comparisonSeries", snapshot.ComparisonSeriesKey);
         }
 
+        if (!string.IsNullOrEmpty(snapshot.HorizontalLinesKey))
+        {
+            AppendLine(sb, "horizontalLines", snapshot.HorizontalLinesKey);
+        }
+
         return sb.ToString();
     }
 
@@ -453,6 +461,57 @@ public static class ChartStyleHashBuilder
         }
 
         return text;
+    }
+
+    /// <summary>Formats horizontal lines deterministically for style hashing; returns null when empty.</summary>
+    public static string? FormatHorizontalLinesForHash(IReadOnlyList<AiChartHorizontalLine>? lines)
+    {
+        if (lines is null || lines.Count == 0)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append(';');
+            }
+
+            AiChartHorizontalLine line = lines[i];
+            sb.Append(FormatNormalizedDecimal(line.Price));
+            sb.Append(',');
+            sb.Append((int)line.LineStyle);
+            sb.Append(',');
+            sb.Append((int)line.OutOfRange);
+            sb.Append(',');
+            if (line.ColorHex is not null && ChartColorParser.TryParse(line.ColorHex, out IndicatorColor parsedColor, out _))
+            {
+                sb.Append('#');
+                sb.Append(parsedColor.A.ToString("X2", CultureInfo.InvariantCulture));
+                sb.Append(parsedColor.R.ToString("X2", CultureInfo.InvariantCulture));
+                sb.Append(parsedColor.G.ToString("X2", CultureInfo.InvariantCulture));
+                sb.Append(parsedColor.B.ToString("X2", CultureInfo.InvariantCulture));
+            }
+            else if (line.ColorHex is not null)
+            {
+                sb.Append(line.ColorHex.ToUpperInvariant());
+            }
+            sb.Append(',');
+            if (line.Label is null)
+            {
+                sb.Append("-1");
+            }
+            else
+            {
+                sb.Append(line.Label.Length.ToString(CultureInfo.InvariantCulture));
+                sb.Append(':');
+                sb.Append(line.Label);
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static void AppendLine(StringBuilder sb, string key, string? value)

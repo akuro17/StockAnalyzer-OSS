@@ -80,6 +80,7 @@ public class IndicatorUserDefaultService : IIndicatorUserDefaultService, IDispos
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to load indicator user defaults from {FilePath}", filePath);
+            if (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex)) throw;
             return new Dictionary<IndicatorType, CoreIndicatorSettings>();
         }
         finally
@@ -119,6 +120,7 @@ public class IndicatorUserDefaultService : IIndicatorUserDefaultService, IDispos
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to load indicator user defaults from {FilePath}", filePath);
+            if (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex)) throw;
             return new Dictionary<IndicatorType, CoreIndicatorSettings>();
         }
         finally

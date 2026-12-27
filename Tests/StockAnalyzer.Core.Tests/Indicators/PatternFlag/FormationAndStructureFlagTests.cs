@@ -82,7 +82,10 @@ public class FormationAndStructureFlagTests
     [Fact]
     public void TheCatalog_Holds_43Candles_3Formations_4Structures()
     {
-        Assert.Equal(7, PatternFlagIndicatorCatalog.Rows.Count(r => r.Category == CoreIndicatorCategory.PatternRecognition));
+        var formations = PatternFlagIndicatorCatalog.Rows.Where(r => r.Category == CoreIndicatorCategory.PatternRecognition).ToArray();
+        Assert.Equal(8, formations.Length);
+        Assert.Equal(IndicatorType.CupHandle, formations[7].Type);
+        Assert.Equal(7, formations.Count(r => r.Type != IndicatorType.CupHandle));
         Assert.Equal(10, PatternFlagIndicatorCatalog.Rows.Count(r => r.Category == CoreIndicatorCategory.MarketStructure));
         Assert.Equal(43, PatternFlagIndicatorCatalog.Rows.Count(r => r.Category == CoreIndicatorCategory.CandlestickPatterns));
     }

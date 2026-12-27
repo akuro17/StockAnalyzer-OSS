@@ -17,6 +17,9 @@ public sealed class DrawingToolPresetService : IDrawingToolPresetService
     public static readonly DrawingToolPresetService Shared = new();
 
     private readonly ConcurrentDictionary<DrawingTool, IChartObject> _presetCache = new();
+    // Some prototype constructors populate placeholder anchors. They have no owning panel.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IChartObject, object> Prototypes = new();
+    internal static bool IsPrototype(IChartObject obj) => Prototypes.TryGetValue(obj, out _);
 
     private static readonly HashSet<string> ExcludedPropertyNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -44,7 +47,12 @@ public sealed class DrawingToolPresetService : IDrawingToolPresetService
             return null;
         }
 
-        return _presetCache.GetOrAdd(tool, CreatePrototypeForTool);
+        return _presetCache.GetOrAdd(tool, static key =>
+        {
+            var prototype = CreatePrototypeForTool(key);
+            Prototypes.GetOrCreateValue(prototype);
+            return prototype;
+        });
     }
 
     public void ApplyPresetToNewObject(DrawingTool tool, IChartObject target)
@@ -93,6 +101,15 @@ public sealed class DrawingToolPresetService : IDrawingToolPresetService
             try
             {
                 var val = prop.GetValue(preset);
+                if (val is IList<StockAnalyzer.Core.Models.Drawing.InformationLayoutItemRecord> layoutList)
+                {
+                    var clonedList = new List<StockAnalyzer.Core.Models.Drawing.InformationLayoutItemRecord>(layoutList.Count);
+                    for (int i = 0; i < layoutList.Count; i++)
+                    {
+                        if (layoutList[i] != null) clonedList.Add(layoutList[i].Clone());
+                    }
+                    val = clonedList;
+                }
                 prop.SetValue(target, val);
             }
             catch
@@ -135,7 +152,8 @@ public sealed class DrawingToolPresetService : IDrawingToolPresetService
                 return new InformationObject
                 {
                     Color = DrawingThemeContext.DefaultColor,
-                    Thickness = DrawingThemeContext.DefaultStrokeThickness
+                    Thickness = DrawingThemeContext.DefaultStrokeThickness,
+                    IsPinnedToChart = true
                 };
 
             case DrawingTool.ExtendedLine:

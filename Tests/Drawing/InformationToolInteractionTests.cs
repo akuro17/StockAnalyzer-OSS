@@ -1,11 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using Avalonia.Input;
 using Avalonia.Media;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Drawing.Objects;
 using StockAnalyzer.Avalonia.Drawing.Serialization;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Services.Drawing;
+using StockAnalyzer.Avalonia.ViewModels;
+using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Avalonia.Views.Chart.Renderers;
 using StockAnalyzer.Avalonia.Views.Dialogs;
 using StockAnalyzer.Core.Models;
@@ -171,7 +175,7 @@ public class InformationToolInteractionTests
     }
 
     [Fact]
-    public void InformationObject_DrawGeometry_PinsControlPointToTopLeftCorner()
+    public void InformationObject_DrawGeometry_RendersAtAnchorAndInitializesFallbackOnlyWhenEmpty()
     {
         using var bitmap = new SkiaSharp.SKBitmap(800, 600);
         using var canvas = new SkiaSharp.SKCanvas(bitmap);
@@ -184,34 +188,24 @@ public class InformationToolInteractionTests
         var time = new DateTime(2026, 1, 15);
         infoObj.Snapshot = new ChartInformationSnapshot(time, null, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>());
 
-        // Before render, Points may be empty
+        // When Points is empty, first render initializes a default fallback point once
         Assert.Empty(infoObj.Points);
-
-        // Render once
         infoObj.Render(canvas, transform);
         canvas.Flush();
-
-        // Control point must be pinned to top-left corner
         Assert.Single(infoObj.Points);
-        var controlPointScreen = transform.ChartToScreen(infoObj.Points[0]);
 
-        Assert.True(Math.Abs(controlPointScreen.X - infoObj.LastRenderedBounds.X) < 1.0,
-            $"Expected X close to {infoObj.LastRenderedBounds.X}, got {controlPointScreen.X}");
-        Assert.True(Math.Abs(controlPointScreen.Y - infoObj.LastRenderedBounds.Y) < 1.0,
-            $"Expected Y close to {infoObj.LastRenderedBounds.Y}, got {controlPointScreen.Y}");
-        Assert.True(Math.Abs(controlPointScreen.X - 10f) < 1.0);
-        Assert.True(Math.Abs(controlPointScreen.Y - 10f) < 1.0);
-
-        // Re-rendering with another snapshot must keep the control point at top-left
-        var time2 = new DateTime(2026, 1, 20);
-        infoObj.Snapshot = new ChartInformationSnapshot(time2, null, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>());
+        // When Points[0] is explicitly placed at a custom anchor, DrawGeometry must preserve it (no forced top-left overwrite)
+        var customPoint = new ChartPoint(new DateTime(2026, 1, 20), 100m);
+        infoObj.Points[0] = customPoint;
+        infoObj.IsPinnedToChart = false;
         infoObj.Render(canvas, transform);
         canvas.Flush();
 
         Assert.Single(infoObj.Points);
-        var controlPointScreen2 = transform.ChartToScreen(infoObj.Points[0]);
-        Assert.True(Math.Abs(controlPointScreen2.X - infoObj.LastRenderedBounds.X) < 1.0);
-        Assert.True(Math.Abs(controlPointScreen2.Y - infoObj.LastRenderedBounds.Y) < 1.0);
+        Assert.Equal(customPoint, infoObj.Points[0]);
+        var expectedScreen = transform.ChartToScreen(customPoint);
+        Assert.True(Math.Abs(expectedScreen.X - infoObj.LastRenderedBounds.X) < 1.0);
+        Assert.True(Math.Abs(expectedScreen.Y - infoObj.LastRenderedBounds.Y) < 1.0);
     }
 
     [Fact]
@@ -228,17 +222,19 @@ public class InformationToolInteractionTests
     }
 
     [Fact]
-    public void InformationObject_Translate_IsNoOp()
+    public void InformationObject_Translate_UpdatesAnchorAndClearsSymbolSwitchClamp()
     {
         using var infoObj = new InformationObject();
         var originalPoint = new ChartPoint(new DateTime(2026, 1, 1), 100m);
         infoObj.Points.Add(originalPoint);
+        infoObj.ClampToViewportOnSymbolSwitch = true;
 
         infoObj.Translate(TimeSpan.FromDays(5), 50m);
 
         Assert.Single(infoObj.Points);
-        Assert.Equal(originalPoint.Time, infoObj.Points[0].Time);
-        Assert.Equal(originalPoint.Price, infoObj.Points[0].Price);
+        Assert.Equal(originalPoint.Time.AddDays(5), infoObj.Points[0].Time);
+        Assert.Equal(150m, infoObj.Points[0].Price);
+        Assert.False(infoObj.ClampToViewportOnSymbolSwitch);
     }
 
     [Fact]
@@ -364,5 +360,370 @@ public class InformationToolInteractionTests
         Assert.NotNull(manager.InformationObject);
         Assert.NotNull(manager.InformationObject.Snapshot);
         Assert.Same(originalSnapshot, manager.InformationObject.Snapshot);
+    }
+
+    [Fact]
+    public void InformationObject_LayoutEngine_ExplicitLineBreaks_NoAutoWrap_AndEmptySlotSuppression()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(1200, 600);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        var transform = new ScreenSpaceCoordinateTransform(1200, 600);
+
+        var time = new DateTime(2026, 1, 15);
+        var candle = new CandleInformation("2026/01/15", "100.000", "105.000", "99.000", "104.000", "1,000", "+4.000", "+4.00%", StockAnalyzer.Core.Theme.ThemeColors.Dark.SemanticPlus);
+        var snapshot = new ChartInformationSnapshot(time, candle, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>(), Symbol: "7203");
+
+        using var infoObj = new InformationObject();
+        infoObj.Points.Add(transform.ScreenToChart(new global::Avalonia.Point(20, 20)));
+        infoObj.Snapshot = snapshot;
+
+        // 1. No LineBreak items -> everything flows on a single horizontal line (plus empty Indicators/Drawings suppressed!)
+        infoObj.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            InformationFieldCatalog.Field(InformationFieldCatalog.Symbol),
+            InformationFieldCatalog.Field(InformationFieldCatalog.Open),
+            InformationFieldCatalog.Field(InformationFieldCatalog.High),
+            InformationFieldCatalog.Field(InformationFieldCatalog.Indicators),
+            InformationFieldCatalog.Field(InformationFieldCatalog.Drawings)
+        };
+        infoObj.Render(canvas, transform);
+        canvas.Flush();
+        double singleLineHeight = infoObj.LastRenderedBounds.Height;
+        double singleLineWidth = infoObj.LastRenderedBounds.Width;
+
+        // 2. Insert 1 explicit LineBreak between Open and High -> height increases by 1 lineHeight, width shrinks
+        infoObj.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            InformationFieldCatalog.Field(InformationFieldCatalog.Symbol),
+            InformationFieldCatalog.Field(InformationFieldCatalog.Open),
+            InformationFieldCatalog.LineBreak(),
+            InformationFieldCatalog.Field(InformationFieldCatalog.High),
+            InformationFieldCatalog.Field(InformationFieldCatalog.Indicators),
+            InformationFieldCatalog.Field(InformationFieldCatalog.Drawings)
+        };
+        infoObj.Render(canvas, transform);
+        canvas.Flush();
+        double twoLineHeight = infoObj.LastRenderedBounds.Height;
+        Assert.True(twoLineHeight > singleLineHeight);
+        Assert.True(infoObj.LastRenderedBounds.Width <= singleLineWidth);
+
+        // 3. Consecutive LineBreak adds an explicit spacer line
+        infoObj.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            InformationFieldCatalog.Field(InformationFieldCatalog.Symbol),
+            InformationFieldCatalog.LineBreak(),
+            InformationFieldCatalog.LineBreak(),
+            InformationFieldCatalog.Field(InformationFieldCatalog.High)
+        };
+        infoObj.Render(canvas, transform);
+        canvas.Flush();
+        Assert.True(infoObj.LastRenderedBounds.Height > twoLineHeight);
+    }
+
+    [Fact]
+    public void InformationObject_Slots_VerticalDefault_Vs_HorizontalMode()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(1200, 600);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        var transform = new ScreenSpaceCoordinateTransform(1200, 600);
+
+        var indicators = new[]
+        {
+            new IndicatorInformationItem("SMA(20)", "100.000", IndicatorColor.FromRgb(255, 0, 0)),
+            new IndicatorInformationItem("EMA(50)", "102.000", IndicatorColor.FromRgb(0, 255, 0)),
+            new IndicatorInformationItem("RSI(14)", "55.000", IndicatorColor.FromRgb(0, 0, 255))
+        };
+        var snapshot = new ChartInformationSnapshot(new DateTime(2026, 1, 15), null, indicators, Array.Empty<DrawingInformationItem>());
+
+        using var infoObj = new InformationObject();
+        infoObj.Points.Add(transform.ScreenToChart(new global::Avalonia.Point(20, 20)));
+        infoObj.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            InformationFieldCatalog.Field(InformationFieldCatalog.Indicators)
+        };
+        infoObj.Snapshot = snapshot;
+
+        // Default is Vertical (3 rows)
+        Assert.Equal(InformationSlotLayoutMode.Vertical, infoObj.IndicatorsSlotMode);
+        infoObj.Render(canvas, transform);
+        canvas.Flush();
+        double verticalHeight = infoObj.LastRenderedBounds.Height;
+        double verticalWidth = infoObj.LastRenderedBounds.Width;
+
+        // Horizontal (1 row, wider)
+        infoObj.IndicatorsSlotMode = InformationSlotLayoutMode.Horizontal;
+        infoObj.Render(canvas, transform);
+        canvas.Flush();
+        Assert.True(infoObj.LastRenderedBounds.Height < verticalHeight);
+        Assert.True(infoObj.LastRenderedBounds.Width > verticalWidth);
+    }
+
+    [Fact]
+    public void InformationObject_ClampToViewportOnSymbolSwitch_ClampsWithoutMutatingPoints()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(800, 600);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        var newSymbolTransform = new LinearCoordinateTransform(
+            new DateTime(2026, 1, 1), new DateTime(2026, 1, 31),
+            1000m, 2000m,
+            800, 600);
+
+        using var infoObj = new InformationObject { IsPinnedToChart = false };
+        var offRangeAnchor = new ChartPoint(new DateTime(2026, 1, 15), 100m); // Far below [1000, 2000]
+        infoObj.Points.Add(offRangeAnchor);
+        infoObj.ClampToViewportOnSymbolSwitch = true;
+        infoObj.Snapshot = new ChartInformationSnapshot(new DateTime(2026, 1, 15), null, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>(), Symbol: "9984");
+
+        infoObj.Render(canvas, newSymbolTransform);
+        canvas.Flush();
+
+        // Points[0] must NOT be overwritten, yet rendered bounds must stay inside [0, 800] x [0, 600]
+        Assert.Equal(offRangeAnchor, infoObj.Points[0]);
+        Assert.True(infoObj.LastRenderedBounds.Y >= 0 && infoObj.LastRenderedBounds.Bottom <= 600);
+    }
+
+    [Fact]
+    public void InformationObject_HudSettings_RoundTrip_PreservesBreaksAndNullColors()
+    {
+        using var infoObj = new InformationObject
+        {
+            IsPinnedToChart = false,
+            IndicatorsSlotMode = InformationSlotLayoutMode.Horizontal,
+            DrawingsSlotMode = InformationSlotLayoutMode.Vertical,
+            FillOpacity = 42,
+            BorderOpacity = 25,
+            FontSize = 15.0
+        };
+        infoObj.Points.Add(new ChartPoint(new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc), 500m));
+
+        var customField = InformationFieldCatalog.Field(InformationFieldCatalog.Close);
+        customField.CustomFontColorArgb = Colors.Yellow.ToUInt32();
+        var inheritedField = InformationFieldCatalog.Field(InformationFieldCatalog.Change);
+        inheritedField.CustomFontColorArgb = null;
+
+        infoObj.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            customField,
+            InformationFieldCatalog.LineBreak(),
+            inheritedField
+        };
+
+        var hud = infoObj.ToHudSettings();
+        using var restored = InformationObject.FromHudSettings(hud);
+
+        Assert.False(restored.IsPinnedToChart);
+        Assert.False(restored.HasCustomFontColor);
+        Assert.Equal(InformationSlotLayoutMode.Horizontal, restored.IndicatorsSlotMode);
+        Assert.Equal(InformationSlotLayoutMode.Vertical, restored.DrawingsSlotMode);
+        Assert.Equal(42, restored.FillOpacity);
+        Assert.Equal(25, restored.BorderOpacity);
+        Assert.Equal(15.0, restored.FontSize);
+        Assert.Equal(Colors.Yellow.ToUInt32(), restored.LayoutItems[0].CustomFontColorArgb);
+        Assert.Equal(InformationItemKind.LineBreak, restored.LayoutItems[1].Kind);
+        Assert.Null(restored.LayoutItems[2].CustomFontColorArgb);
+    }
+
+    [Fact]
+    public void InformationObject_IndividualIndicatorAndDrawingItems_RenderSelectively_AndNormalizePreservesRemovals()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(1200, 600);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        var transform = new ScreenSpaceCoordinateTransform(1200, 600);
+
+        var indicators = new[]
+        {
+            new IndicatorInformationItem("SMA(20)", "100.000", IndicatorColor.FromRgb(255, 0, 0)),
+            new IndicatorInformationItem("EMA(50)", "102.000", IndicatorColor.FromRgb(0, 255, 0))
+        };
+        var drawings = new[]
+        {
+            new DrawingInformationItem("Horizontal Line", "Price", "105.000", IndicatorColor.FromRgb(0, 128, 255)),
+            new DrawingInformationItem("Trend Line", "Angle", "12.5 deg", IndicatorColor.FromRgb(255, 255, 0))
+        };
+        var snapshot = new ChartInformationSnapshot(new DateTime(2026, 1, 15), null, indicators, drawings, Symbol: "7203");
+
+        using var infoObj = new InformationObject();
+        infoObj.Points.Add(transform.ScreenToChart(new global::Avalonia.Point(20, 20)));
+        infoObj.Snapshot = snapshot;
+
+        var smaItem = InformationFieldCatalog.Field(InformationFieldCatalog.MakeIndicatorKey("SMA(20)"));
+        smaItem.CustomFontColorArgb = Colors.Yellow.ToUInt32();
+        var hlineItem = InformationFieldCatalog.Field(InformationFieldCatalog.MakeDrawingKey("Horizontal Line - Price"));
+
+        infoObj.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            InformationFieldCatalog.Field(InformationFieldCatalog.Symbol),
+            InformationFieldCatalog.LineBreak(),
+            smaItem,
+            hlineItem
+        };
+
+        // NormalizeLayout must NOT force back removed Market Data fields
+        Assert.Equal(4, infoObj.LayoutItems.Count);
+        infoObj.Render(canvas, transform);
+        canvas.Flush();
+        Assert.True(infoObj.LastRenderedBounds.Width > 0);
+        Assert.True(infoObj.LastRenderedBounds.Height > 0);
+    }
+
+    [Fact]
+    public void InformationObject_Dispose_IsIdempotent_AndRenderAfterDisposeDoesNotThrow()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(400, 300);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        var transform = new ScreenSpaceCoordinateTransform(400, 300);
+        var infoObj = new InformationObject
+        {
+            Snapshot = new ChartInformationSnapshot(new DateTime(2026, 1, 15), null, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>(), Symbol: "7203")
+        };
+
+        infoObj.Dispose();
+        infoObj.Dispose();
+
+        var ex = Record.Exception(() => infoObj.Render(canvas, transform));
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public void DrawingDocumentCodec_InformationObject_DeepClonesLayoutItems_AndPreservesUnsetFillColor()
+    {
+        using var original = new InformationObject();
+        original.Points.Add(new ChartPoint(new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc), 100m));
+        original.LayoutItems = new System.Collections.Generic.List<InformationLayoutItemRecord>
+        {
+            InformationFieldCatalog.Field(InformationFieldCatalog.Symbol)
+        };
+        Assert.False(original.HasCustomFillColor);
+        Assert.False(original.HasCustomFontColor);
+
+        var parameters = DrawingDocumentCodec.ExtractParameters(original);
+        var extractedItems = Assert.IsType<System.Collections.Generic.List<InformationLayoutItemRecord>>(parameters["layoutItems"]);
+        Assert.Single(extractedItems);
+        extractedItems[0].IsVisible = false;
+        Assert.True(original.LayoutItems[0].IsVisible);
+
+        using var target = new InformationObject { FillColor = Colors.Red, FontColor = Colors.Blue };
+        Assert.True(target.HasCustomFillColor);
+        Assert.True(target.HasCustomFontColor);
+
+        DrawingDocumentCodec.ApplyParameters(target, typeof(InformationObject), parameters);
+
+        Assert.False(target.HasCustomFillColor);
+        Assert.False(target.HasCustomFontColor);
+        Assert.NotSame(extractedItems, target.LayoutItems);
+        Assert.NotSame(extractedItems[0], target.LayoutItems[0]);
+    }
+
+    [Fact]
+    public void ChartObjectJsonConverter_SkipsJsonIgnoreProperties_OnInformationObject()
+    {
+        using var info = new InformationObject
+        {
+            Snapshot = new ChartInformationSnapshot(new DateTime(2026, 1, 15), null, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>(), Symbol: "7203"),
+            LastRenderedBounds = new global::Avalonia.Rect(10, 20, 100, 50)
+        };
+        info.Points.Add(new ChartPoint(new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc), 100m));
+
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+        };
+        options.Converters.Add(new ChartObjectJsonConverter());
+        options.Converters.Add(new AvaloniaColorJsonConverter());
+
+        string json = System.Text.Json.JsonSerializer.Serialize<IChartObject>(info, options);
+
+        Assert.DoesNotContain("\"snapshot\":", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"lastRenderedBounds\":", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ChartObjectJsonConverter_RoundTrip_PreservesUnsetFillAndFontColor()
+    {
+        using var info = new InformationObject();
+        info.Points.Add(new ChartPoint(new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc), 100m));
+        Assert.False(info.HasCustomFillColor);
+        Assert.False(info.HasCustomFontColor);
+
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+        };
+        options.Converters.Add(new ChartObjectJsonConverter());
+        options.Converters.Add(new AvaloniaColorJsonConverter());
+
+        string json = System.Text.Json.JsonSerializer.Serialize<IChartObject>(info, options);
+        using var restored = Assert.IsType<InformationObject>(System.Text.Json.JsonSerializer.Deserialize<IChartObject>(json, options));
+
+        Assert.False(restored.HasCustomFillColor);
+        Assert.False(restored.HasCustomFontColor);
+    }
+
+    [Fact]
+    public void ChartObjectManager_RetireDetachedObject_DefersDisposeUntilRenderScopeEnds()
+    {
+        var manager = new ChartObjectManager();
+        var scene = new LayeredDrawingScene();
+        manager.AttachRetirementListener(scene);
+
+        var info = new InformationObject();
+        info.Points.Add(new ChartPoint(new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc), 100m));
+        info.Snapshot = new ChartInformationSnapshot(new DateTime(2026, 1, 15), null, Array.Empty<IndicatorInformationItem>(), Array.Empty<DrawingInformationItem>(), Symbol: "7203");
+        manager.AddObject(info);
+
+        using var bitmap = new SkiaSharp.SKBitmap(400, 300);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        var transform = new ScreenSpaceCoordinateTransform(400, 300);
+
+        using (manager.BeginRenderScope())
+        {
+            var detached = manager.DetachInformationObject();
+            Assert.Same(info, detached);
+            manager.RetireDetachedObject(detached);
+
+            // While RenderScope is still active, rendering must NOT throw ObjectDisposedException
+            var exDuringScope = Record.Exception(() => info.Render(canvas, transform));
+            Assert.Null(exDuringScope);
+        }
+
+        // After RenderScope exits, NativeResourceGate cleanly guards late calls without throwing
+        var exAfterScope = Record.Exception(() => info.Render(canvas, transform));
+        Assert.Null(exAfterScope);
+    }
+
+    [Fact]
+    public void ChartInteractionController_InformationPlacement_ExtractsClickedBarTimestamp_EvenWhenPinned()
+    {
+        var candles = new List<CoreCandleData>();
+        for (int i = 0; i < 10; i++)
+        {
+            decimal close = 100m + i * 10m;
+            candles.Add(new CoreCandleData(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(i), close, close + 5m, close - 5m, close, 1000));
+        }
+
+        var viewModel = new ChartViewModel
+        {
+            Candles = candles,
+            CurrentTool = DrawingTool.Information
+        };
+        var controller = new ChartInteractionController(new MagnetSnapService(), new DialogService(), new SmartGuideService());
+        var transform = new LinearCoordinateTransform(
+            candles[0].Timestamp,
+            candles[^1].Timestamp,
+            0m,
+            300m,
+            1000,
+            600);
+
+        // Click near right edge (last candle), NOT first candle
+        var clickPos = new global::Avalonia.Point(950, 200);
+        bool handled = controller.HandlePointerPressed(clickPos, clickPos, viewModel, transform, KeyModifiers.None, 1);
+
+        Assert.True(handled);
+        var infoObj = viewModel.ObjectManager.InformationObject;
+        Assert.NotNull(infoObj);
+        Assert.True(infoObj!.IsPinnedToChart);
+        Assert.NotNull(infoObj.Snapshot);
+        Assert.Equal(candles[^1].Timestamp, infoObj.Snapshot!.Timestamp);
     }
 }

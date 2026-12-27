@@ -36,7 +36,7 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             LayerId = layerId;
             IsLayerVisible = isLayerVisible;
             IsLayerEditLocked = isLayerEditLocked;
-            IsScreenSpace = isScreenSpace;
+            IsScreenSpace = isScreenSpace || obj.IsPinnedToChart;
         }
     }
 
@@ -260,9 +260,12 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             ref readonly var entry = ref entries[i];
             if (entry.IsLayerVisible && entry.Object.IsVisible)
             {
-                var effectiveTransform = (entry.IsScreenSpace && screenSpaceTransform != null) ? screenSpaceTransform : transform;
+                var visible = entry.Group != null ? entry.Object : PinnedDrawingProjection.Resolve(entry.Object, entry.IsScreenSpace);
+                if (visible == null) continue;
+                var effectiveTransform = entry.IsScreenSpace && ReferenceEquals(visible, entry.Object) && screenSpaceTransform != null
+                    ? screenSpaceTransform : transform;
                 if(entry.Group is {} group)group.Render(canvas,entry.Object,transform);
-                else entry.Object.Render(canvas, effectiveTransform);
+                else visible.Render(canvas, effectiveTransform);
             }
         }
     }
@@ -291,8 +294,11 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             ref readonly var entry = ref entries[i];
             if (entry.IsLayerVisible && entry.Object.IsVisible)
             {
-                var effectiveTransform = (entry.IsScreenSpace && screenSpaceTransform != null) ? screenSpaceTransform : transform;
-                if (entry.Group?.Hit(entry.Object,localPoint,transform,tolerance) ?? entry.Object.HitTest(localPoint, effectiveTransform, tolerance))
+                var visible = entry.Group != null ? entry.Object : PinnedDrawingProjection.Resolve(entry.Object, entry.IsScreenSpace);
+                if (visible == null) continue;
+                var effectiveTransform = entry.IsScreenSpace && ReferenceEquals(visible, entry.Object) && screenSpaceTransform != null
+                    ? screenSpaceTransform : transform;
+                if (entry.Group?.Hit(entry.Object,localPoint,transform,tolerance) ?? visible.HitTest(localPoint, effectiveTransform, tolerance))
                 {
                     return entry.PersistentObjectId;
                 }
@@ -332,8 +338,11 @@ public sealed class LayeredDrawingScene : IRenderSceneRetirementListener
             ref readonly var entry = ref entries[i];
             if (entry.IsLayerVisible && entry.Object.IsVisible)
             {
-                var effectiveTransform = (entry.IsScreenSpace && screenSpaceTransform != null) ? screenSpaceTransform : transform;
-                if (entry.Group?.Hit(entry.Object,localPoint,transform,tolerance) ?? entry.Object.HitTest(localPoint, effectiveTransform, tolerance))
+                var visible = entry.Group != null ? entry.Object : PinnedDrawingProjection.Resolve(entry.Object, entry.IsScreenSpace);
+                if (visible == null) continue;
+                var effectiveTransform = entry.IsScreenSpace && ReferenceEquals(visible, entry.Object) && screenSpaceTransform != null
+                    ? screenSpaceTransform : transform;
+                if (entry.Group?.Hit(entry.Object,localPoint,transform,tolerance) ?? visible.HitTest(localPoint, effectiveTransform, tolerance))
                 {
                     // Top-most hit object reached
                     if (entry.Object.IsLocked || entry.IsLayerEditLocked)

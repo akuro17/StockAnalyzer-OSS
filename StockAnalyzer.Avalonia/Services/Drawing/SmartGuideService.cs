@@ -84,7 +84,9 @@ public class SmartGuideService : ISmartGuideService
             if (target == null || target.Id == draggedObject.Id || !target.IsVisible || target.IsLocked)
                 continue;
 
-            var aabb = ComputeTargetAabb(target, transform);
+            var visible = PinnedDrawingProjection.Resolve(target);
+            if (visible == null || (ReferenceEquals(visible, target) && (DrawingPinPolicy.IsViewport(target) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(target)))) continue;
+            var aabb = ComputeTargetAabb(visible, transform);
 
             // Evaluate X-Axis snapping
             if (aabb.HasX)
@@ -207,7 +209,9 @@ public class SmartGuideService : ISmartGuideService
             if (target == null || target.Id == draggedObject.Id || !target.IsVisible || target.IsLocked)
                 continue;
 
-            var aabb = ComputeTargetAabb(target, transform);
+            var visible = PinnedDrawingProjection.Resolve(target);
+            if (visible == null || (ReferenceEquals(visible, target) && (DrawingPinPolicy.IsViewport(target) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(target)))) continue;
+            var aabb = ComputeTargetAabb(visible, transform);
 
             // Evaluate X-Axis snapping
             if (aabb.HasX)

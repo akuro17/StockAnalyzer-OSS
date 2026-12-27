@@ -418,6 +418,115 @@ public class IndicatorSettingsDialogViewModelTests : IDisposable
         Assert.Equal("Simple Moving Average (20)", vm.LibraryIndicatorPreviewName);
     }
 
+    [Theory]
+    [InlineData(true, "en")]
+    [InlineData(true, "ja")]
+    [InlineData(false, "en")]
+    [InlineData(false, "ja")]
+    public async Task UserDefaultCommands_LegacyConflict_KeepDefaultsAndEditsAndShowOnlyTheReason(bool save, string language)
+    {
+        var service = new Mock<IIndicatorUserDefaultService>();
+        service.Setup(s => s.LoadUserDefaults()).Returns(new Dictionary<IndicatorType, CoreIndicatorSettings>
+        {
+            [IndicatorType.SMA] = CreateSmaSettings("saved", 42)
+        });
+        var conflict = Assert.Throws<InvalidOperationException>(() => DefaultCoreIndicatorSettings.AutoHeal(
+            new CoreIndicatorSettings { TypeEnum = IndicatorType.Rectangle, ParameterObject = new CoreCupHandleParameter() }));
+        service.Setup(s => s.SaveUserDefaultAsync(It.IsAny<CoreIndicatorSettings>())).ThrowsAsync(conflict);
+        service.Setup(s => s.ResetToSystemDefaultAsync(IndicatorType.SMA)).ThrowsAsync(conflict);
+
+        var locale = LocalizationManager.Instance;
+        var previousLanguage = locale.CurrentLanguage;
+        try
+        {
+            locale.Initialize(language);
+            var vm = CreateViewModel(service.Object);
+            vm.IsLibraryMode = true;
+            var sma = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.SMA);
+            vm.SelectedCatalogItem = sma;
+            var editor = vm.SelectedLibraryIndicatorSettings!;
+            Assert.IsType<CoreSmaParameter>(editor.ParameterObject).Period = 99;
+            var preview = vm.LibraryIndicatorPreviewName;
+
+            await (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null);
+
+            Assert.Same(editor, vm.SelectedLibraryIndicatorSettings);
+            Assert.Equal(99, Assert.IsType<CoreSmaParameter>(editor.ParameterObject).Period);
+            Assert.Equal(preview, vm.LibraryIndicatorPreviewName);
+            vm.SelectedCatalogItem = null;
+            vm.SelectedCatalogItem = sma;
+            Assert.Equal(42, Assert.IsType<CoreSmaParameter>(vm.SelectedLibraryIndicatorSettings!.ParameterObject).Period);
+            Assert.True(locale.TryGet("Msg_IndicatorDefaultLegacyConflict", out var reason));
+            Assert.False(string.IsNullOrWhiteSpace(reason));
+            var toast = Mock.Get(vm.ToastService);
+            toast.Verify(t => t.ShowNotification(reason!), Times.Once);
+            toast.VerifyNoOtherCalls();
+        }
+        finally
+        {
+            locale.Initialize(previousLanguage);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UserDefaultCommands_SuccessAfterSelectionChange_CommitOnlyOriginalDefault(bool save)
+    {
+        var service = new Mock<IIndicatorUserDefaultService>();
+        service.Setup(s => s.LoadUserDefaults()).Returns(new Dictionary<IndicatorType, CoreIndicatorSettings>
+        {
+            [IndicatorType.SMA] = CreateSmaSettings("saved", 42)
+        });
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Setup(s => s.SaveUserDefaultAsync(It.Is<CoreIndicatorSettings>(v => v.TypeEnum == IndicatorType.SMA)))
+            .Returns(completion.Task);
+        service.Setup(s => s.ResetToSystemDefaultAsync(IndicatorType.SMA)).Returns(completion.Task);
+        var vm = CreateViewModel(service.Object);
+        vm.IsLibraryMode = true;
+        vm.SelectedCatalogItem = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.SMA);
+        Assert.IsType<CoreSmaParameter>(vm.SelectedLibraryIndicatorSettings!.ParameterObject).Period = 99;
+        var originalName = vm.LibraryIndicatorPreviewName;
+
+        var pending = (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null);
+        var whilePending = vm.GetEffectiveDefaultSettings(IndicatorType.SMA);
+        vm.SelectedCatalogItem = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.EMA);
+        var current = vm.SelectedLibraryIndicatorSettings!;
+        Assert.IsType<CoreEmaParameter>(current.ParameterObject).Period = 71;
+        var currentName = vm.LibraryIndicatorPreviewName;
+        completion.SetResult();
+        await pending;
+
+        Assert.Equal(42, Assert.IsType<CoreSmaParameter>(whilePending.ParameterObject).Period);
+        Assert.Equal(save ? 99 : 20, Assert.IsType<CoreSmaParameter>(vm.GetEffectiveDefaultSettings(IndicatorType.SMA).ParameterObject).Period);
+        Assert.Same(current, vm.SelectedLibraryIndicatorSettings);
+        Assert.Equal(71, Assert.IsType<CoreEmaParameter>(current.ParameterObject).Period);
+        Assert.Equal(currentName, vm.LibraryIndicatorPreviewName);
+        var success = save ? $"{originalName} {LocalizationManager.Instance["Msg_SavedAsDefault"]}" :
+            LocalizationManager.Instance["Msg_ResetToSystemDefault"];
+        var toast = Mock.Get(vm.ToastService);
+        toast.Verify(t => t.ShowNotification(success), Times.Once);
+        toast.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UserDefaultCommands_UntaggedInvalidOperation_StillPropagates(bool save)
+    {
+        var service = new Mock<IIndicatorUserDefaultService>();
+        var error = new InvalidOperationException("Unrelated persistence failure.");
+        service.Setup(s => s.SaveUserDefaultAsync(It.IsAny<CoreIndicatorSettings>())).ThrowsAsync(error);
+        service.Setup(s => s.ResetToSystemDefaultAsync(IndicatorType.SMA)).ThrowsAsync(error);
+        var vm = CreateViewModel(service.Object);
+        vm.IsLibraryMode = true;
+        vm.SelectedCatalogItem = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.SMA);
+
+        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(
+            () => (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null)));
+        Mock.Get(vm.ToastService).VerifyNoOtherCalls();
+    }
+
     [Fact]
     public void ClearCategoryFilterCommand_AfterSelectTemplates_RestoresAllCategoriesAndResetsTemplateCategory()
     {
@@ -829,5 +938,49 @@ public class IndicatorSettingsDialogViewModelTests : IDisposable
         Assert.Single(vm.SubWindowIndicators);
         Assert.Equal(IndicatorType.SkewnessKurtosis, vm.SubWindowIndicators[0].TypeEnum);
         Assert.IsType<CoreSkewnessKurtosisParameter>(vm.SubWindowIndicators[0].ParameterObject);
+    }
+
+    [Fact]
+    public void BuildCatalog_HidesLegacyBoundaryBreakout_WhileShowingAllSevenSplitIndicatorsAndSupportingLegacyWorkspaces()
+    {
+        var vm = CreateViewModel();
+
+        Assert.DoesNotContain(vm.AllCatalogItems, i => i.Type == IndicatorType.BoundaryBreakout);
+        foreach (IndicatorType splitType in StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes)
+        {
+            Assert.Contains(vm.AllCatalogItems, i => i.Type == splitType && i.Category == CoreIndicatorCategory.PatternRecognition);
+        }
+
+        var legacy = DefaultCoreIndicatorSettings.GetDefault().Single(s => s.TypeEnum == IndicatorType.BoundaryBreakout).Clone();
+        legacy.Id = "legacy-boundary-breakout";
+        legacy.IsEnabled = true;
+
+        vm.Initialize(new[] { legacy });
+
+        Assert.Single(vm.SubWindowIndicators);
+        Assert.Equal(IndicatorType.BoundaryBreakout, vm.SubWindowIndicators[0].TypeEnum);
+        Assert.IsType<CoreBoundaryBreakoutParameter>(vm.SubWindowIndicators[0].ParameterObject);
+    }
+
+    [Fact]
+    public void BuildCatalog_ExcludesDeregisteredOhlcvIndicators_WithoutDeletingSourceTypes()
+    {
+        var vm = CreateViewModel();
+
+        IndicatorType[] deregistered =
+        [
+            IndicatorType.IchimokuProjections,
+            IndicatorType.FibonacciMap,
+            IndicatorType.FailedSwingZone,
+            IndicatorType.GannMap,
+            IndicatorType.LiquidityMap,
+        ];
+
+        foreach (IndicatorType type in deregistered)
+        {
+            Assert.False(IndicatorFactory.IsRegisteredStatic(type));
+            Assert.DoesNotContain(DefaultCoreIndicatorSettings.GetDefault(), s => s.TypeEnum == type);
+            Assert.DoesNotContain(vm.AllCatalogItems, i => i.Type == type);
+        }
     }
 }

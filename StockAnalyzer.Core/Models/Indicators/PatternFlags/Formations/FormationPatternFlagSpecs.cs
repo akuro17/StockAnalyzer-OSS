@@ -16,6 +16,11 @@ internal static class FormationPatternFlagSpecs
         typeof(CoreTripleReversalParameter), BullishSeries: nameof(CoreTripleReversalIndicator.BullishTripleReversal),
         BearishSeries: nameof(CoreTripleReversalIndicator.BearishTripleReversal));
 
+    internal static PatternFlagSpec CupHandle() => new(IndicatorType.CupHandle,
+        CoreIndicatorCategory.PatternRecognition, CoreCupHandleParameter.MinBars,
+        PatternFlagEvaluationModel.FullSeries, HasDirection: false, IndicatorDefaultConstants.PatternRecognitionFlagColor,
+        typeof(CoreCupHandleParameter));
+
     internal static PatternFlagSpec[] CreateSpecs() => new[]
     {
         new PatternFlagSpec(IndicatorType.PatternHeadAndShoulders, CoreIndicatorCategory.PatternRecognition, PatternSpecConstants.FormationMinBars, PatternFlagEvaluationModel.FullSeries, HasDirection: true,

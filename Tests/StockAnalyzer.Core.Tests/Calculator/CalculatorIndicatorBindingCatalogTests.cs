@@ -61,8 +61,8 @@ public sealed class CalculatorIndicatorBindingCatalogTests
         Assert.Equal(
             DslIndicatorBindingCatalog.Rows.Select(r => r.FunctionName),
             DslIndicatorBindingCatalog.FunctionInfos.Select(f => f.Name));
-        // DSL v12 (29 functions) + DSL v13 (12 functions) appended after ExtendedFunctionInfos.
-        Assert.Equal(796 + DslIndicatorBindingCatalog.ExtendedFunctionInfos.Count + 41, functions.Count);
+        // DSL v12 (29 functions) + DSL v13 (12 functions) + DSL v14 (28 functions) appended after ExtendedFunctionInfos.
+        Assert.Equal(796 + DslIndicatorBindingCatalog.ExtendedFunctionInfos.Count + 69, functions.Count);
     }
 
     [Fact]

@@ -16,7 +16,7 @@ namespace StockAnalyzer.Avalonia.Drawing;
 /// Two-point vertical-range distribution drawing tool displaying a histogram, optional Gaussian KDE,
 /// fitted continuous reference PDF, and empirical moment overlay (<c>N</c>, Skewness, Excess Kurtosis).
 /// </summary>
-public sealed class DistributionRangeObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public sealed class DistributionRangeObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool
 {
     public const float DefaultPlotHeightRatio = 0.45f;
     public const double MinPlotHeightRatio = 0.15;
@@ -126,12 +126,112 @@ public sealed class DistributionRangeObject : IChartObject, IDisposable, IDrawin
     [JsonIgnore]
     public SKColor SkiaColor => ToSkColor(Color);
 
+    internal void ClearProjectedResultForEmptyRange()
+    {
+        lock (_gate.SyncRoot)
+        {
+            LockRange = false;
+            _pendingRangeBars = null;
+            _lastCandles = null;
+            _rangeBars = 0;
+            _cachedResult = DistributionRangeResult.Empty;
+            _cachedValues = Array.Empty<DrawingCalculatedValue>();
+            _cachedLabelLines = Array.Empty<string>();
+            _cachedParameters = BuildParameters();
+            _cachedColor = new IndicatorColor(Color.A, Color.R, Color.G, Color.B);
+            _cachedP1 = Points.Count >= 1 ? Points[0].ToAnchor() : default;
+            _cachedP2 = Points.Count >= 2 ? Points[1].ToAnchor() : default;
+            _hasCalculated = true;
+        }
+    }
+
+    void StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool.ClearProjectedResultForEmptyRange() => ClearProjectedResultForEmptyRange();
+
+    internal bool RecalculateRange(IReadOnlyList<CoreCandleData> candles, DateTime rangeStart, DateTime rangeEnd)
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (_gate.IsDisposed || Points.Count < 2 || candles == null || candles.Count == 0 || rangeStart > rangeEnd)
+            {
+                ClearProjectedResultForEmptyRange();
+                return false;
+            }
+
+            LockRange = false;
+            _pendingRangeBars = null;
+            _lastCandles = null;
+            DistributionRangeParameters parameters = BuildParameters();
+            var indColor = new IndicatorColor(Color.A, Color.R, Color.G, Color.B);
+
+            _rangeBars = CountBarsInRange(candles, rangeStart, rangeEnd);
+            DistributionRangeResult result = DistributionRangeCalculator.Calculate(candles, rangeStart, rangeEnd, parameters);
+
+            _cachedResult = result;
+            _cachedParameters = parameters;
+            _cachedP1 = Points[0].ToAnchor();
+            _cachedP2 = Points[1].ToAnchor();
+            _cachedColor = indColor;
+            _hasCalculated = true;
+            _cachedValues = DistributionRangeValues.FromResult(result, parameters, indColor);
+            _cachedLabelLines = BuildLabelLines(result, parameters);
+            return result.Bins.Count > 0;
+        }
+    }
+
+    internal void SuspendLockRangeForProjection()
+    {
+        LockRange = false;
+        _pendingRangeBars = null;
+    }
+
+    void StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool.ApplyPendingRangeBarsSnap(IReadOnlyList<CoreCandleData> candles)
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.IsDisposed && _pendingRangeBars is int targetBars && targetBars > 0 && Points.Count >= 2 && candles is { Count: > 0 })
+            {
+                _pendingRangeBars = null;
+                AdjustRightPointToBars(targetBars, candles);
+            }
+        }
+    }
+
+    void StockAnalyzer.Avalonia.Drawing.IMainVisibleStartTrackable.ClearDerivedState()
+    {
+        lock (_gate.SyncRoot)
+        {
+            _cachedResult = DistributionRangeResult.Empty;
+            _cachedValues = Array.Empty<DrawingCalculatedValue>();
+            _cachedLabelLines = Array.Empty<string>();
+            _lastCandles = null;
+            _rangeBars = 0;
+            _hasCalculated = false;
+        }
+    }
+
     private static SKColor ToSkColor(Color c) => new(c.R, c.G, c.B, c.A);
 
     [JsonIgnore]
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; }
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
+    private int _mainVisibleStartBarOffset;
+
+    [System.ComponentModel.Browsable(false)]
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool TrackMainVisibleStart { get; set; } = false;
+    [System.ComponentModel.Browsable(false)]
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget MainVisibleStartEndTarget { get; set; } = StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary;
+    [System.ComponentModel.Browsable(false)]
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public int MainVisibleStartBarOffset
+    {
+        get => _mainVisibleStartBarOffset;
+        set => _mainVisibleStartBarOffset = StockAnalyzer.Core.Drawing.DrawingStoredOptions.ClampMainVisibleStartBarOffset(value);
+    }
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; }
     public int Priority { get; set; }
@@ -612,7 +712,7 @@ public sealed class DistributionRangeObject : IChartObject, IDisposable, IDrawin
     {
         lock (_gate.SyncRoot)
         {
-            if (_gate.IsDisposed || Points.Count < 2 || _lastCandles == null)
+            if (_gate.IsDisposed || Points.Count < 2)
             {
                 return Array.Empty<DrawingCalculatedValue>();
             }
@@ -628,6 +728,11 @@ public sealed class DistributionRangeObject : IChartObject, IDisposable, IDrawin
                 || color != _cachedColor
                 || !Equals(parameters, _cachedParameters))
             {
+                if (_lastCandles == null)
+                {
+                    return Array.Empty<DrawingCalculatedValue>();
+                }
+
                 RecomputeWithCandleListLocked(_lastCandles);
             }
 

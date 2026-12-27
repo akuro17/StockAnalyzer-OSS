@@ -135,7 +135,8 @@ internal static class SavedObjectRenderContract
                 var reason = !layer.IsVisible ? SavedObjectOmissionReason.HiddenLayer
                     : !DrawingStoredOptions.IsVisible(item.StyleAndParameters) ? SavedObjectOmissionReason.HiddenObject
                     : !request.VisiblePanels.Contains(item.Panel) ? SavedObjectOmissionReason.PanelNotVisible
-                    : layer.IsScreenSpace || item.Panel.Kind != PanelKind.Main || item.CoordinateKind != DrawingCoordinateKind.UtcTime
+                    : layer.IsScreenSpace || DrawingStoredOptions.IsPinnedToChart(item.StyleAndParameters)
+                        || item.Panel.Kind != PanelKind.Main || item.CoordinateKind != DrawingCoordinateKind.UtcTime
                         || request.AxisKind != ChartRenderAxisKind.Time ? SavedObjectOmissionReason.UnsupportedCoordinateDomain
                     : entry.Drawing is null ? SavedObjectOmissionReason.UnsupportedType
                     : (SavedObjectOmissionReason?)null;

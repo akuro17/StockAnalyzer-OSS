@@ -1,181 +1,116 @@
 using System;
-using Avalonia;
+using System.Collections.Generic;
 using SkiaSharp;
-using StockAnalyzer.Avalonia.Common;
-using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Drawing.Objects;
+using Sample = StockAnalyzer.Core.Models.Point;
 
 namespace StockAnalyzer.Avalonia.Drawing.Renderers;
 
-public class SsaMultiComponentRenderer
+public class SsaMultiComponentRenderer : IDisposable
 {
-    private static readonly float[] DashEffect = new float[] { 4, 4 };
+    private static readonly SKPathEffect CompositeDash = SKPathEffect.CreateDash([4f, 4f], 0);
+    private readonly NativeResourceGate _gate = new();
+    private readonly SKPaint _background = new() { IsAntialias = true };
+    private readonly SKPaint _noise = new() { IsAntialias = true };
+    private readonly SKPaint _composite = new() { Style = SKPaintStyle.Stroke, IsAntialias = true, StrokeWidth = 1.2f, PathEffect = CompositeDash };
+    private readonly SKPaint _cycle = new() { Style = SKPaintStyle.Stroke, IsAntialias = true, StrokeWidth = 1.8f };
+    private readonly SKPaint _trend = new() { Style = SKPaintStyle.Stroke, IsAntialias = true, StrokeWidth = 2.5f };
+    private readonly SKPaint _bounds = new() { Style = SKPaintStyle.Stroke, IsAntialias = false };
+    private readonly SKPath _bandPath = new(), _compositePath = new(), _cyclePath = new(), _trendPath = new();
+
+    private void RewindPaths()
+    {
+        _bandPath.Rewind(); _compositePath.Rewind(); _cyclePath.Rewind(); _trendPath.Rewind();
+    }
 
     public void InvalidateCache()
     {
-        // Reserved for SKPath cache invalidation if cached paths are retained
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.IsDisposed) RewindPaths();
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate.SyncRoot)
+        {
+            if (!_gate.TryMarkDisposed()) return;
+            _background.Dispose(); _noise.Dispose(); _composite.Dispose(); _cycle.Dispose(); _trend.Dispose(); _bounds.Dispose();
+            _bandPath.Dispose(); _compositePath.Dispose(); _cyclePath.Dispose(); _trendPath.Dispose();
+        }
     }
 
     public void Render(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
     {
-        if (obj is not SsaMultiComponentObject ssaObj || ssaObj.Points.Count < 2) return;
-
-        var p1 = transform.ChartToScreen(ssaObj.Points[0]);
-        var p2 = transform.ChartToScreen(ssaObj.Points[1]);
-
-        var clip = canvas.LocalClipBounds;
-        float x1 = (float)p1.X;
-        float x2 = (float)p2.X;
-        float left = Math.Min(x1, x2);
-        float right = Math.Max(x1, x2);
-
-        var activeColor = ssaObj.SkiaColor;
-
-        // 1. Z=1 (Bottom): Draw Selection Range Background Band
-        var bandRect = new SKRect(left, clip.Top, right, clip.Bottom);
-        using (var bgPaint = new SKPaint
+        lock (_gate.SyncRoot)
         {
-            Color = ssaObj.SkiaFillColor.WithAlpha((byte)(255 * ssaObj.FillOpacity / 100.0)),
-            Style = SKPaintStyle.Fill,
-            IsAntialias = true
-        })
-        {
-            canvas.DrawRect(bandRect, bgPaint);
-        }
+            if (_gate.IsDisposed || obj is not SsaMultiComponentObject s || s.Points.Count < 2) return;
+            RewindPaths();
+            float x1 = (float)transform.ChartToScreen(s.Points[0]).X;
+            float x2 = (float)transform.ChartToScreen(s.Points[1]).X;
+            var clip = canvas.LocalClipBounds;
+            _background.Color = s.SkiaFillColor.WithAlpha((byte)(255 * s.FillOpacity / 100.0));
+            canvas.DrawRect(new SKRect(Math.Min(x1, x2), clip.Top, Math.Max(x1, x2), clip.Bottom), _background);
 
-        // 2. Z=1 (Bottom): Layer 4 Residual Noise Envelope (Filled Fan)
-        if (ssaObj.ShowNoiseBand &&
-            ssaObj.UpperNoiseBandPath != null && ssaObj.UpperNoiseBandPath.Count > 1 &&
-            ssaObj.LowerNoiseBandPath != null && ssaObj.LowerNoiseBandPath.Count > 1)
-        {
-            using var bandPath = new SKPath();
-            var firstUpper = ssaObj.UpperNoiseBandPath[0];
-            var startScreen = transform.ChartToScreen(new ChartPoint(new DateTime((long)firstUpper.X), (decimal)firstUpper.Y));
-            bandPath.MoveTo((float)startScreen.X, (float)startScreen.Y);
-
-            for (int i = 1; i < ssaObj.UpperNoiseBandPath.Count; i++)
+            if (s.ShowNoiseBand && s.UpperNoiseBandPath is { Count: > 1 } upper && s.LowerNoiseBandPath is { Count: > 1 } lower)
             {
-                var pt = ssaObj.UpperNoiseBandPath[i];
-                var sPt = transform.ChartToScreen(new ChartPoint(new DateTime((long)pt.X), (decimal)pt.Y));
-                bandPath.LineTo((float)sPt.X, (float)sPt.Y);
+                SsaRenderPath.AppendLine(_bandPath, upper, transform);
+                for (int i = lower.Count - 1; i >= 0; i--)
+                    _bandPath.LineTo(SsaRenderPath.Screen(lower[i], transform));
+                _bandPath.Close();
+                var c = s.NoiseBandColor;
+                _noise.Color = new SKColor(c.R, c.G, c.B, 63);
+                canvas.DrawPath(_bandPath, _noise);
+            }
+            if (s.ShowCompositeLayer && s.CompositePath is { Count: > 1 } composite)
+            {
+                var c = s.CompositeColor;
+                _composite.Color = new SKColor(c.R, c.G, c.B, 220);
+                SsaRenderPath.AppendLine(_compositePath, composite, transform);
+                canvas.DrawPath(_compositePath, _composite);
+            }
+            if (s.ShowPrimaryCycleLayer && s.PrimaryCyclePath is { Count: > 1 } cycle)
+            {
+                var c = s.PrimaryCycleColor;
+                _cycle.Color = new SKColor(c.R, c.G, c.B, 230);
+                SsaRenderPath.AppendLine(_cyclePath, cycle, transform);
+                canvas.DrawPath(_cyclePath, _cycle);
+            }
+            if (s.ShowTrendLayer && s.TrendPath is { Count: > 1 } trend)
+            {
+                var c = s.TrendColor;
+                _trend.Color = new SKColor(c.R, c.G, c.B);
+                SsaRenderPath.AppendLine(_trendPath, trend, transform);
+                canvas.DrawPath(_trendPath, _trend);
             }
 
-            for (int i = ssaObj.LowerNoiseBandPath.Count - 1; i >= 0; i--)
+            _bounds.Color = isSelected ? s.SkiaColor : s.SkiaColor.WithAlpha(180);
+            _bounds.StrokeWidth = isSelected ? (float)s.Thickness + 1 : (float)s.Thickness;
+            canvas.DrawLine(x1, clip.Top, x1, clip.Bottom, _bounds);
+            canvas.DrawLine(x2, clip.Top, x2, clip.Bottom, _bounds);
+            if (isSelected)
             {
-                var pt = ssaObj.LowerNoiseBandPath[i];
-                var sPt = transform.ChartToScreen(new ChartPoint(new DateTime((long)pt.X), (decimal)pt.Y));
-                bandPath.LineTo((float)sPt.X, (float)sPt.Y);
+                SelectionHandleRenderer.Draw(canvas, new global::Avalonia.Point(x1, clip.MidY), s.AnchorPointIndex == 0 ? DrawingThemeContext.AnchorPointColor : (SKColor?)null);
+                SelectionHandleRenderer.Draw(canvas, new global::Avalonia.Point(x2, clip.MidY), s.AnchorPointIndex == 1 ? DrawingThemeContext.AnchorPointColor : (SKColor?)null);
             }
-            bandPath.Close();
-
-            var noiseColor = new SKColor(ssaObj.NoiseBandColor.R, ssaObj.NoiseBandColor.G, ssaObj.NoiseBandColor.B);
-            using var fanPaint = new SKPaint
-            {
-                Color = noiseColor.WithAlpha((byte)(255 * 0.25)),
-                Style = SKPaintStyle.Fill,
-                IsAntialias = true
-            };
-            canvas.DrawPath(bandPath, fanPaint);
         }
+    }
+}
 
-        // 3. Z=2: Layer 3 Composite Reconstructed (Dashed Line)
-        if (ssaObj.ShowCompositeLayer && ssaObj.CompositePath != null && ssaObj.CompositePath.Count > 1)
-        {
-            var compColor = new SKColor(ssaObj.CompositeColor.R, ssaObj.CompositeColor.G, ssaObj.CompositeColor.B);
-            using var pathEffect = SKPathEffect.CreateDash(DashEffect, 0);
-            using var compPaint = new SKPaint
-            {
-                Color = compColor.WithAlpha(220),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.2f,
-                PathEffect = pathEffect,
-                IsAntialias = true
-            };
+// Both SSA drawings store samples as ticks/price. All paths use the same chart transform and float narrowing.
+internal static class SsaRenderPath
+{
+    internal static SKPoint Screen(Sample sample, ICoordinateTransform transform)
+    {
+        var p = transform.ChartToScreen(new ChartPoint(new DateTime((long)sample.X), (decimal)sample.Y));
+        return new SKPoint((float)p.X, (float)p.Y);
+    }
 
-            using var compPath = new SKPath();
-            var first = ssaObj.CompositePath[0];
-            var sStart = transform.ChartToScreen(new ChartPoint(new DateTime((long)first.X), (decimal)first.Y));
-            compPath.MoveTo((float)sStart.X, (float)sStart.Y);
-
-            for (int i = 1; i < ssaObj.CompositePath.Count; i++)
-            {
-                var pt = ssaObj.CompositePath[i];
-                var sPt = transform.ChartToScreen(new ChartPoint(new DateTime((long)pt.X), (decimal)pt.Y));
-                compPath.LineTo((float)sPt.X, (float)sPt.Y);
-            }
-            canvas.DrawPath(compPath, compPaint);
-        }
-
-        // 4. Z=3: Layer 2 Primary Cycle Oscillation (Solid Line)
-        if (ssaObj.ShowPrimaryCycleLayer && ssaObj.PrimaryCyclePath != null && ssaObj.PrimaryCyclePath.Count > 1)
-        {
-            var cycleColor = new SKColor(ssaObj.PrimaryCycleColor.R, ssaObj.PrimaryCycleColor.G, ssaObj.PrimaryCycleColor.B);
-            using var cyclePaint = new SKPaint
-            {
-                Color = cycleColor.WithAlpha(230),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.8f,
-                IsAntialias = true
-            };
-
-            using var cyclePath = new SKPath();
-            var first = ssaObj.PrimaryCyclePath[0];
-            var sStart = transform.ChartToScreen(new ChartPoint(new DateTime((long)first.X), (decimal)first.Y));
-            cyclePath.MoveTo((float)sStart.X, (float)sStart.Y);
-
-            for (int i = 1; i < ssaObj.PrimaryCyclePath.Count; i++)
-            {
-                var pt = ssaObj.PrimaryCyclePath[i];
-                var sPt = transform.ChartToScreen(new ChartPoint(new DateTime((long)pt.X), (decimal)pt.Y));
-                cyclePath.LineTo((float)sPt.X, (float)sPt.Y);
-            }
-            canvas.DrawPath(cyclePath, cyclePaint);
-        }
-
-        // 5. Z=4: Layer 1 Trend Baseline (Bold Solid Line)
-        if (ssaObj.ShowTrendLayer && ssaObj.TrendPath != null && ssaObj.TrendPath.Count > 1)
-        {
-            var trendColor = new SKColor(ssaObj.TrendColor.R, ssaObj.TrendColor.G, ssaObj.TrendColor.B);
-            using var trendPaint = new SKPaint
-            {
-                Color = trendColor,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 2.5f,
-                IsAntialias = true
-            };
-
-            using var trendPath = new SKPath();
-            var first = ssaObj.TrendPath[0];
-            var sStart = transform.ChartToScreen(new ChartPoint(new DateTime((long)first.X), (decimal)first.Y));
-            trendPath.MoveTo((float)sStart.X, (float)sStart.Y);
-
-            for (int i = 1; i < ssaObj.TrendPath.Count; i++)
-            {
-                var pt = ssaObj.TrendPath[i];
-                var sPt = transform.ChartToScreen(new ChartPoint(new DateTime((long)pt.X), (decimal)pt.Y));
-                trendPath.LineTo((float)sPt.X, (float)sPt.Y);
-            }
-            canvas.DrawPath(trendPath, trendPaint);
-        }
-
-        // 6. Z=5 (Top): Boundary Lines & Selection Handles
-        using (var linePaint = new SKPaint
-        {
-            Color = isSelected ? activeColor : activeColor.WithAlpha(180),
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = isSelected ? (float)ssaObj.Thickness + 1 : (float)ssaObj.Thickness,
-            IsAntialias = false
-        })
-        {
-            canvas.DrawLine(x1, clip.Top, x1, clip.Bottom, linePaint);
-            canvas.DrawLine(x2, clip.Top, x2, clip.Bottom, linePaint);
-        }
-
-        if (isSelected)
-        {
-            float midY = clip.MidY;
-            SelectionHandleRenderer.Draw(canvas, new global::Avalonia.Point(x1, midY), ssaObj.AnchorPointIndex == 0 ? DrawingThemeContext.AnchorPointColor : (SKColor?)null);
-            SelectionHandleRenderer.Draw(canvas, new global::Avalonia.Point(x2, midY), ssaObj.AnchorPointIndex == 1 ? DrawingThemeContext.AnchorPointColor : (SKColor?)null);
-        }
+    internal static void AppendLine(SKPath path, List<Sample> samples, ICoordinateTransform transform)
+    {
+        path.MoveTo(Screen(samples[0], transform));
+        for (int i = 1; i < samples.Count; i++)
+            path.LineTo(Screen(samples[i], transform));
     }
 }

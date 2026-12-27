@@ -15,7 +15,14 @@ namespace StockAnalyzer.Core.Services;
 /// Supports lazy loading, local aggregation (daily → weekly/monthly),
 /// and CancellationToken-based task cancellation for rapid timeframe switching.
 /// </summary>
-public class TimeFrameManager : ITimeFrameManager
+public interface ITimeFrameSourceCutoff
+{
+    Task<CandleBatchWithSourceCutoff> GetCandlesWithSourceCutoffAsync(string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken);
+}
+
+public readonly record struct CandleBatchWithSourceCutoff(IReadOnlyList<CandleData> Candles, DateTime? LastSourceDailyTimestamp);
+
+public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
 {
     // Upper bounds of the daily bars of one period (trading days are fewer), used to size the daily load for a weekly or monthly list.
     private const int DailyBarsPerWeekBound = 7;
@@ -70,9 +77,15 @@ public class TimeFrameManager : ITimeFrameManager
         int count = 200,
         CancellationToken cancellationToken = default)
     {
+        return (await GetCandlesWithSourceCutoffAsync(symbol, timeFrame, count, cancellationToken)).Candles;
+    }
+
+    public async Task<CandleBatchWithSourceCutoff> GetCandlesWithSourceCutoffAsync(
+        string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrEmpty(symbol))
         {
-            return Array.Empty<CandleData>();
+            return new(Array.Empty<CandleData>(), null);
         }
 
         SymbolLookupSnapshot? snapshot = SymbolLookupSnapshotScope.Current;
@@ -105,9 +118,9 @@ public class TimeFrameManager : ITimeFrameManager
         {
             cached.LastAccessed = DateTime.UtcNow;
             // Ensure we only return up to the requested count from the cache
-            return (count > 0 && cached.Data.Count > count)
+            return new((count > 0 && cached.Data.Count > count)
                 ? cached.Data.Skip(cached.Data.Count - count).ToList()
-                : cached.Data;
+                : cached.Data, cached.LastSourceDailyTimestamp);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -133,19 +146,22 @@ public class TimeFrameManager : ITimeFrameManager
                 // No daily list in the cache, or one too short for this count (for example loaded for a daily chart of 200 bars): load what is needed.
                 dailyData = await _dataService.LoadCandlesAsync(effectiveSymbol, TimeFrame.D1, dailyCount);
                 dailyComplete = dailyCount <= 0 || dailyData.Count < dailyCount;
-                StoreInCache(dailyKey, dailyData, dailyCount, dailyComplete);
+                StoreInCache(dailyKey, dailyData, dailyCount, dailyComplete, dailyData.Count > 0 ? dailyData[^1].Timestamp : null);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            var aggregated = TimeFrameAggregator.AggregateToPeriodStart(dailyData, timeFrame);
+            var periodBars = TimeFrameAggregator.AggregateWithMetadata(dailyData, timeFrame);
+            var aggregated = new CandleData[periodBars.Count];
+            for (int i = 0; i < aggregated.Length; i++) aggregated[i] = periodBars[i].Candle;
+            DateTime? cutoff = periodBars.Count == 0 ? null : periodBars[^1].LastTradingDay;
             // A period list built from a truncated daily list is only as long as that list allows.
-            StoreInCache(cacheKey, aggregated, dailyComplete ? count : Math.Min(count, aggregated.Count), dailyComplete);
+            StoreInCache(cacheKey, aggregated, dailyComplete ? count : Math.Min(count, aggregated.Length), dailyComplete, cutoff);
 
             // Ensure we only return up to the requested count
-            return (count > 0 && aggregated.Count > count)
-                ? aggregated.Skip(aggregated.Count - count).ToList()
-                : aggregated;
+            return new((count > 0 && aggregated.Length > count)
+                ? aggregated.Skip(aggregated.Length - count).ToList()
+                : aggregated, cutoff);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -155,12 +171,13 @@ public class TimeFrameManager : ITimeFrameManager
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        StoreInCache(cacheKey, data, count, count <= 0 || data.Count < count);
+        DateTime? dailyCutoff = timeFrame == TimeFrame.D1 && data.Count > 0 ? data[^1].Timestamp : null;
+        StoreInCache(cacheKey, data, count, count <= 0 || data.Count < count, dailyCutoff);
 
         // Ensure we only return up to the requested count (defensive check)
-        return (count > 0 && data.Count > count)
+        return new((count > 0 && data.Count > count)
             ? data.Skip(data.Count - count).ToList()
-            : data;
+            : data, dailyCutoff);
     }
 
     /// <inheritdoc />
@@ -259,9 +276,9 @@ public class TimeFrameManager : ITimeFrameManager
         return $"{symbol}:{timeFrame}";
     }
 
-    private void StoreInCache(string key, IReadOnlyList<CandleData> data, int requestedCount, bool complete)
+    private void StoreInCache(string key, IReadOnlyList<CandleData> data, int requestedCount, bool complete, DateTime? cutoff)
     {
-        var entry = new CacheEntry(data, requestedCount, complete);
+        var entry = new CacheEntry(data, requestedCount, complete, cutoff);
         _cache[key] = entry;
 
         // Evict oldest entries if cache exceeds max size
@@ -289,11 +306,14 @@ public class TimeFrameManager : ITimeFrameManager
         /// <summary>True when the list holds the whole stored history: it was asked for, or the source returned fewer bars than asked.</summary>
         public bool Complete { get; }
 
-        public CacheEntry(IReadOnlyList<CandleData> data, int requestedCount, bool complete)
+        public DateTime? LastSourceDailyTimestamp { get; }
+
+        public CacheEntry(IReadOnlyList<CandleData> data, int requestedCount, bool complete, DateTime? cutoff)
         {
             Data = data;
             RequestedCount = requestedCount;
             Complete = complete;
+            LastSourceDailyTimestamp = cutoff;
             LastAccessed = DateTime.UtcNow;
         }
 

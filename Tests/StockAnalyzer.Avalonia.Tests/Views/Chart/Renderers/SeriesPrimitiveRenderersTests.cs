@@ -1836,6 +1836,51 @@ public sealed class SeriesPrimitiveRenderersTests
         Assert.Equal(7,encountered.Count);
     }
 
+    [Theory]
+    [InlineData(IndicatorType.Rectangle, 1)]
+    [InlineData(IndicatorType.RisingWedge, 2)]
+    [InlineData(IndicatorType.FallingWedge, 3)]
+    [InlineData(IndicatorType.AscendingTriangle, 4)]
+    [InlineData(IndicatorType.DescendingTriangle, 5)]
+    [InlineData(IndicatorType.SymmetricTriangle, 6)]
+    [InlineData(IndicatorType.Pennant, 7)]
+    public void SplitBoundaryIndicators_PaintTwoColorBreakoutHistogramOnSymmetricRange_AndSuppressFormation(IndicatorType type, int shapeCode)
+    {
+        _ = shapeCode;
+        var indicator = Assert.IsAssignableFrom<StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase>(
+            IndicatorFactory.CreateStatic(type));
+        var setting = indicator.GetDefaultSettings();
+        setting.IsEnabled = true;
+
+        Assert.Equal(-1.2m, setting.MinValue);
+        Assert.Equal(1.2m, setting.MaxValue);
+        Assert.True(setting.IncludeZeroBaseline);
+        Assert.True(setting.UseUpDownColors);
+
+        // Bar 0: null, Bar 1: +1 (bullish breakout), Bar 2: 0 (no break, Formation=1), Bar 3: -1 (bearish breakout), Bar 4: 0
+        var series = new Dictionary<string, IReadOnlyList<decimal?>>
+        {
+            ["Main"] = new decimal?[] { null, 1m, 0m, -1m, 0m },
+            ["Breakout"] = new decimal?[] { null, 1m, 0m, -1m, 0m },
+            ["Formation"] = new decimal?[] { null, 1m, 1m, 1m, 0m },
+        };
+
+        var tr = MakeTransform(-1.2m, 1.2m, 5);
+        using var bmp = RenderIndicatorViaIndicatorRenderer(setting, series, minY: -1.2m, maxY: 1.2m, candleCount: 5, isSubWindowContext: true);
+
+        int yPos = (int)MathF.Floor(PriceY(tr, 0.5m));
+        int yNeg = (int)MathF.Floor(PriceY(tr, -0.5m));
+        var upSk = new SKColor(setting.UpColor.R, setting.UpColor.G, setting.UpColor.B, setting.UpColor.A);
+        var downSk = new SKColor(setting.DownColor.R, setting.DownColor.G, setting.DownColor.B, setting.DownColor.A);
+
+        Assert.Equal(SKColors.Black, bmp.GetPixel((int)MathF.Floor(BarX(tr, 0)), yPos));
+        Assert.Equal(upSk, bmp.GetPixel((int)MathF.Floor(BarX(tr, 1)), yPos));
+        Assert.Equal(SKColors.Black, bmp.GetPixel((int)MathF.Floor(BarX(tr, 2)), yPos));
+        Assert.Equal(SKColors.Black, bmp.GetPixel((int)MathF.Floor(BarX(tr, 2)), yNeg));
+        Assert.Equal(downSk, bmp.GetPixel((int)MathF.Floor(BarX(tr, 3)), yNeg));
+        Assert.Equal(SKColors.Black, bmp.GetPixel((int)MathF.Floor(BarX(tr, 4)), yPos));
+    }
+
     [Fact]
     public void ColorSettings_HiddenSeries_SkipsPixelsAndExcludesFromYRangeAndCross()
     {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Parameters;
 
 namespace StockAnalyzer.Core.Services.Analysis.PatternEngines;
@@ -56,13 +57,45 @@ public static class StructureShiftEngine
         {
             if (e.Kind == kind)
             {
-                timeline.TryFire((e.Direction, e.SwingBar), e.Direction, e.Bar, p.SignalPersistenceBars, null, e.Bar, out _);
+                Publish(timeline, in e, p);
             }
         }
 
         PatternBarResult[] results = timeline.Resolve(PatternEngineSupport.AllowsBullish(p.DirectionMode), PatternEngineSupport.AllowsBearish(p.DirectionMode));
         PatternEngineSupport.ClearInconsistentBars(ctx, results);
         return results;
+    }
+
+    private static void Publish(PatternEventTimeline<(int Direction, int SwingBar)> timeline,
+        in StructureShiftEvent e, CoreStructureShiftParameter p)
+        => timeline.TryFire((e.Direction, e.SwingBar), e.Direction, e.Bar, p.SignalPersistenceBars, null, e.Bar, out _);
+
+    internal sealed class DirectionCursor
+    {
+        private readonly Cursor _cursor;
+        private readonly PatternEventTimeline<(int Direction, int SwingBar)> _timeline;
+        private readonly CoreStructureShiftParameter _p;
+        private readonly StructureShiftKind _kind;
+        private readonly int _minimum;
+
+        internal DirectionCursor(PatternSeriesContext ctx, IndicatorType type, StructureShiftKind kind, int count)
+        {
+            _kind = kind;
+            _p = CoreStructureShiftParameter.CreateFor(type);
+            _minimum = StockAnalyzer.Core.Models.Indicators.PatternFlags.PatternFlagIndicatorCatalog.Get(type).MinBars;
+            _cursor = new(ctx, _p, count);
+            _timeline = new(count);
+            _timeline.Reserve(count); // Step decides, flips, or continues: never emits two shifts.
+        }
+
+        internal void Reset() { _cursor.Reset(); _timeline.Reset(); }
+
+        internal int? Advance(int t)
+        {
+            if (_cursor.Advance(t) is { } e && e.Kind == _kind) Publish(_timeline, in e, _p);
+            return t + 1 < _minimum ? null : _timeline.DirectionAt(t, PatternEngineSupport.AllowsBullish(_p.DirectionMode),
+                PatternEngineSupport.AllowsBearish(_p.DirectionMode));
+        }
     }
 
     /// <summary>The single pass over the series: every shift of both kinds, the trend state and the protected swing after each bar. The direction mode is not applied here (the state always follows both sides).</summary>

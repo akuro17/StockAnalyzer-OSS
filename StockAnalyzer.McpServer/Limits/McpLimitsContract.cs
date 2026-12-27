@@ -167,6 +167,7 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxImageOverlays), limits.MaxImageOverlays, 1, 16, bands);
         Band(nameof(McpLimits.MaxImageMarkers), limits.MaxImageMarkers, 0, 500, bands);
         Band(nameof(McpLimits.MaxImageSavedDrawings), limits.MaxImageSavedDrawings, 1, 500, bands);
+        Band(nameof(McpLimits.MaxImageHorizontalLines), limits.MaxImageHorizontalLines, 1, 100, bands);
         Band(nameof(McpLimits.MaxImageBarsListed), limits.MaxImageBarsListed, 0, MaxChartImageBarsBandMaximum, bands);
         Band(nameof(McpLimits.MaxDrawingFileBytes), limits.MaxDrawingFileBytes, 64 * Kibibyte, 64 * Mebibyte, bands);
         ValidateChartImageFontFamily(limits.ChartImageFontFamily);
@@ -219,6 +220,11 @@ public static class McpLimitsContract
         Band(nameof(McpLimits.MaxAbandonedCalls), limits.MaxAbandonedCalls, 1, 16, bands);
         Band(nameof(McpLimits.MaxAbandonedAgeSeconds), limits.MaxAbandonedAgeSeconds, 30, 3600, bands);
     }
+
+    /// <summary>Bar ceiling only for an explicitly bounded SSA request.</summary>
+    public static int EffectiveMaxSsaRequestBars(McpLimits limits) => Math.Min(limits.MaxCandlesPerRequest, MathBufferLimits.SsaMaxRequestBars);
+    public static bool IsHeavySsaRequest(int embedding, int lookback)
+        => embedding > MathBufferLimits.SsaHeavyEmbeddingThreshold || lookback > MathBufferLimits.SsaHeavyBarsThreshold;
 
     /// <summary>
     /// The bar limit of an image in force: <see cref="McpLimits.MaxChartImageBars"/>, but never more than a request can read (<see cref="McpLimits.MaxCandlesPerRequest"/>).

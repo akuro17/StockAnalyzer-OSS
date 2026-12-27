@@ -1,3 +1,9 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading.Tasks;
+using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services;
 using Xunit;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Parameters;
@@ -55,7 +61,286 @@ public class DefaultCoreIndicatorSettingsTests
         // + 5 OneSampleTTest + TwoSampleTTest + KsTwoSampleTest + MannWhitneyUTest + KlDivergence (disabled by default, DSL expansion run I-5).
         // + 6 SmcMarketStructureShift + SmcLiquiditySweep + SmcOrderBlock + SmcBreakerBlock + SmcFairValueGap + SmcInversionFvg (disabled by default, SMC suite). Canonical specification: ../../../docs/Github/ChartPatterns/02_Market_Structure/SMC_SPEC_VERSION.md.
         // + 4 PatternFlag OHLCV/Formation flags (WilliamsFractal + RsiFailureSwing + SpreadVolume + TripleReversal) + 15 OHLCV indicators (ThrustContinuity ... LiquidityMap).
-        Assert.Equal(233, defaults.Count);
+        // + 7 Split Boundary Breakout indicators (Rectangle, RisingWedge, FallingWedge, AscendingTriangle, DescendingTriangle, SymmetricTriangle, Pennant).
+        // + 3 recovered indicators appended after all 7 existing split types.
+        // 5 indicator types de-registered from IndicatorFactory/DefaultCoreIndicatorSettings while keeping source files:
+        // IchimokuProjections, FibonacciMap, GannMap, LiquidityMap, FailedSwingZone.
+        Assert.Equal(251, defaults.Count);
+        Assert.DoesNotContain(defaults, s => s.TypeEnum is IndicatorType.IchimokuProjections
+            or IndicatorType.FibonacciMap
+            or IndicatorType.GannMap
+            or IndicatorType.LiquidityMap
+            or IndicatorType.FailedSwingZone);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.OrderedStructureEvidence));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.OrderedStructureEvidence).ToList();
+        Assert.Equal(250, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.ReversalContext));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.ReversalContext).ToList();
+        Assert.Equal(249, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.SpreadVolumeEvidence));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.SpreadVolumeEvidence).ToList();
+        Assert.Equal(248, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.CalendarMarginals));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.CalendarMarginals).ToList();
+        Assert.Equal(247, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.DailyAmdRange));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.DailyAmdRange).ToList();
+        Assert.Equal(246, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.SwingRetestLevels));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.SwingRetestLevels).ToList();
+        Assert.Equal(245, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.MarketPhaseTransitions));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.MarketPhaseTransitions).ToList();
+        Assert.Equal(244, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.DowConfirmation));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.DowConfirmation).ToList();
+        Assert.Equal(243, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.MarketPhases));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.MarketPhases).ToList();
+        Assert.Equal(242, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.ReversalEvidence));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.ReversalEvidence).ToList();
+        Assert.Equal(241, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.StructureConfluence));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.StructureConfluence).ToList();
+        Assert.Equal(240, defaults.Count);
+        Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.NominalCycles));
+        defaults = defaults.Where(s => s.TypeEnum != IndicatorType.NominalCycles).ToList();
+        Assert.Equal(239, defaults.Count);
+        Assert.Equal(237, defaults.Count(s => s.TypeEnum is not (IndicatorType.CupHandle or IndicatorType.DailyAmd)));
+        var beforeSplitBoundary = defaults.Where(s => !StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.IsBoundaryPatternType(s.TypeEnum)).ToArray();
+        Assert.Equal(232, beforeSplitBoundary.Length);
+        var beforeDailyAmd = beforeSplitBoundary.Where(s => s.TypeEnum != IndicatorType.DailyAmd).ToArray();
+        Assert.Equal(231, beforeDailyAmd.Length);
+        Assert.Equal(230, beforeDailyAmd.Count(s => s.TypeEnum != IndicatorType.CupHandle));
+    }
+
+    [Theory]
+    [InlineData(322, nameof(CoreCupHandleParameter), nameof(IndicatorType.CupHandle))]
+    [InlineData(323, nameof(CoreFailedSwingZoneParameter), nameof(IndicatorType.FailedSwingZone))]
+    [InlineData(324, nameof(CoreDailyAmdParameter), nameof(IndicatorType.DailyAmd))]
+    public void AutoHeal_RejectsIdentifiableLegacyCollisionBeforeMutation(int storedType, string parameterType, string legacyName)
+    {
+        byte[] source = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            SchemaVersion = 2,
+            Indicators = new[] { new { TypeEnum = storedType, ParameterObject = new Dictionary<string, string> { ["$type"] = parameterType } } }
+        });
+        using var reader = new WorkspaceSerializationService();
+        var workspace = Assert.IsType<WorkspaceSettings>(reader.Deserialize(source));
+        var setting = Assert.Single(workspace.Indicators);
+        Assert.Equal(parameterType, setting.ParameterObject?.GetType().Name);
+        var options = WorkspaceSerializationService.SharedJsonOptions;
+        string before = JsonSerializer.Serialize(setting, options);
+        string reason = $"Stored indicator type conflicts with its parameter type (legacy {legacyName}); automatic migration is not supported.";
+        Assert.Equal(reason, Assert.Throws<System.InvalidOperationException>(() => DefaultCoreIndicatorSettings.AutoHeal(setting)).Message);
+        Assert.Equal(before, JsonSerializer.Serialize(setting, options));
+        var warning = Assert.Single(WorkspaceSettingsNormalizer.Normalize(workspace));
+        Assert.Equal(WorkspaceWarningSeverity.Lossy, warning.Severity);
+        Assert.Contains(reason, warning.Message);
+        Assert.Empty(workspace.Indicators);
+    }
+
+    [Theory]
+    [InlineData(322, nameof(IndicatorType.CupHandle), false)]
+    [InlineData(323, nameof(IndicatorType.FailedSwingZone), false)]
+    [InlineData(324, nameof(IndicatorType.DailyAmd), false)]
+    [InlineData(322, nameof(IndicatorType.CupHandle), true)]
+    [InlineData(323, nameof(IndicatorType.FailedSwingZone), true)]
+    [InlineData(324, nameof(IndicatorType.DailyAmd), true)]
+    public async Task SavedList_RejectsLegacyCollisionWithoutChangingEitherFile(int id, string legacyName, bool driver)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"indicator-conflict-{Guid.NewGuid():N}.json");
+        string backup = path + ".corrupted";
+        byte[] source = JsonSerializer.SerializeToUtf8Bytes(new[]
+        {
+            new { Id = "valid", TypeEnum = (int)IndicatorType.SMA, ParameterObject = new Dictionary<string, string> { ["$type"] = nameof(CoreSmaParameter) } },
+            new { Id = "old", TypeEnum = id, ParameterObject = new Dictionary<string, string> { ["$type"] = $"Core{legacyName}Parameter" } }
+        });
+        byte[] prior = { 9, 8, 7 };
+        string reason = $"Stored indicator type conflicts with its parameter type (legacy {legacyName}); automatic migration is not supported.";
+        IDisposable Open() => driver ? new DynamicPeriodDriverService(path) : new SourceIndicatorService(path);
+        try
+        {
+            File.WriteAllBytes(path, source);
+            foreach (bool hasBackup in new[] { false, true })
+            {
+                if (hasBackup) File.WriteAllBytes(backup, prior);
+                Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() => { using var store = Open(); }).Message);
+
+                // A transient first read permits construction. Each subsequent read or write must still refuse.
+                IDisposable service;
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) service = Open();
+                using (service)
+                {
+                    var setting = IndicatorFactory.CreateStatic(IndicatorType.SMA)!.GetDefaultSettings();
+                    Func<Task> read, save, delete;
+                    if (service is DynamicPeriodDriverService d)
+                    {
+                        read = () => d.GetDynamicPeriodDriversAsync();
+                        save = () => d.SaveDynamicPeriodDriverAsync(setting);
+                        delete = () => d.DeleteDynamicPeriodDriverAsync("valid");
+                    }
+                    else
+                    {
+                        var s = (SourceIndicatorService)service;
+                        read = () => s.GetSourceIndicatorsAsync();
+                        save = () => s.SaveSourceIndicatorAsync(setting);
+                        delete = () => s.DeleteSourceIndicatorAsync("valid");
+                    }
+                    Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(read)).Message);
+                    Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(save)).Message);
+                    Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(delete)).Message);
+                }
+                Assert.Equal(source, File.ReadAllBytes(path));
+                if (hasBackup) Assert.Equal(prior, File.ReadAllBytes(backup));
+                else Assert.False(File.Exists(backup));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(backup);
+        }
+    }
+
+    [Theory]
+    [InlineData(322, nameof(IndicatorType.CupHandle), false)]
+    [InlineData(323, nameof(IndicatorType.FailedSwingZone), false)]
+    [InlineData(324, nameof(IndicatorType.DailyAmd), false)]
+    [InlineData(322, nameof(IndicatorType.CupHandle), true)]
+    [InlineData(323, nameof(IndicatorType.FailedSwingZone), true)]
+    [InlineData(324, nameof(IndicatorType.DailyAmd), true)]
+    public async Task SavedList_RecognizedLegacyConflictRefusesCachedReadsUntilSuccessfulReload(int id, string legacyName, bool driver)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"indicator-conflict-reload-{Guid.NewGuid():N}.json");
+        string backup = path + ".corrupted";
+        var valid = new { Id = "valid", TypeEnum = (int)IndicatorType.SMA, ParameterObject = new Dictionary<string, string> { ["$type"] = nameof(CoreSmaParameter) } };
+        byte[] source = JsonSerializer.SerializeToUtf8Bytes(new[]
+        {
+            valid, new { Id = "old", TypeEnum = id, ParameterObject = new Dictionary<string, string> { ["$type"] = $"Core{legacyName}Parameter" } }
+        });
+        byte[] prior = { 9, 8, 7 };
+        string reason = $"Stored indicator type conflicts with its parameter type (legacy {legacyName}); automatic migration is not supported.";
+        try
+        {
+            File.WriteAllBytes(path, source);
+            File.WriteAllBytes(backup, prior);
+            IDisposable service;
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                service = driver ? new DynamicPeriodDriverService(path) : new SourceIndicatorService(path);
+            using (service)
+            {
+                Func<Task<IReadOnlyList<CoreIndicatorSettings>>> read;
+                Func<IReadOnlyList<CoreIndicatorSettings>> all;
+                Func<string, CoreIndicatorSettings?> single;
+                Func<Task> save, delete;
+                var setting = IndicatorFactory.CreateStatic(IndicatorType.SMA)!.GetDefaultSettings();
+                if (service is DynamicPeriodDriverService d)
+                {
+                    read = d.GetDynamicPeriodDriversAsync;
+                    all = d.GetDynamicPeriodDrivers;
+                    single = d.GetDynamicPeriodDriver;
+                    save = () => d.SaveDynamicPeriodDriverAsync(setting);
+                    delete = () => d.DeleteDynamicPeriodDriverAsync("valid");
+                }
+                else
+                {
+                    var s = (SourceIndicatorService)service;
+                    read = s.GetSourceIndicatorsAsync;
+                    all = s.GetSourceIndicators;
+                    single = s.GetSourceIndicator;
+                    save = () => s.SaveSourceIndicatorAsync(setting);
+                    delete = () => s.DeleteSourceIndicatorAsync("valid");
+                }
+
+                // Ordinary transient read failure has not identified a legacy conflict.
+                Assert.Empty(all());
+                Assert.Null(single("valid"));
+                Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(read)).Message);
+                Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() => { _ = all(); }).Message);
+                Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() => { _ = single("valid"); }).Message);
+
+                Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(save)).Message);
+                Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(delete)).Message);
+
+                // A subsequent transient read may not erase the known refusal.
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Assert.Equal(reason, (await Assert.ThrowsAsync<InvalidOperationException>(read)).Message);
+                    await Assert.ThrowsAsync<IOException>(save);
+                    await Assert.ThrowsAsync<IOException>(delete);
+                    Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() => { _ = all(); }).Message);
+                    Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() => { _ = single("valid"); }).Message);
+                }
+                Assert.Equal(source, File.ReadAllBytes(path));
+                Assert.Equal(prior, File.ReadAllBytes(backup));
+
+                // An operator replaces the synthetic input with valid settings; the next async read recovers.
+                byte[] repaired = JsonSerializer.SerializeToUtf8Bytes(new[] { valid });
+                File.WriteAllBytes(path, repaired);
+                Assert.Equal("valid", Assert.Single(await read()).Id);
+                Assert.Equal("valid", Assert.Single(all()).Id);
+                Assert.Equal("valid", single("valid")!.Id);
+                Assert.Null(single("missing"));
+                Assert.Equal(repaired, File.ReadAllBytes(path));
+                Assert.Equal(prior, File.ReadAllBytes(backup));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(backup);
+        }
+    }
+
+    [Fact]
+    public async Task SavedList_StillQuarantinesInvalidJson()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"indicator-corrupt-{Guid.NewGuid():N}.json");
+        string backup = path + ".corrupted";
+        try
+        {
+            File.WriteAllText(path, "[invalid");
+            File.WriteAllText(backup, "older copy");
+            using var service = new SourceIndicatorService(path);
+            Assert.Empty(await service.GetSourceIndicatorsAsync());
+            Assert.Equal("[invalid", File.ReadAllText(path));
+            Assert.Equal("[invalid", File.ReadAllText(backup));
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(backup);
+        }
+    }
+
+    [Theory]
+    [InlineData(322, IndicatorType.Rectangle)]
+    [InlineData(323, IndicatorType.RisingWedge)]
+    [InlineData(324, IndicatorType.FallingWedge)]
+    [InlineData(325, IndicatorType.AscendingTriangle)]
+    [InlineData(326, IndicatorType.DescendingTriangle)]
+    [InlineData(327, IndicatorType.SymmetricTriangle)]
+    [InlineData(328, IndicatorType.Pennant)]
+    [InlineData(329, IndicatorType.CupHandle)]
+    [InlineData(331, IndicatorType.DailyAmd)]
+    public void AutoHeal_PreservesCurrentNumericTypesWithOrWithoutSavedParameters(int value, IndicatorType type)
+    {
+        Assert.Equal(value, (int)type);
+        using var reader = new WorkspaceSerializationService();
+        var valid = IndicatorFactory.CreateStatic(type)!.GetDefaultSettings();
+        foreach (bool omitParameters in new[] { false, true })
+        {
+            if (omitParameters) valid.ParameterObject = null;
+            var fixture = new WorkspaceSettings { Indicators = { valid } };
+            byte[] data = JsonSerializer.SerializeToUtf8Bytes(fixture, WorkspaceSerializationService.SharedJsonOptions);
+            var restored = Assert.IsType<WorkspaceSettings>(reader.Deserialize(data));
+            Assert.DoesNotContain(WorkspaceSettingsNormalizer.Normalize(restored), w => w.Severity == WorkspaceWarningSeverity.Lossy);
+            var item = Assert.Single(restored.Indicators);
+            Assert.Equal(type, item.TypeEnum);
+            Assert.IsType(IndicatorFactory.CreateStatic(type)!.GetDefaultSettings().ParameterObject!.GetType(), item.ParameterObject);
+        }
     }
 
     [Fact]

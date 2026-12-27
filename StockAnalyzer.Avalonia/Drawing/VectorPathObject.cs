@@ -112,6 +112,8 @@ public sealed class VectorPathObject : IChartObject, IDisposable
     [DisplayName("Locked")]
     [ParameterTag(DrawingParameterTags.Common)]
     public bool IsLocked { get; set; }
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
 
     [Category("Style")]
     [DisplayName("Z-Index")]

@@ -4,7 +4,6 @@ using StockAnalyzer.Core.Models.Parameters;
 
 namespace StockAnalyzer.Core.Models.Indicators.Ohlcv;
 
-[StockAnalyzerIndicator(IndicatorType.LiquidityMap)]
 public sealed class CoreLiquidityMapIndicator : CoreIndicatorBase
 {
     private IReadOnlyList<decimal?> _sell = [], _high = [], _low = [], _illiquidity = [];

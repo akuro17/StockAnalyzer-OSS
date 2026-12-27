@@ -603,6 +603,75 @@ public sealed class ExportChartImagesToolTests : IDisposable
         Assert.False(McpTestSupport.IsError(compactOver50), McpTestSupport.Structured(compactOver50).ToString());
     }
 
+    [Fact]
+    public async Task CandlestickWithBaseline_ReturnsInvalidArgument_AndIncompleteFolderReturnsDataUnavailable()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true);
+
+        using JsonDocument badBaseline = (await McpTestSupport.CallAsync(
+            dispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"style":"UserSettings","baseline":{"mode":"Value","value":13455}}"""))!;
+        Assert.True(McpTestSupport.IsError(badBaseline));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(badBaseline));
+
+        Directory.Delete(_fixture.Settings.WeeklyDataPath!, recursive: true);
+        McpMessageDispatcher incompleteDispatcher = await StartAsync(enableChartExport: true);
+        using JsonDocument incompleteResp = (await McpTestSupport.CallAsync(
+            incompleteDispatcher,
+            "sa_export_chart_images",
+            """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":20}"""))!;
+        Assert.True(McpTestSupport.IsError(incompleteResp));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, McpTestSupport.ErrorCodeOf(incompleteResp));
+        Assert.Contains(nameof(MarketDataSettings.WeeklyDataPath), McpTestSupport.Structured(incompleteResp).GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HorizontalLines_SupportsSeparateIndicatorExport_SkipUnchangedAndComparisonRefusal()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true);
+
+        using JsonDocument cmpErr = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images",
+            """{"comparisonSeries":[{"symbol":"MSFT"}],"style":"UserSettings","horizontalLines":[{"price":100}]}"""))!;
+        Assert.True(McpTestSupport.IsError(cmpErr));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(cmpErr));
+
+        string baselineIndArgs = """{"symbols":["MSFT"],"barCount":30,"style":"UserSettings","exportSubdir":"ind_base","exportIndicatorsSeparately":true,"overlays":[{"id":"sma5","type":"SMA","parameters":{"Period":5}}]}""";
+        using JsonDocument baseResp = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", baselineIndArgs))!;
+        Assert.False(McpTestSupport.IsError(baseResp), McpTestSupport.Structured(baseResp).GetRawText());
+        Assert.Equal(2, McpTestSupport.Structured(baseResp).GetProperty("succeeded").GetInt32());
+
+        string withLinesIndArgs = """{"symbols":["MSFT"],"barCount":30,"style":"UserSettings","exportSubdir":"ind_lines","exportIndicatorsSeparately":true,"overlays":[{"id":"sma5","type":"SMA","parameters":{"Period":5}}],"horizontalLines":[{"price":105,"label":"Support","outOfRange":"ExpandRange"}]}""";
+        using JsonDocument linesResp = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", withLinesIndArgs))!;
+        Assert.False(McpTestSupport.IsError(linesResp), McpTestSupport.Structured(linesResp).GetRawText());
+        Assert.Equal(2, McpTestSupport.Structured(linesResp).GetProperty("succeeded").GetInt32());
+
+        string basePrimary = Path.Combine(_exportRoot, "ind_base", "MSFT_D1.png");
+        string linesPrimary = Path.Combine(_exportRoot, "ind_lines", "MSFT_D1.png");
+        string baseInd = Path.Combine(_exportRoot, "ind_base", "MSFT_D1_ind_sma5.png");
+        string linesInd = Path.Combine(_exportRoot, "ind_lines", "MSFT_D1_ind_sma5.png");
+        using var bmpBasePrimary = global::SkiaSharp.SKBitmap.Decode(basePrimary);
+        using var bmpLinesPrimary = global::SkiaSharp.SKBitmap.Decode(linesPrimary);
+        using var bmpBaseInd = global::SkiaSharp.SKBitmap.Decode(baseInd);
+        using var bmpLinesInd = global::SkiaSharp.SKBitmap.Decode(linesInd);
+        Assert.False(bmpBasePrimary.Bytes.AsSpan().SequenceEqual(bmpLinesPrimary.Bytes));
+        Assert.True(bmpBaseInd.Bytes.AsSpan().SequenceEqual(bmpLinesInd.Bytes));
+
+        // skipUnchanged styleHash matches identical horizontalLines and invalidates when changed
+        string merge1 = """{"symbols":["MSFT"],"barCount":30,"style":"UserSettings","exportSubdir":"skip_hl","manifestMode":"Merge","horizontalLines":[{"price":105,"label":"S1"}]}""";
+        using JsonDocument m1 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", merge1))!;
+        Assert.Equal(1, McpTestSupport.Structured(m1).GetProperty("succeeded").GetInt32());
+
+        string merge2 = """{"symbols":["MSFT"],"barCount":30,"style":"UserSettings","exportSubdir":"skip_hl","manifestMode":"Merge","skipUnchanged":true,"horizontalLines":[{"price":105,"label":"S1"}]}""";
+        using JsonDocument m2 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", merge2))!;
+        Assert.Equal(1, McpTestSupport.Structured(m2).GetProperty("skipped").GetInt32());
+
+        string merge3 = """{"symbols":["MSFT"],"barCount":30,"style":"UserSettings","exportSubdir":"skip_hl","manifestMode":"Merge","skipUnchanged":true,"horizontalLines":[{"price":106,"label":"S2"}]}""";
+        using JsonDocument m3 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", merge3))!;
+        Assert.Equal(1, McpTestSupport.Structured(m3).GetProperty("succeeded").GetInt32());
+        Assert.Equal(0, McpTestSupport.Structured(m3).GetProperty("skipped").GetInt32());
+    }
+
     private sealed class RaceSkipWriteGateway : IChartExportWriteGateway
     {
         private readonly FileChartExportWriteGateway _inner;

@@ -61,6 +61,20 @@ public static class IndicatorReferenceHelper
         string? selectedDriverId = null,
         IEnumerable<CoreIndicatorSettings>? registeredSourceIndicators = null,
         IEnumerable<CoreIndicatorSettings>? registeredDrivers = null)
+        => PopulateReferenceOptions(sourceCollection, driverCollection, allIndicators, currentIndicatorId,
+            selectedSourceId, selectedDriverId, registeredSourceIndicators, registeredDrivers, null, null);
+
+    internal static void PopulateReferenceOptions(
+        ObservableCollection<IndicatorReferenceOption> sourceCollection,
+        ObservableCollection<IndicatorReferenceOption> driverCollection,
+        IEnumerable<CoreIndicatorSettings>? allIndicators,
+        string? currentIndicatorId,
+        string? selectedSourceId,
+        string? selectedDriverId,
+        IEnumerable<CoreIndicatorSettings>? registeredSourceIndicators,
+        IEnumerable<CoreIndicatorSettings>? registeredDrivers,
+        CoreIndicatorSettings? consumer,
+        DynamicPeriodEditSession? edit)
     {
         sourceCollection.Clear();
         driverCollection.Clear();
@@ -88,7 +102,7 @@ public static class IndicatorReferenceHelper
                     && IndicatorTimeframeUiRules.IsUsableAsChainInput(ind, isReferenced))
                 {
                     string suffix = ind.IsEnabled ? string.Empty : disabledSuffix;
-                    bool isPeriodNative = AdaptiveSmoothingHelper.IsPeriodNativeDriverType(ind.TypeEnum);
+                    bool isPeriodNative = consumer is not null && edit?.IsNative(consumer, ind) == true;
                     string nativeTag = isPeriodNative ? periodNativeSuffix : string.Empty;
 
                     sourceCollection.Add(new IndicatorReferenceOption
@@ -98,7 +112,7 @@ public static class IndicatorReferenceHelper
                         IsOverlay = ind.IsOverlay,
                         OverlayPanelId = ind.OverlayPanelId
                     });
-                    driverCollection.Add(new IndicatorReferenceOption
+                    driverCollection.Add(new DynamicPeriodReferenceOption(ind)
                     {
                         Id = ind.Id,
                         DisplayName = $"{ind.DisplayName}{suffix}{nativeTag}",
@@ -143,10 +157,10 @@ public static class IndicatorReferenceHelper
                     // Backward compatibility: If registeredDrivers was omitted, also populate driverCollection as before
                     if (registeredDrivers == null && !driverAddedIds.Contains(ind.Id))
                     {
-                        bool isPeriodNative = AdaptiveSmoothingHelper.IsPeriodNativeDriverType(ind.TypeEnum);
+                        bool isPeriodNative = consumer is not null && edit?.IsNative(consumer, ind) == true;
                         string nativeTag = isPeriodNative ? periodNativeSuffix : string.Empty;
 
-                        driverCollection.Add(new IndicatorReferenceOption
+                        driverCollection.Add(new DynamicPeriodReferenceOption(ind)
                         {
                             Id = ind.Id,
                             DisplayName = $"{menuDisplayName}{nativeTag}",
@@ -175,10 +189,10 @@ public static class IndicatorReferenceHelper
 
                 if (!string.IsNullOrEmpty(menuDisplayName))
                 {
-                    bool isPeriodNative = AdaptiveSmoothingHelper.IsPeriodNativeDriverType(ind.TypeEnum);
+                    bool isPeriodNative = consumer is not null && edit?.IsNative(consumer, ind) == true;
                     string nativeTag = isPeriodNative ? periodNativeSuffix : string.Empty;
 
-                    driverCollection.Add(new IndicatorReferenceOption
+                    driverCollection.Add(new DynamicPeriodReferenceOption(ind)
                     {
                         Id = ind.Id,
                         DisplayName = $"{menuDisplayName}{nativeTag}",

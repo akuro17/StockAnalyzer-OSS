@@ -6,6 +6,17 @@ using StockAnalyzer.Core.Models;
 namespace StockAnalyzer.Core.Drawing;
 
 /// <summary>
+/// Boundary selection for frame-based tools when <c>TrackMainVisibleStart</c> is enabled:
+/// <see cref="StartBoundary"/> (<c>1-B</c>, default) ends calculation at the frame's left/start time;
+/// <see cref="EndBoundary"/> (<c>1-A</c>) ends calculation at the frame's right/end time.
+/// </summary>
+public enum MainVisibleStartEndTarget
+{
+    StartBoundary = 0,
+    EndBoundary = 1
+}
+
+/// <summary>
 /// Reads the options a saved chart object kept, from the <c>StyleAndParameters</c> of its record. The names are the camel-cased property names of the chart objects
 /// (the codec of StockAnalyzer.Avalonia writes every public settable property that way); a test in StockAnalyzer.Avalonia.Tests saves real objects and reads them back
 /// through this class, so a renamed property cannot go unnoticed. An option that is missing or of another kind keeps the default a new chart object starts with.
@@ -31,6 +42,13 @@ public static class DrawingStoredOptions
     public const string PivotExtendModeKey = ExtendModeKey;
     public const string ChannelModeKey = "channelMode";
     public const string IsVisibleKey = "isVisible";
+    public const string IsPinnedToChartKey = "isPinnedToChart";
+    public const string TrackMainVisibleStartKey = "trackMainVisibleStart";
+    public const string LegacyMainVisibleStartBarSpanKey = "mainVisibleStartBarSpan";
+    public const string MainVisibleStartEndTargetKey = "mainVisibleStartEndTarget";
+    public const string MainVisibleStartBarOffsetKey = "mainVisibleStartBarOffset";
+    public const int MinMainVisibleStartBarOffset = -10000;
+    public const int MaxMainVisibleStartBarOffset = 10000;
     public const string IndicatorValueAtEntryKey = "indicatorValueAtEntry";
     public const string ShowEqualDistanceKey = "showEqualDistance";
     public const string ShowEqualPercentageKey = "showEqualPercentage";
@@ -57,6 +75,27 @@ public static class DrawingStoredOptions
 
     /// <summary>False only when the object was saved hidden (<c>IsVisible</c> false); a missing or other value is visible.</summary>
     public static bool IsVisible(IReadOnlyDictionary<string, object?> parameters) => Bool(parameters, IsVisibleKey) ?? true;
+
+    /// <summary>True only when the object was saved pinned to chart viewport (<c>IsPinnedToChart</c> true); missing defaults to false.</summary>
+    public static bool IsPinnedToChart(IReadOnlyDictionary<string, object?> parameters) => Bool(parameters, IsPinnedToChartKey) ?? false;
+
+    /// <summary>True only when the object opted into main-chart visible-start tracking (<c>TrackMainVisibleStart</c> true); missing defaults to false.</summary>
+    public static bool IsMainVisibleStartTracked(IReadOnlyDictionary<string, object?> parameters) => Bool(parameters, TrackMainVisibleStartKey) ?? false;
+
+    /// <summary>Clamps a user-configured <c>MainVisibleStartBarOffset</c> to the SSoT range [-10000, +10000].</summary>
+    public static int ClampMainVisibleStartBarOffset(int offset) => Math.Clamp(offset, MinMainVisibleStartBarOffset, MaxMainVisibleStartBarOffset);
+
+    /// <summary>Reads the frame calculation end boundary target (<c>StartBoundary</c> when missing).</summary>
+    public static MainVisibleStartEndTarget ReadMainVisibleStartEndTarget(IReadOnlyDictionary<string, object?> parameters) =>
+        Enumeration<MainVisibleStartEndTarget>(parameters, MainVisibleStartEndTargetKey) ?? MainVisibleStartEndTarget.StartBoundary;
+
+    /// <summary>Reads and clamps the signed bar offset from main visible start (<c>0</c> when missing).</summary>
+    public static int ReadMainVisibleStartBarOffset(IReadOnlyDictionary<string, object?> parameters) =>
+        parameters.TryGetValue(MainVisibleStartBarOffsetKey, out object? value)
+        && value is JsonElement { ValueKind: JsonValueKind.Number } element
+        && element.TryGetInt32(out int offset)
+            ? ClampMainVisibleStartBarOffset(offset)
+            : 0;
 
     /// <summary>The extend mode of a saved trend line; <see cref="LineExtendMode.None"/> when missing.</summary>
     public static LineExtendMode ReadLineExtendMode(IReadOnlyDictionary<string, object?> parameters) => Enumeration<LineExtendMode>(parameters, ExtendModeKey) ?? LineExtendMode.None;

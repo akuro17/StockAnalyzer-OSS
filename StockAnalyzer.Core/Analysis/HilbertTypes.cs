@@ -79,6 +79,9 @@ public readonly record struct HilbertSampleResult(
     bool IsValid,
     bool IsWarmup);
 
+/// <summary>One immutable final sample at its original input index; not a chart-axis or confirmation proof.</summary>
+public sealed record HilbertPolarSnapshot(int FinalIndex, HilbertSampleResult Hilbert, PolarSampleResult Polar);
+
 /// <summary>
 /// Complete time-series result of Hilbert Transform decomposition.
 /// </summary>

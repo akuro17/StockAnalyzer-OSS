@@ -744,14 +744,33 @@ public partial class DialogService : IDialogService
         }
         return null;
     }
-    public async Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(StockAnalyzer.Avalonia.Drawing.IChartObject drawing, Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply = null, StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator = null, IReadOnlyList<CoreCandleData>? candles = null)
+    public Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(StockAnalyzer.Avalonia.Drawing.IChartObject drawing, Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply = null, StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator = null, IReadOnlyList<CoreCandleData>? candles = null)
+        => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles, null, null);
+
+    public Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
+        StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
+        Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        IReadOnlyList<CoreCandleData>? candles,
+        Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService)
+        => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles, transformResolver, layerService, null);
+
+    public async Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
+        StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
+        Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        IReadOnlyList<CoreCandleData>? candles,
+        Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService,
+        StockAnalyzer.Avalonia.Drawing.DrawingViewportEligibilityContext? eligibilityContext)
     {
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             return await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 var registry = _serviceProvider?.GetService<IDrawingSettingsPanelRegistry>();
-                var dialog = new Views.Dialogs.DrawingSettingsDialog(drawing, registry, onApply, coordinator, candles);
+                var dialog = new Views.Dialogs.DrawingSettingsDialog(drawing, registry, onApply, coordinator, candles, transformResolver, layerService, eligibilityContext);
                 var result = await dialog.ShowDialog<DrawingSettingsResult?>(desktop.MainWindow!);
                 return result ?? DrawingSettingsResult.None;
             });
@@ -1685,6 +1704,7 @@ public partial class DialogService : IDialogService
                     chartSettingsManager,
                     dataStorageState,
                     indicatorExportService,
+                    typedResourceBudget: _serviceProvider?.GetService<StockAnalyzer.Core.Services.IResourceBudgetCoordinator>(),
                     batchExportViewModel: batchExportVm,
                     chartTypeAlternatives: alternatives,
                     singleSource: singleSource);

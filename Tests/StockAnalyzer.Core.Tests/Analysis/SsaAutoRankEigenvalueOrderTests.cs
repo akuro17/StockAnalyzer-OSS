@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators.Oscillators;
 using Xunit;
@@ -141,5 +142,57 @@ public class SsaAutoRankEigenvalueOrderTests
         }
 
         Assert.True(found, "No series met the precondition.");
+    }
+
+    [Fact]
+    public void T10_SpanSelectorUsesOnlyActiveSliceAndRetainsArrayNullGuards()
+    {
+        double[] raw = { 2, 10, 1, 12345 };
+        int[] order = { 1, 0, 2, 3 };
+        foreach (var method in Enum.GetValues<SsaRankSelectionMethod>())
+            Assert.Equal(SsaRankSelector.EstimateSignalRank(raw[..3], order[..3], method, 2),
+                SsaRankSelector.EstimateSignalRank(raw.AsSpan(0,3), order.AsSpan(0,3), method, 2));
+        Assert.Throws<ArgumentNullException>(() => SsaRankSelector.EstimateSignalRank((double[])null!, order, SsaRankSelectionMethod.KaiserGuttman, 2));
+        Assert.Throws<ArgumentNullException>(() => SsaRankSelector.EstimateSignalRank(raw, (int[])null!, SsaRankSelectionMethod.KaiserGuttman, 2));
+    }
+}
+
+[Collection("LargeBufferPoolSerial")]
+public sealed class SsaRankPoolTests
+{
+    [Theory]
+    [InlineData(8192, false)]
+    [InlineData(8193, true)]
+    public void SortedScratchUsesMatchingPoolForBothOverloadsAndReturnsOnError(int n, bool large)
+    {
+        var raw = Enumerable.Range(1, n).Select(i => (double)i).ToArray();
+        var order = Enumerable.Range(0, n).Reverse().ToArray();
+        var paddedRaw = raw.Append(double.NaN).ToArray();
+        var paddedOrder = order.Append(int.MinValue).ToArray();
+        var sorted = raw.Reverse().ToArray();
+        foreach (var method in Enum.GetValues<SsaRankSelectionMethod>())
+        {
+            int expected = SsaRankSelector.EstimateSignalRank(sorted, method);
+            Check(() => Assert.Equal(expected, SsaRankSelector.EstimateSignalRank(raw, order, method, n)));
+            Check(() => Assert.Equal(expected, SsaRankSelector.EstimateSignalRank(
+                paddedRaw.AsSpan(0, n), paddedOrder.AsSpan(0, n), method, n)));
+        }
+
+        order[^1] = paddedOrder[n - 1] = n;
+        Check(() => Assert.Throws<IndexOutOfRangeException>(() => SsaRankSelector.EstimateSignalRank(
+            raw, order, SsaRankSelectionMethod.CumulativeEnergy, n)));
+        Check(() => Assert.Throws<IndexOutOfRangeException>(() => SsaRankSelector.EstimateSignalRank(
+            paddedRaw.AsSpan(0, n), paddedOrder.AsSpan(0, n), SsaRankSelectionMethod.CumulativeEnergy, n)));
+
+        void Check(Action action)
+        {
+            var before = LargeBufferPool<double>.GetSnapshot();
+            action();
+            Assert.Equal(before with
+            {
+                SharedRents = before.SharedRents + (large ? 0 : 1), SharedReturns = before.SharedReturns + (large ? 0 : 1),
+                LargeRents = before.LargeRents + (large ? 1 : 0), LargeReturns = before.LargeReturns + (large ? 1 : 0)
+            }, LargeBufferPool<double>.GetSnapshot());
+        }
     }
 }

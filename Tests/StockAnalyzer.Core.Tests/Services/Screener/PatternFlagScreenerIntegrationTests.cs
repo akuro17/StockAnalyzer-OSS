@@ -27,7 +27,7 @@ public class PatternFlagScreenerIntegrationTests
 
     private static readonly (CoreIndicatorCategory Category, string GroupName, int ExpectedCount)[] ExpectedGroups =
     {
-        (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 7),
+        (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 8),
         (CoreIndicatorCategory.MarketStructure, ScreenerGroupNames.MarketStructure, 10),
         (CoreIndicatorCategory.Harmonic, ScreenerGroupNames.Harmonic, 3),
         (CoreIndicatorCategory.TradingRules, ScreenerGroupNames.TradingRules, 2),
@@ -59,14 +59,21 @@ public class PatternFlagScreenerIntegrationTests
                 .Select(r => r.Type)
                 .ToArray();
 
+            IndicatorType[] expectedGroupTypes = cat == CoreIndicatorCategory.PatternRecognition
+                ? catalogTypes.Concat(StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes).ToArray()
+                : cat == CoreIndicatorCategory.MarketStructure ? catalogTypes.Append(IndicatorType.StructureConfluence).ToArray()
+                : catalogTypes;
+
             Assert.Equal(expectedCount, catalogTypes.Length);
-            Assert.Equal(catalogTypes, group.IndicatorTypes);
+            Assert.Equal(expectedGroupTypes, group.IndicatorTypes);
             Assert.DoesNotContain(IndicatorType.Price, group.IndicatorTypes);
         }
 
         // No flag type is left unassigned to fall back to "Trend".
         ScreenerIndicatorGroup trendGroup = indicatorGroups.Single(g => g.Name == "Trend");
         Assert.All(PatternFlagIndicatorCatalog.Rows, r => Assert.DoesNotContain(r.Type, trendGroup.IndicatorTypes));
+        Assert.All(StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.AllTypes,
+            t => Assert.DoesNotContain(t, trendGroup.IndicatorTypes));
     }
 
     [Fact]
@@ -131,6 +138,7 @@ public class PatternFlagScreenerIntegrationTests
             IndicatorType.RsiFailureSwing,
             IndicatorType.SpreadVolume,
             IndicatorType.TripleReversal,
+            IndicatorType.CupHandle,
         };
         Assert.Equal(
             PatternFlagIndicatorCatalog.Rows.Select(r => r.Type).Where(t => !nonLegacyFlagTypes.Contains(t)).ToHashSet(),

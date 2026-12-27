@@ -28,6 +28,7 @@ public static class DeferredComputationRecalculator
     /// </summary>
     internal static bool TryRecalculate(IChartObject obj, IReadOnlyList<CoreCandleData> candles, CandleDataConversionCache? conversionCache)
     {
+        if (DrawingPinPolicy.IsViewport(obj) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return false;
         if (conversionCache == null || candles == null)
         {
             return TryRecalculate(obj, candles!);
@@ -54,7 +55,7 @@ public static class DeferredComputationRecalculator
     /// </summary>
     public static bool TryRecalculate(IChartObject obj, DrawingCalculationContext context)
     {
-        if (context.Candles == null) return false;
+        if (context.Candles == null || DrawingPinPolicy.IsViewport(obj) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return false;
         var candles = context.Candles;
 
         switch (obj)

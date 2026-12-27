@@ -27,6 +27,7 @@ internal static class ProjectionEmptyReason
             "Fft" => loadedBarCount < FftProjectionAnalysis.MinSampleCount,
             "Ssa" => loadedBarCount < SsaProjectionAnalysis.MinSampleCount,
             "Hmm" => loadedBarCount < HmmProjectionAnalysis.MinSampleCount,
+            "Kalman" => loadedBarCount < 2,
             _ => false,
         };
 

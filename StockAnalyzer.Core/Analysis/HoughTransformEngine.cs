@@ -1,7 +1,9 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.GeometricPattern;
 using StockAnalyzer.Core.Models.MarketStructure;
 
@@ -49,6 +51,11 @@ public static class HoughTransformEngine
         double thetaSuppressionDegrees = 10.0,
         bool useVolumeWeight = false)
     {
+        if (normalization != HoughNormalizationMode.MinMax &&
+            (!ValidSettings(normalization, thetaStepDegrees, rhoStep, voteThreshold, maxLines, rhoSuppression, thetaSuppressionDegrees) ||
+             lookback < 2 || pivotWindow < 0 || 2L * pivotWindow + 1 > lookback))
+            return HoughTransformResult.Empty;
+
         if (candles == null || candles.Count < Math.Max(lookback, pivotWindow * 2 + 1))
         {
             return HoughTransformResult.Empty;
@@ -186,8 +193,20 @@ public static class HoughTransformEngine
                 refinedSlope = regSlope;
                 rSquared = regRSquared;
                 double globalIntercept = (double)inliers[0].Price - refinedSlope * inliers[0].Index;
-                refinedStartPrice = (decimal)(refinedSlope * 0 + globalIntercept);
-                refinedEndPrice = (decimal)(refinedSlope * (count - 1) + globalIntercept);
+                if (normalization == HoughNormalizationMode.MinMax)
+                {
+                    refinedStartPrice = (decimal)(refinedSlope * 0 + globalIntercept);
+                    refinedEndPrice = (decimal)(refinedSlope * (count - 1) + globalIntercept);
+                }
+                else
+                {
+                    if (!double.IsFinite(rSquared) ||
+                        IndicatorCalculationHelper.ToDecimalOrNull(globalIntercept) is not decimal start ||
+                        IndicatorCalculationHelper.ToDecimalOrNull(refinedSlope * (count - 1) + globalIntercept) is not decimal end)
+                        continue;
+                    refinedStartPrice = start;
+                    refinedEndPrice = end;
+                }
             }
 
             int globalStartBar = startIndex + line.StartBar;
@@ -198,7 +217,8 @@ public static class HoughTransformEngine
             if (touches == 0) touches = line.Votes;
 
             // Classify line
-            decimal priceAtEnd = refinedStartPrice + (decimal)(refinedSlope * (count - 1));
+            decimal priceAtEnd = normalization == HoughNormalizationMode.MinMax
+                ? refinedStartPrice + (decimal)(refinedSlope * (count - 1)) : refinedEndPrice;
             HoughLineType classification;
             if (Math.Abs(refinedSlope) < 0.05 * atr)
             {
@@ -237,7 +257,7 @@ public static class HoughTransformEngine
         }
 
         // Detect parallel channels from detected lines
-        var channels = DetectChannels(enrichedLines, atr);
+        var channels = DetectChannelsCore(enrichedLines, atr, normalization);
 
         return new HoughTransformResult(
             enrichedLines,
@@ -246,6 +266,22 @@ public static class HoughTransformEngine
             result.AccumulatorRows,
             result.AccumulatorCols);
     }
+
+    /// <summary>Returns the candle detection and its validation status without an implicit mode fallback.</summary>
+    public static HoughDetectionDetails DetectLinesFromCandlesDetailed(
+        IReadOnlyList<CandleData> candles,
+        int lookback = 100,
+        int pivotWindow = 3,
+        double thetaStepDegrees = 1.0,
+        double rhoStep = 0.02,
+        int voteThreshold = 3,
+        int maxLines = 5,
+        HoughNormalizationMode normalization = HoughNormalizationMode.MinMax,
+        double rhoSuppression = 0.08,
+        double thetaSuppressionDegrees = 10.0,
+        bool useVolumeWeight = false)
+        => HoughDetectionDetails.FromResult(DetectLinesFromCandles(candles, lookback, pivotWindow, thetaStepDegrees,
+            rhoStep, voteThreshold, maxLines, normalization, rhoSuppression, thetaSuppressionDegrees, useVolumeWeight));
 
     /// <summary>
     /// Executes core Hough Transform line detection on normalized 2D points.
@@ -266,6 +302,10 @@ public static class HoughTransformEngine
             return HoughTransformResult.Empty;
         }
 
+        if (normalization != HoughNormalizationMode.MinMax)
+            return DetectScaledLines(points, totalBars, thetaStepDegrees, rhoStep, voteThreshold, maxLines,
+                normalization, rhoSuppression, thetaSuppressionDegrees);
+
         // 1. Angle resolution and Trig LUT
         int thetaBins = Math.Max(18, (int)Math.Round(180.0 / Math.Max(0.1, thetaStepDegrees)));
         double thetaStepRad = Math.PI / thetaBins;
@@ -275,33 +315,17 @@ public static class HoughTransformEngine
         int pointCount = points.Count;
         double minPriceD = double.MaxValue;
         double maxPriceD = double.MinValue;
-        double priceSum = 0;
 
         for (int i = 0; i < pointCount; i++)
         {
             double p = (double)points[i].Price;
             if (p < minPriceD) minPriceD = p;
             if (p > maxPriceD) maxPriceD = p;
-            priceSum += p;
         }
 
         double priceRangeD = maxPriceD - minPriceD;
         bool isFlatPrice = priceRangeD < Epsilon;
         double effectivePriceRange = isFlatPrice ? 1.0 : priceRangeD;
-
-        double meanPrice = priceSum / pointCount;
-        double stdDev = 0;
-        if (normalization == HoughNormalizationMode.ZScore && !isFlatPrice)
-        {
-            double varianceSum = 0;
-            for (int i = 0; i < pointCount; i++)
-            {
-                double diff = (double)points[i].Price - meanPrice;
-                varianceSum += diff * diff;
-            }
-            stdDev = Math.Sqrt(varianceSum / pointCount);
-            if (stdDev < Epsilon) stdDev = 1.0;
-        }
 
         // Normalized 2D coordinates [0, 1] x [0, 1]
         var normX = ArrayPool<double>.Shared.Rent(pointCount);
@@ -315,19 +339,12 @@ public static class HoughTransformEngine
                 normX[i] = points[i].BarIndex / maxBarIndex;
 
                 double rawP = (double)points[i].Price;
-                normY[i] = isFlatPrice ? 0.5 : normalization switch
-                {
-                    HoughNormalizationMode.MinMax => (rawP - minPriceD) / effectivePriceRange,
-                    HoughNormalizationMode.Log => Math.Log(Math.Max(1e-4, rawP / minPriceD)),
-                    HoughNormalizationMode.Relative => rawP / minPriceD,
-                    HoughNormalizationMode.ZScore => (rawP - meanPrice) / stdDev,
-                    _ => rawP // Raw
-                };
+                normY[i] = isFlatPrice ? 0.5 : (rawP - minPriceD) / effectivePriceRange;
             }
 
             // In MinMax [0, 1] space, rho = x*cos + y*sin ranges from -1.0 to +1.42
-            double minRho = (normalization == HoughNormalizationMode.MinMax) ? DefaultMinRho : -2.0;
-            double maxRho = (normalization == HoughNormalizationMode.MinMax) ? DefaultMaxRho : 2.0;
+            double minRho = DefaultMinRho;
+            double maxRho = DefaultMaxRho;
             double rhoRange = maxRho - minRho;
             int rhoBins = Math.Max(20, (int)Math.Ceiling(rhoRange / Math.Max(0.001, rhoStep)));
             double actualRhoStep = rhoRange / rhoBins;
@@ -359,76 +376,9 @@ public static class HoughTransformEngine
                     }
                 }
 
-                // 5. Peak Detection with 3x3 Local Maxima and Non-Maximum Suppression (NMS)
-                var candidatePeaks = new List<(int RIdx, int TIdx, int Votes)>();
-
-                for (int r = 1; r < rhoBins - 1; r++)
-                {
-                    int rowOffset = r * thetaBins;
-                    for (int t = 0; t < thetaBins; t++)
-                    {
-                        int votes = accumulator[rowOffset + t];
-                        if (votes < voteThreshold) continue;
-
-                        // Check 8-neighborhood
-                        bool isLocalMax = true;
-                        for (int dr = -1; dr <= 1 && isLocalMax; dr++)
-                        {
-                            int neighborRow = (r + dr) * thetaBins;
-                            for (int dt = -1; dt <= 1; dt++)
-                            {
-                                if (dr == 0 && dt == 0) continue;
-                                int nt = (t + dt + thetaBins) % thetaBins; // Circular wrap in theta
-                                if (accumulator[neighborRow + nt] > votes)
-                                {
-                                    isLocalMax = false;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (isLocalMax)
-                        {
-                            candidatePeaks.Add((r, t, votes));
-                        }
-                    }
-                }
-
-                // Sort candidate peaks by vote count descending
-                candidatePeaks.Sort((a, b) => b.Votes.CompareTo(a.Votes));
-
-                // 6. Non-Maximum Suppression (Clustering)
-                double thetaSuppRad = (thetaSuppressionDegrees * Math.PI) / 180.0;
-                var selectedPeaks = new List<(int RIdx, int TIdx, int Votes)>();
-
-                foreach (var peak in candidatePeaks)
-                {
-                    double peakRho = minRho + (peak.RIdx + 0.5) * actualRhoStep;
-                    double peakTheta = peak.TIdx * thetaStepRad;
-
-                    bool isSuppressed = false;
-                    foreach (var selected in selectedPeaks)
-                    {
-                        double selRho = minRho + (selected.RIdx + 0.5) * actualRhoStep;
-                        double selTheta = selected.TIdx * thetaStepRad;
-
-                        double dRho = Math.Abs(peakRho - selRho);
-                        double dTheta = Math.Abs(peakTheta - selTheta);
-                        if (dTheta > Math.PI / 2) dTheta = Math.PI - dTheta;
-
-                        if (dRho <= rhoSuppression && dTheta <= thetaSuppRad)
-                        {
-                            isSuppressed = true;
-                            break;
-                        }
-                    }
-
-                    if (!isSuppressed)
-                    {
-                        selectedPeaks.Add(peak);
-                        if (selectedPeaks.Count >= maxLines) break;
-                    }
-                }
+                var selectedPeaks = SelectPeaks(accumulator, rhoBins, thetaBins, 1, rhoBins - 1, voteThreshold,
+                    maxLines, minRho, actualRhoStep, thetaStepRad, rhoSuppression,
+                    thetaSuppressionDegrees * Math.PI / 180.0, static (a, b) => b.Votes.CompareTo(a.Votes));
 
                 // 7. Reconstruct Lines back to Chart Coordinates
                 var detectedLines = new List<HoughDetectedLine>(selectedPeaks.Count);
@@ -517,10 +467,247 @@ public static class HoughTransformEngine
         }
     }
 
+    private static bool ValidSettings(HoughNormalizationMode mode, double theta, double rho,
+        int threshold, int maxLines, double rhoSuppression, double thetaSuppression) =>
+        mode is HoughNormalizationMode.Raw or HoughNormalizationMode.Relative or HoughNormalizationMode.ZScore or HoughNormalizationMode.Log &&
+        double.IsFinite(theta) && theta > 0 && double.IsFinite(rho) && rho > 0 && threshold >= 1 && maxLines >= 1 &&
+        double.IsFinite(rhoSuppression) && rhoSuppression >= 0 && double.IsFinite(thetaSuppression) && thetaSuppression >= 0;
+
+    private static bool Survives(HoughPoint p, int bars) =>
+        (uint)p.BarIndex < (uint)bars && double.IsFinite(p.Weight);
+
+    // The affine offset and scale are in the existing normalized-coordinate kernel. For Log, scale is min price.
+    internal readonly record struct PriceTransform(HoughNormalizationMode Mode, double Offset, double Scale, decimal Origin = 0m)
+    {
+        // Subtract in price space first so a large common price does not erase a small but valid deviation.
+        internal static double Difference(decimal price, decimal origin)
+        {
+            if ((origin < 0 && price > decimal.MaxValue + origin) || (origin > 0 && price < decimal.MinValue + origin))
+                return (double)price - (double)origin;
+            return (double)(price - origin);
+        }
+
+        public double Forward(decimal price) => Mode == HoughNormalizationMode.Log
+            ? Math.Log((double)price / Scale) : (Difference(price, Origin) - Offset) / Scale;
+
+        public decimal? Inverse(double u)
+        {
+            if (!double.IsFinite(u) || (Mode == HoughNormalizationMode.Log && u > 50)) return null;
+            double price = Mode == HoughNormalizationMode.Log ? Scale * Math.Exp(u) : Offset + Scale * u;
+            if (Mode == HoughNormalizationMode.Log)
+                return IndicatorCalculationHelper.ToDecimalOrNull(price) is decimal positive && positive > 0 ? positive : null;
+            if (Origin == 0) return IndicatorCalculationHelper.ToDecimalOrNull(price);
+            // The guarded double is the absolute endpoint. Recover small variations about the decimal origin.
+            if (IndicatorCalculationHelper.ToDecimalOrNull((double)Origin + price) is not decimal endpoint) return null;
+            return IndicatorCalculationHelper.ToDecimalOrNull(price) is decimal shift ? checked(Origin + shift) : endpoint;
+        }
+    }
+
+    private static HoughTransformResult DetectScaledLines(IReadOnlyList<HoughPoint> points, int totalBars,
+        double thetaStepDegrees, double rhoStep, int voteThreshold, int maxLines, HoughNormalizationMode mode,
+        double rhoSuppression, double thetaSuppressionDegrees)
+    {
+        if (!ValidSettings(mode, thetaStepDegrees, rhoStep, voteThreshold, maxLines, rhoSuppression, thetaSuppressionDegrees))
+            return HoughTransformResult.Empty;
+
+        int count = 0, votes = 0, maxBar = 0, lastBar = totalBars - 1;
+        decimal min = decimal.MaxValue, max = decimal.MinValue;
+        decimal origin = 0;
+        double mean = 0, m2 = 0;
+        for (int i = 0; i < points.Count; i++)
+        {
+            var p = points[i];
+            if (!Survives(p, totalBars)) continue;
+            double weight = Math.Max(1, Math.Round(p.Weight));
+            if (weight > int.MaxValue - votes) return HoughTransformResult.Empty;
+            votes += (int)weight;
+            count++;
+            min = Math.Min(min, p.Price);
+            max = Math.Max(max, p.Price);
+            maxBar = Math.Max(maxBar, p.BarIndex);
+            if (mode == HoughNormalizationMode.ZScore)
+            {
+                if (count == 1) origin = p.Price;
+                double price = PriceTransform.Difference(p.Price, origin);
+                double delta = price - mean;
+                mean += delta / count;
+                m2 += delta * (price - mean);
+            }
+        }
+        if (count < 2 || (mode is HoughNormalizationMode.Relative or HoughNormalizationMode.Log && min <= 0))
+            return HoughTransformResult.Empty;
+        double scale = mode switch
+        {
+            HoughNormalizationMode.ZScore => Math.Sqrt(m2 / count),
+            HoughNormalizationMode.Log or HoughNormalizationMode.Relative => (double)min,
+            _ => 1
+        };
+        if (!double.IsFinite(scale) || (mode == HoughNormalizationMode.ZScore && scale <= 1e-12))
+            return HoughTransformResult.Empty;
+        var transform = new PriceTransform(mode, mean, scale, origin);
+        double maxX = maxBar / (double)lastBar;
+        // All four transforms are monotone on their validated domains.
+        double maxY = Math.Max(Math.Abs(transform.Forward(min)), Math.Abs(transform.Forward(max)));
+        double radius = Math.Max(Epsilon, Math.Sqrt(maxX * maxX + maxY * maxY));
+        if (!double.IsFinite(radius)) return HoughTransformResult.Empty;
+        int rhoBins = (int)Math.Clamp(Math.Ceiling(2 * radius / Math.Max(0.001, rhoStep)), 20, MathBufferLimits.HoughMaxRhoBins);
+        int thetaBins = Math.Max(18, (int)Math.Round(180.0 / Math.Max(0.1, thetaStepDegrees)));
+        double stepR = 2 * radius / rhoBins, stepT = Math.PI / thetaBins;
+        var lut = thetaBins == 180 ? StandardTrigLut1Deg : BuildTrigLut(thetaBins);
+        int cells = checked(rhoBins * thetaBins); // At most 4096 * 1800.
+        var accumulator = LargeBufferPool<int>.Rent(cells);
+        try
+        {
+            Array.Clear(accumulator, 0, cells);
+            for (int i = 0; i < points.Count; i++)
+            {
+                var p = points[i];
+                if (!Survives(p, totalBars)) continue;
+                double x = p.BarIndex / (double)lastBar, y = transform.Forward(p.Price);
+                int weight = (int)Math.Max(1, Math.Round(p.Weight));
+                for (int t = 0; t < thetaBins; t++)
+                {
+                    var (cos, sin) = lut[t];
+                    double rho = x * cos + y * sin;
+                    int row = (int)Math.Clamp(Math.Floor((rho + radius) / stepR), 0, rhoBins - 1);
+                    accumulator[row * thetaBins + t] += weight;
+                }
+            }
+            var peaks = SelectPeaks(accumulator, rhoBins, thetaBins, 0, rhoBins, voteThreshold, maxLines, -radius,
+                stepR, stepT, rhoSuppression, Math.Min(thetaSuppressionDegrees, 180.0) * Math.PI / 180.0, static (a, b) =>
+                {
+                    int order = b.Votes.CompareTo(a.Votes);
+                    return order != 0 ? order : (a.RIdx, a.TIdx).CompareTo((b.RIdx, b.TIdx));
+                });
+            var lines = new List<HoughDetectedLine>(peaks.Count);
+            foreach (var peak in peaks)
+            {
+                double rho = -radius + (peak.RIdx + 0.5) * stepR, theta = peak.TIdx * stepT;
+                var (cos, sin) = lut[peak.TIdx];
+                double strength = peak.Votes / (double)count;
+                if (Math.Abs(sin) < 1e-4)
+                {
+                    int bar = (int)Math.Clamp(Math.Round(rho / cos * lastBar), 0, lastBar);
+                    lines.Add(new(rho, theta, peak.Votes, double.PositiveInfinity, 0, bar, bar, min, max,
+                        strength, peak.Votes, HoughLineType.Neutral, IsVertical: true));
+                    continue;
+                }
+                if (transform.Inverse(rho / sin) is not decimal start ||
+                    transform.Inverse((rho - cos) / sin) is not decimal end) continue;
+                // Both endpoints passed the strict narrowing bound, so their difference fits decimal.
+                decimal slope = checked(end - start) / lastBar;
+                lines.Add(new(rho, theta, peak.Votes, (double)slope, 0, 0, lastBar, start, end,
+                    strength, peak.Votes, HoughLineType.Neutral, Span: lastBar));
+            }
+            return new(lines, Array.Empty<HoughChannel>(), count, rhoBins, thetaBins);
+        }
+        finally
+        {
+            LargeBufferPool<int>.Return(accumulator);
+        }
+    }
+
+    private static List<(int RIdx, int TIdx, int Votes)> SelectPeaks(
+        int[] accumulator, int rhoBins, int thetaBins, int firstRow, int pastLastRow, int voteThreshold,
+        int maxLines, double minRho, double actualRhoStep, double thetaStepRad, double rhoSuppression,
+        double thetaSuppRad, Comparison<(int RIdx, int TIdx, int Votes)> order)
+    {
+        // 5. Peak Detection with 3x3 Local Maxima and Non-Maximum Suppression (NMS)
+        var candidatePeaks = new List<(int RIdx, int TIdx, int Votes)>();
+
+        for (int r = firstRow; r < pastLastRow; r++)
+        {
+            int rowOffset = r * thetaBins;
+            for (int t = 0; t < thetaBins; t++)
+            {
+                int votes = accumulator[rowOffset + t];
+                if (votes < voteThreshold) continue;
+
+                // Check 8-neighborhood
+                bool isLocalMax = true;
+                for (int dr = -1; dr <= 1 && isLocalMax; dr++)
+                {
+                    if ((uint)(r + dr) >= (uint)rhoBins) continue;
+                    int neighborRow = (r + dr) * thetaBins;
+                    for (int dt = -1; dt <= 1; dt++)
+                    {
+                        if (dr == 0 && dt == 0) continue;
+                        int nt = (t + dt + thetaBins) % thetaBins; // Circular wrap in theta
+                        if (accumulator[neighborRow + nt] > votes)
+                        {
+                            isLocalMax = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (isLocalMax)
+                {
+                    candidatePeaks.Add((r, t, votes));
+                }
+            }
+        }
+
+        // Sort candidate peaks by vote count descending
+        candidatePeaks.Sort(order);
+
+        // 6. Non-Maximum Suppression (Clustering)
+        var selectedPeaks = new List<(int RIdx, int TIdx, int Votes)>();
+
+        foreach (var peak in candidatePeaks)
+        {
+            double peakRho = minRho + (peak.RIdx + 0.5) * actualRhoStep;
+            double peakTheta = peak.TIdx * thetaStepRad;
+
+            bool isSuppressed = false;
+            foreach (var selected in selectedPeaks)
+            {
+                double selRho = minRho + (selected.RIdx + 0.5) * actualRhoStep;
+                double selTheta = selected.TIdx * thetaStepRad;
+
+                double dRho = Math.Abs(peakRho - selRho);
+                double dTheta = Math.Abs(peakTheta - selTheta);
+                if (dTheta > Math.PI / 2) dTheta = Math.PI - dTheta;
+
+                if (dRho <= rhoSuppression && dTheta <= thetaSuppRad)
+                {
+                    isSuppressed = true;
+                    break;
+                }
+            }
+
+            if (!isSuppressed)
+            {
+                selectedPeaks.Add(peak);
+                if (selectedPeaks.Count >= maxLines) break;
+            }
+        }
+
+        return selectedPeaks;
+    }
+
+    /// <summary>Returns the point detection and its validation status.</summary>
+    public static HoughDetectionDetails DetectLinesDetailed(
+        IReadOnlyList<HoughPoint> points,
+        int totalBars,
+        double thetaStepDegrees = 1.0,
+        double rhoStep = 0.02,
+        int voteThreshold = 3,
+        int maxLines = 5,
+        HoughNormalizationMode normalization = HoughNormalizationMode.MinMax,
+        double rhoSuppression = 0.08,
+        double thetaSuppressionDegrees = 10.0)
+        => HoughDetectionDetails.FromResult(DetectLines(points, totalBars, thetaStepDegrees, rhoStep,
+            voteThreshold, maxLines, normalization, rhoSuppression, thetaSuppressionDegrees));
+
     /// <summary>
     /// Detects parallel channel structures from pairs of extracted Hough lines.
     /// </summary>
     public static IReadOnlyList<HoughChannel> DetectChannels(IReadOnlyList<HoughDetectedLine> lines, double atr)
+        => DetectChannelsCore(lines, atr, HoughNormalizationMode.MinMax);
+
+    internal static IReadOnlyList<HoughChannel> DetectChannelsCore(IReadOnlyList<HoughDetectedLine> lines,
+        double atr, HoughNormalizationMode normalization)
     {
         if (lines == null || lines.Count < 2) return Array.Empty<HoughChannel>();
 
@@ -543,10 +730,16 @@ public static class HoughTransformEngine
                     // Parallel pair found
                     HoughDetectedLine upper = l1.StartPrice > l2.StartPrice ? l1 : l2;
                     HoughDetectedLine lower = l1.StartPrice > l2.StartPrice ? l2 : l1;
+                    if (normalization != HoughNormalizationMode.MinMax && lower.StartPrice < 0 &&
+                        upper.StartPrice > decimal.MaxValue + lower.StartPrice) continue;
                     decimal width = upper.StartPrice - lower.StartPrice;
 
                     // Ensure channel width is statistically meaningful (at least 0.1 * ATR)
-                    decimal minChannelWidth = (decimal)(Math.Max(0.01, atr) * 0.1);
+                    double threshold = Math.Max(0.01, atr) * 0.1;
+                    decimal minChannelWidth;
+                    if (normalization == HoughNormalizationMode.MinMax) minChannelWidth = (decimal)threshold;
+                    else if (IndicatorCalculationHelper.ToDecimalOrNull(threshold) is decimal valid) minChannelWidth = valid;
+                    else continue;
                     if (width >= minChannelWidth)
                     {
                         double avgSlope = (l1.Slope + l2.Slope) * 0.5;

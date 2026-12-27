@@ -25,7 +25,7 @@ public class FibonacciMapTests(ITestOutputHelper log)
     private static CoreCandleData[] Bars(params decimal[] p) => p.Select((v,i) => Bar(i,v)).ToArray();
     private static PatternSeriesContext Context(CoreCandleData[] bars) =>
         new(bars.Select(c => new CandleData(c.Timestamp,c.Open,c.High,c.Low,c.Close,c.Volume)).ToArray(), bars.Length);
-    private static CoreFibonacciMapIndicator Create() => Assert.IsType<CoreFibonacciMapIndicator>(IndicatorFactory.CreateStatic(IndicatorType.FibonacciMap));
+    private static CoreFibonacciMapIndicator Create() => new();
 
     private static IIndicatorResult Run(CoreCandleData[] bars)
     {
@@ -129,11 +129,11 @@ public class FibonacciMapTests(ITestOutputHelper log)
     public void UnitsHistoryAndUnprovenSeries()
     {
         const IndicatorType type=IndicatorType.FibonacciMap;
-        var settings=Assert.Single(DefaultCoreIndicatorSettings.GetDefault().Where(s=>s.TypeEnum==type));
-        Assert.Contains(type,IndicatorFactory.GetRegisteredTypesStatic());
+        Assert.DoesNotContain(DefaultCoreIndicatorSettings.GetDefault(), s => s.TypeEnum == type);
+        Assert.False(IndicatorFactory.IsRegisteredStatic(type));
+        var settings=Create().GetDefaultSettings();
         Assert.IsType<CoreFibonacciMapParameter>(settings.ParameterObject); Assert.True(settings.IsOverlay);
-        var units=IndicatorOutputUnitCatalog.GetSeriesUnits(type)!;
-        Assert.Equal("price",units["Retrace"]); Assert.Equal("price",units["Extension"]);Assert.Equal("boolean",units["TimeHit"]);
+        Assert.Null(IndicatorOutputUnitCatalog.GetSeriesUnits(type));
         Assert.True(IndicatorChartSuppression.IsSuppressed(type,"TimeHit")); Assert.True(IndicatorChartSuppression.IsSuppressed(type,"Main"));
         Assert.False(IndicatorChartSuppression.IsSuppressed(type,"Extension")); Assert.False(IndicatorChartSuppression.IsSuppressed(type,"Retrace"));
         Assert.False(IndicatorChartSuppression.IsDataWindowSuppressed(type,"TimeHit"));

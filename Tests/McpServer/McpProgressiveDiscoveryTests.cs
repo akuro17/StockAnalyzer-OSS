@@ -802,6 +802,30 @@ public sealed class McpProgressiveDiscoveryTests : IDisposable
         Assert.Equal("arguments.symbols", actionInvokeRoot.GetProperty("param").GetString());
     }
 
+    [Fact]
+    public async Task InactiveChartExportTool_SurfacesFlagHintInSearchAndDirectToolsCallError()
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(30, "msft");
+        var cfg = Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(
+                new Microsoft.Extensions.Configuration.ConfigurationBuilder(),
+                McpTestSupport.DataTreeConfiguration(fixture))
+            .Build();
+        using var runtime = McpServerComposition.Create(cfg, new LogSink(new StringWriter(), quiet: true),
+            enableChartExport: false, progressiveDiscovery: true);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        // Search with export intent includes reconnectHint with --enable-chart-export even if unrelated tools didn't match.
+        (bool searchErr, _, JsonElement searchRoot) = await CallToolAsync(runtime, SearchToolsTool.ToolName, """{"query":"export"}""");
+        Assert.False(searchErr);
+        Assert.Contains("--enable-chart-export", searchRoot.GetProperty("reconnectHint").GetString(), StringComparison.Ordinal);
+
+        // Direct tools/call on inactive sa_export_chart_images returns -32602 with activation guidance.
+        using JsonDocument callResp = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_export_chart_images", """{"symbols":["MSFT"]}"""))!;
+        Assert.True(callResp.RootElement.TryGetProperty("error", out JsonElement error));
+        Assert.Equal(JsonRpcErrorCodes.InvalidParams, error.GetProperty("code").GetInt32());
+        Assert.Contains("--enable-chart-export", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     private sealed class SyntheticCandleGateway : EmptyReadOnlyStockAnalyzerGateway
     {
         private readonly StockAnalyzer.Core.ReadOnly.IReadOnlyStockAnalyzerGateway _inner;

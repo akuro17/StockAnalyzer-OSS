@@ -77,7 +77,6 @@ public sealed class IndicatorGuiMcpEquivalenceTests : IClassFixture<IndicatorGui
     [InlineData("OscillatorConfirmation")]
     [InlineData("ResidualChannel")]
     [InlineData("ReturnHistogram")]
-    [InlineData("LiquidityMap")]
     public Task G05FollowupChartMcpExactNamedSeries(string typeName) => EveryIndicatorGivesTheValuesOfTheChartPath(typeName);
 
     /// <summary>

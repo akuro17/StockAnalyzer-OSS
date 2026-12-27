@@ -56,6 +56,8 @@ public sealed class ChartRenderPipeline : IDisposable
     private (int Width, int Top, int Bottom, decimal Min, decimal Max, int Count, PriceScaleType Scale, SKColor Color) _drawingView;
     private SKPoint[] _drawingAnchors = Array.Empty<SKPoint>();
     private readonly SubWindowTransformCoordinator _subWindowTransformCoordinator = new();
+    private readonly ScreenSpaceCoordinateTransform _mainScreenSpaceTransform = new(0, 0);
+    private readonly List<ScreenSpaceCoordinateTransform> _subPanelScreenSpaceTransforms = new();
     private int _visibleIndicatorIndex;
 
     /// <summary>
@@ -225,7 +227,8 @@ public sealed class ChartRenderPipeline : IDisposable
         LayeredDrawingScene? layeredScene = null,
         ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default,
         AxisHitResult hoveredAxis = default,
-        bool skipBackground = false)
+        bool skipBackground = false,
+        bool currentDrawingIsScreenSpace = false)
     {
         // 0. Update Semantic Paint Cache with current theme
         var theme = renderConfig.ThemeManager?.CurrentTheme ?? ThemeColors.Light;
@@ -305,9 +308,10 @@ public sealed class ChartRenderPipeline : IDisposable
             canvas.Save();
             canvas.ClipRect(new SKRect((float)chartArea.Left, (float)chartArea.Top, (float)chartArea.Right, (float)chartArea.Bottom));
             canvas.Translate((float)chartArea.Left, (float)chartArea.Top);
+            _mainScreenSpaceTransform.UpdateRange(default, default, 0m, 0m, chartArea.Width, chartArea.Height);
             if (layeredScene != null)
             {
-                layeredScene.RenderPanel(canvas, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, coordinateTransform);
+                layeredScene.RenderPanel(canvas, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, coordinateTransform, _mainScreenSpaceTransform);
             }
             else
             {
@@ -315,7 +319,16 @@ public sealed class ChartRenderPipeline : IDisposable
             }
             // Preview the in-progress shape here only when it belongs to the main chart; a sub-panel
             // shape is previewed by its own panel pass (Step 7.5), never on the main chart.
-            _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, coordinateTransform, ChartLayoutExtensions.MainChartPanelIndex);
+            bool screenPreview = currentDrawingIsScreenSpace || currentDrawingObject?.IsPinnedToChart == true;
+            if (screenPreview && currentDrawingObject != null && DrawingPinPolicy.NeedsProjection(currentDrawingObject))
+            {
+                currentDrawingObject = PinnedDrawingProjection.Resolve(currentDrawingObject, true);
+                screenPreview = false;
+            }
+            var mainFeedbackTransform = screenPreview
+                ? _mainScreenSpaceTransform
+                : coordinateTransform;
+            _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, mainFeedbackTransform, ChartLayoutExtensions.MainChartPanelIndex);
             rulerRenderer.RubberBandAction?.Invoke(canvas);
             canvas.Restore();
 
@@ -343,18 +356,27 @@ public sealed class ChartRenderPipeline : IDisposable
                     if (subTransform == null) continue;
 
                     var pa = layout.PanelAreas[k];
+                    while (_subPanelScreenSpaceTransforms.Count <= k)
+                    {
+                        _subPanelScreenSpaceTransforms.Add(new ScreenSpaceCoordinateTransform(0, 0));
+                    }
+                    var subScreenSpaceTransform = _subPanelScreenSpaceTransforms[k];
+                    subScreenSpaceTransform.UpdateRange(default, default, 0m, 0m, pa.Width, pa.Height);
                     canvas.Save();
                     canvas.ClipRect(new SKRect((float)pa.Left, (float)pa.Top, (float)pa.Right, (float)pa.Bottom), SKClipOperation.Intersect, true);
                     canvas.Translate((float)pa.Left, (float)pa.Top);
                     if (layeredScene != null && _pipelineIndexToKey.TryGetValue(k, out var panelKey))
                     {
-                        layeredScene.RenderPanel(canvas, panelKey, subTransform);
+                        layeredScene.RenderPanel(canvas, panelKey, subTransform, subScreenSpaceTransform);
                     }
                     else
                     {
                         objectManager.RenderPanel(canvas, k, subTransform);
                     }
-                    _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, subTransform, k);
+                    ICoordinateTransform subFeedbackTransform = screenPreview
+                        ? subScreenSpaceTransform
+                        : subTransform;
+                    _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, subFeedbackTransform, k);
                     canvas.Restore();
                 }
             }
@@ -517,7 +539,7 @@ public sealed class ChartRenderPipeline : IDisposable
         var objects = objectManager.Objects;
         for (int i = 0; i < objects.Count; i++)
         {
-            if (objects[i] is IAxisProjectable projectable)
+            if (PinnedDrawingProjection.Resolve(objects[i]) is IAxisProjectable projectable)
             {
                 foreach (var request in projectable.GetAxisProjections(snapshot, renderConfig))
                     _axisLabelBuffer.Add(request);

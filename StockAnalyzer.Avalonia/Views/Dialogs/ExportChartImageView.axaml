@@ -154,8 +154,15 @@
                                        IsVisible="{Binding IsCurrentOnly}" FontSize="{DynamicResource DetailFontSize}"/>
                         </StackPanel>
                         <CheckBox IsChecked="{Binding ExportUsingCurrentChartType, Mode=TwoWay}"
+                                  IsEnabled="{Binding CanToggleCurrentChartType}"
                                   Content="{l:Localize Dialog_ExportChartImage_UseCurrentChartType}"
-                                  ToolTip.Tip="{l:Localize Dialog_ExportChartImage_TypedHelp}"/>
+                                  ToolTip.Tip="{l:Localize Dialog_ExportChartImage_TypedHelp}"
+                                  ToolTip.ShowOnDisabled="True"/>
+                        <TextBlock Text="{Binding TypedExportNotice}"
+                                   IsVisible="{Binding TypedExportNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                   TextWrapping="Wrap"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"/>
                     </StackPanel>
 
                     <StackPanel Spacing="8" IsVisible="{Binding IsIndicatorSelectionVisible}">
@@ -381,6 +388,11 @@
 
                     <!-- Toggles -->
                     <StackPanel Spacing="8" Margin="0,4,0,0">
+                        <StackPanel.Styles>
+                            <Style Selector="CheckBox">
+                                <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
+                            </Style>
+                        </StackPanel.Styles>
                         <CheckBox IsChecked="{Binding IncludeVisualHeader, Mode=TwoWay}"
                                   Content="{l:Localize Dialog_ExportChartImage_IncludeHeader}"/>
 
@@ -396,7 +408,7 @@
                                   CornerRadius="4">
                             <Expander.Header>
                                 <TextBlock Text="{l:Localize Dialog_ExportChartImage_HeaderItems_Title}"
-                                           FontSize="{DynamicResource DetailFontSize}"
+                                           FontSize="{DynamicResource BaseFontSize}"
                                            FontWeight="SemiBold"
                                            Foreground="{DynamicResource Brush.Text.Secondary}"/>
                             </Expander.Header>
@@ -448,6 +460,19 @@
                            Stretch="Uniform"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Center"/>
+
+                    <!-- Preview Unavailable / Refusal Overlay -->
+                    <Border IsVisible="{Binding HasPreviewError}"
+                            Padding="20"
+                            CornerRadius="4">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" MaxWidth="360">
+                            <TextBlock Text="{Binding PreviewErrorMessage}"
+                                       TextWrapping="Wrap"
+                                       TextAlignment="Center"
+                                       FontSize="{DynamicResource DetailFontSize}"
+                                       Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                        </StackPanel>
+                    </Border>
 
                     <!-- Loading Indicator -->
                     <Border IsVisible="{Binding IsLoadingPreview}"
@@ -728,8 +753,10 @@
                 BorderBrush="{DynamicResource Brush.Border.Primary}"
                 BorderThickness="0,1,0,0">
             <Grid ColumnDefinitions="*, Auto" Margin="24,0">
-                <TextBlock Text="{Binding StatusMessage}"
+                <TextBlock Text="{Binding DisplayStatusMessage}"
                            IsVisible="{Binding IsSingleTabActive}"
+                           TextWrapping="Wrap"
+                           Margin="0,0,12,0"
                            FontSize="{DynamicResource DetailFontSize}"
                            Foreground="{DynamicResource Brush.Text.Secondary}"
                            VerticalAlignment="Center"/>

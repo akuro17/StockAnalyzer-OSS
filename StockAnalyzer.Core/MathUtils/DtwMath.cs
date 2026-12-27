@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace StockAnalyzer.Core.MathUtils;
 
@@ -35,17 +36,7 @@ public static class DtwMath
     /// <exception cref="ArgumentException">Either sequence is empty, or the radius is below <see cref="UnconstrainedRadius"/>.</exception>
     public static double Calculate(ReadOnlySpan<double> p, ReadOnlySpan<double> q, int sakoeChibaRadius = UnconstrainedRadius)
     {
-        if (p.Length == 0 || q.Length == 0)
-        {
-            throw new ArgumentException("Input series must not be empty.");
-        }
-
-        if (sakoeChibaRadius < UnconstrainedRadius)
-        {
-            throw new ArgumentException(
-                $"Sakoe-Chiba radius must be >= {UnconstrainedRadius} ({UnconstrainedRadius} = unconstrained).",
-                nameof(sakoeChibaRadius));
-        }
+        ValidateInputs(p.Length, q.Length, sakoeChibaRadius);
 
         for (int i = 0; i < p.Length; i++)
         {
@@ -56,6 +47,48 @@ public static class DtwMath
             if (double.IsNaN(q[j])) return double.NaN;
         }
 
+        return CalculateValidated(p, q, sakoeChibaRadius, CancellationToken.None);
+    }
+
+    /// <summary>DTW with an explicit logical matrix budget and request cancellation. Non-finite input returns NaN.</summary>
+    public static double CalculateBounded(ReadOnlySpan<double> p, ReadOnlySpan<double> q, int sakoeChibaRadius, CancellationToken cancellationToken)
+    {
+        ValidateInputs(p.Length, q.Length, sakoeChibaRadius);
+        MathBufferLimits.ValidateDtwMatrixBudget(p.Length, q.Length);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (HasNonfinite(p) || HasNonfinite(q))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return double.NaN;
+        }
+        return CalculateValidated(p, q, sakoeChibaRadius, cancellationToken);
+    }
+
+    internal static bool HasNonfinite(ReadOnlySpan<double> values)
+    {
+        foreach (double value in values)
+            if (!double.IsFinite(value)) return true;
+        return false;
+    }
+
+    private static void ValidateInputs(int pLength, int qLength, int sakoeChibaRadius)
+    {
+        if (pLength == 0 || qLength == 0)
+        {
+            throw new ArgumentException("Input series must not be empty.");
+        }
+
+        if (sakoeChibaRadius < UnconstrainedRadius)
+        {
+            throw new ArgumentException(
+                $"Sakoe-Chiba radius must be >= {UnconstrainedRadius} ({UnconstrainedRadius} = unconstrained).",
+                nameof(sakoeChibaRadius));
+        }
+    }
+
+    private static double CalculateValidated(ReadOnlySpan<double> p, ReadOnlySpan<double> q, int sakoeChibaRadius, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (p.Length == 1 && q.Length == 1)
         {
             return Math.Abs(p[0] - q[0]);
@@ -63,25 +96,26 @@ public static class DtwMath
 
         // Ensure q is the shorter sequence (M <= N) for O(min(N, M)) buffer allocation.
         return p.Length < q.Length
-            ? CalculateInternal(q, p, sakoeChibaRadius)
-            : CalculateInternal(p, q, sakoeChibaRadius);
+            ? CalculateInternal(q, p, sakoeChibaRadius, cancellationToken)
+            : CalculateInternal(p, q, sakoeChibaRadius, cancellationToken);
     }
 
-    private static double CalculateInternal(ReadOnlySpan<double> p, ReadOnlySpan<double> q, int radius)
+    private static double CalculateInternal(ReadOnlySpan<double> p, ReadOnlySpan<double> q, int radius, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int m = q.Length;
 
         if (m <= MathBufferLimits.StackAllocThreshold)
         {
             Span<double> prev = stackalloc double[m];
             Span<double> curr = stackalloc double[m];
-            return ComputeCore(p, q, radius, prev, curr);
+            return ComputeCore(p, q, radius, prev, curr, cancellationToken);
         }
 
         double[] pool = LargeBufferPool<double>.Rent(m * 2);
         try
         {
-            return ComputeCore(p, q, radius, pool.AsSpan(0, m), pool.AsSpan(m, m));
+            return ComputeCore(p, q, radius, pool.AsSpan(0, m), pool.AsSpan(m, m), cancellationToken);
         }
         finally
         {
@@ -95,12 +129,14 @@ public static class DtwMath
         ReadOnlySpan<double> q,
         int radius,
         Span<double> prev,
-        Span<double> curr)
+        Span<double> curr,
+        CancellationToken cancellationToken)
     {
         int n = p.Length;
         int m = q.Length;
         bool banded = radius != UnconstrainedRadius;
 
+        cancellationToken.ThrowIfCancellationRequested();
         // Base row: i = 0 (band center is column 0)
         double d0 = p[0] - q[0];
         prev[0] = d0 * d0;
@@ -119,6 +155,7 @@ public static class DtwMath
         // Subsequent rows: i = 1 .. n-1 (n >= 2 here, so n - 1 > 0)
         for (int i = 1; i < n; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int jStart = 0;
             int jEnd = m - 1;
             if (banded)
@@ -145,6 +182,7 @@ public static class DtwMath
             curr.CopyTo(prev);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return Math.Sqrt(prev[m - 1]);
     }
 }

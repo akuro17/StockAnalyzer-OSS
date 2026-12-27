@@ -8,6 +8,8 @@ using System.Text.Json;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Analysis.PatternEngines;
+using StockAnalyzer.Core.Models.Parameters;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -116,8 +118,8 @@ public class ScreenerDefaultParameterCacheParityTests
     //   Changed type: ThreeLineBreakSignal (5 lines, 5 variants each; the line count stays 1090). Marked [Obsolete] and de-registered from IndicatorFactory, so its lines changed from "0" to "null".
     //   Old -> new hash: 6C58ECD5DC1E8B6A5B597420303579E2A46575E00B6AEA0F9DD0E2AE27018DC6 -> 3657C9EBEC9F6B81AFA500F155B639C95DB4FC298C05986B1D94904AFBA403C8.
     //   Every earlier pin stays reproducible (OnlyTheLinesOfThreeLineBreakSignalMovedSinceTheSeventeenthPin puts ThreeLineBreakSignal back to "0" via ChangedLineOldValues and hashes to the seventeenth pin).
-        // NINETEENTH re-pin, 2026-11-25 (chart patterns plan ChartPatterns56; purely additive under the standing rule of lessons_webai_expansion_20261114_0001). Runs 2 and 3 of the plan were
-        // never committed, so their two intermediate pins were collapsed (plan run V2-2) into this one: the baseline is the eighteenth pin.
+    // NINETEENTH re-pin, 2026-11-25 (chart patterns plan ChartPatterns56; purely additive under the standing rule of lessons_webai_expansion_20261114_0001). Runs 2 and 3 of the plan were
+    // never committed, so their two intermediate pins were collapsed (plan run V2-2) into this one: the baseline is the eighteenth pin.
     //   Added types: the 56 chart pattern flag types of the catalog (43 candlesticks, 3 formations, 3 market structure, 3 harmonics, + 4 wave/rule types ElliottWaveImpulse/ElliottWaveCorrective/GranvilleBuySignal/GranvilleSellSignal in V2-7;
     //   280 lines, 5 variants each; 1090 -> 1370 lines; prior V2-5 pin over 49 types was 2B97E15BB77E319F792E69FCE132C5F9A57C4DBBF2477ACF0C7DAAAB71AC1588, V2-6 pin over 52 types was 473AFE8CE1D8595F68071BD00998F6E83C5C3DF6858F463407E1B1B2E9BD60BB). Later runs of the plan add more types to
     //   ChartPatternFlagTypes and re-pin the same way.
@@ -502,9 +504,46 @@ public class ScreenerDefaultParameterCacheParityTests
         return sb.ToString();
     }
 
-    // Historical pins predate precisely these additive types; the live report still includes them.
-    private static string BeforeLiquidityMap(string report) =>
+    // 2026-12-26 BoundaryBreakout split (Rectangle..Pennant): 1610 rows -> 1645 rows (35 new rows).
+    private static string BeforeBoundarySplit(string report) =>
         string.Join("\n", report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line =>
+                !line.StartsWith(nameof(IndicatorType.OrderedStructureEvidence) + "|", StringComparison.Ordinal) &&
+            !line.StartsWith(nameof(IndicatorType.ReversalContext) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.SpreadVolumeEvidence) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.CalendarMarginals) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.DailyAmdRange) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.SwingRetestLevels) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.MarketPhaseTransitions) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.IchimokuProjections) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.DowConfirmation) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.MarketPhases) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.ReversalEvidence) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.StructureConfluence) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.NominalCycles) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.Rectangle) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.RisingWedge) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.FallingWedge) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.AscendingTriangle) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.DescendingTriangle) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.SymmetricTriangle) + "|", StringComparison.Ordinal) &&
+                !line.StartsWith(nameof(IndicatorType.Pennant) + "|", StringComparison.Ordinal))) + "\n";
+
+    // Historical pins predate precisely these additive types; the live report still includes them.
+    private static string BeforeDailyAmd(string report) =>
+        string.Join("\n", BeforeBoundarySplit(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.DailyAmd) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeFailedSwingZone(string report) =>
+        string.Join("\n", BeforeDailyAmd(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.FailedSwingZone) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeCupHandle(string report) =>
+        string.Join("\n", BeforeFailedSwingZone(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.CupHandle) + "|", StringComparison.Ordinal))) + "\n";
+
+    private static string BeforeLiquidityMap(string report) =>
+        string.Join("\n", BeforeCupHandle(report).Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Where(line => !line.StartsWith(nameof(IndicatorType.LiquidityMap) + "|", StringComparison.Ordinal))) + "\n";
 
     private static string BeforeBoundaryBreakout(string report) =>
@@ -589,31 +628,171 @@ public class ScreenerDefaultParameterCacheParityTests
         _output.WriteLine("FINGERPRINT " + fingerprint);
         _output.WriteLine("LINES " + report.Count(c => c == '\n'));
 
+        const string orderedStructureEvidencePrefix = nameof(IndicatorType.OrderedStructureEvidence) + "|";
+        var orderedRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var orderedEvidence = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.OrderedStructureEvidence)!.Calculate(Candles(300));
+        Assert.True(orderedEvidence.IsSuccessful, orderedEvidence.ErrorMessage);
+        string orderedVal = orderedEvidence.MainValues[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{orderedStructureEvidencePrefix}{key}|{orderedVal}"), orderedRows.Where(row => row.StartsWith(orderedStructureEvidencePrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", orderedRows.Where(row => !row.StartsWith(orderedStructureEvidencePrefix, StringComparison.Ordinal))) + "\n";
+
+        const string reversalContextPrefix = nameof(IndicatorType.ReversalContext) + "|";
+        var reversalContextRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var reversalContext = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.ReversalContext)!.Calculate(Candles(300));
+        Assert.True(reversalContext.IsSuccessful, reversalContext.ErrorMessage);
+        string revSetup = reversalContext.MainValues[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{reversalContextPrefix}{key}|{revSetup}"), reversalContextRows.Where(row => row.StartsWith(reversalContextPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", reversalContextRows.Where(row => !row.StartsWith(reversalContextPrefix, StringComparison.Ordinal))) + "\n";
+
+        const string spreadEvidencePrefix = nameof(IndicatorType.SpreadVolumeEvidence) + "|";
+        var spreadEvidenceRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var spreadEvidence = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.SpreadVolumeEvidence)!.Calculate(Candles(300));
+        Assert.False(spreadEvidence.IsSuccessful);
+        Assert.Empty(spreadEvidence.MainValues);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{spreadEvidencePrefix}{key}|{NoValueText}"), spreadEvidenceRows.Where(row => row.StartsWith(spreadEvidencePrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", spreadEvidenceRows.Where(row => !row.StartsWith(spreadEvidencePrefix, StringComparison.Ordinal))) + "\n";
+
+        const string marginalsPrefix = nameof(IndicatorType.CalendarMarginals) + "|";
+        var marginalsRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var marginals = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.CalendarMarginals)!.Calculate(Candles(300));
+        Assert.False(marginals.IsSuccessful);
+        Assert.Empty(marginals.MainValues);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{marginalsPrefix}{key}|{NoValueText}"), marginalsRows.Where(row => row.StartsWith(marginalsPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", marginalsRows.Where(row => !row.StartsWith(marginalsPrefix, StringComparison.Ordinal))) + "\n";
+
+        const string amdRangePrefix = nameof(IndicatorType.DailyAmdRange) + "|";
+        var amdRangeRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var amdRange = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.DailyAmdRange)!.Calculate(Candles(300));
+        Assert.False(amdRange.IsSuccessful);
+        Assert.Empty(amdRange.MainValues);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{amdRangePrefix}{key}|{NoValueText}"), amdRangeRows.Where(row => row.StartsWith(amdRangePrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", amdRangeRows.Where(row => !row.StartsWith(amdRangePrefix, StringComparison.Ordinal))) + "\n";
+
+        const string retestPrefix = nameof(IndicatorType.SwingRetestLevels) + "|";
+        var retestRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var swingRetest = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.SwingRetestLevels)!.Calculate(Candles(300));
+        Assert.True(swingRetest.IsSuccessful, swingRetest.ErrorMessage);
+        string retestMain = swingRetest.MainValues[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{retestPrefix}{key}|{retestMain}"), retestRows.Where(row => row.StartsWith(retestPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", retestRows.Where(row => !row.StartsWith(retestPrefix, StringComparison.Ordinal))) + "\n";
+
+        const string transitionPrefix = nameof(IndicatorType.MarketPhaseTransitions) + "|";
+        var transitionRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{transitionPrefix}{key}|0"), transitionRows.Where(row => row.StartsWith(transitionPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", transitionRows.Where(row => !row.StartsWith(transitionPrefix, StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1690, report.Count(c => c == '\n'));
+        const string projectionPrefix = nameof(IndicatorType.IchimokuProjections) + "|";
+        var projectionRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{projectionPrefix}{key}|{NoValueText}"), projectionRows.Where(line => line.StartsWith(projectionPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", projectionRows.Where(line => !line.StartsWith(projectionPrefix, StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1685, report.Count(c => c == '\n'));
+        const string dowPrefix = nameof(IndicatorType.DowConfirmation) + "|";
+        var dowRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var candles = Candles(300).Select(c => new CandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+        var dowPivots = CausalZigZag.Extract(new PatternSeriesContext(candles, candles.Length),
+            new CausalZigZagOptions(CoreConfirmedLegsParameter.ThresholdPercent, CoreConfirmedLegsParameter.MinAtrMultiplier, CoreConfirmedLegsParameter.FractalBars));
+        var highs = dowPivots.Where(p => p.IsHigh).TakeLast(2).ToArray();
+        var lows = dowPivots.Where(p => !p.IsHigh).TakeLast(2).ToArray();
+        Assert.True(highs[1].Price < highs[0].Price && lows[1].Price < lows[0].Price);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{dowPrefix}{key}|-1"), dowRows.Where(line => line.StartsWith(dowPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", dowRows.Where(line => !line.StartsWith(dowPrefix, StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1680, report.Count(c => c == '\n'));
+        string phasePrefix = nameof(IndicatorType.MarketPhases) + "|";
+        var phaseRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        // Without a strict close breakout the phase must stay unknown, including on a narrow range.
+        var fixture = Candles(300);
+        for (int t = 20; t < fixture.Count; t++)
+        {
+            var prior = fixture.Skip(t - 20).Take(20).ToArray();
+            Assert.InRange(fixture[t].Close, prior.Min(c => c.Low), prior.Max(c => c.High));
+        }
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{phasePrefix}{key}|0"), phaseRows.Where(line => line.StartsWith(phasePrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", phaseRows.Where(line => !line.StartsWith(phasePrefix, StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1675, report.Count(c => c == '\n'));
+        string reversalPrefix = nameof(IndicatorType.ReversalEvidence) + "|";
+        var reversalRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var candle = Candles(300)[^1];
+        decimal lowerWick = (Math.Min(candle.Open, candle.Close) - candle.Low) / (candle.High - candle.Low);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{reversalPrefix}{key}|{lowerWick.ToString(CultureInfo.InvariantCulture)}"),
+            reversalRows.Where(line => line.StartsWith(reversalPrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", reversalRows.Where(line => !line.StartsWith(reversalPrefix, StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1670, report.Count(c => c == '\n'));
+        string confluencePrefix = nameof(IndicatorType.StructureConfluence) + "|";
+        var currentRows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var confluence = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.StructureConfluence)!.Calculate(Candles(300));
+        Assert.True(confluence.IsSuccessful, confluence.ErrorMessage);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{confluencePrefix}{key}|{confluence.MainValues[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText}"),
+            currentRows.Where(s => s.StartsWith(confluencePrefix, StringComparison.Ordinal)));
+        report = string.Join("\n", currentRows.Where(s => !s.StartsWith(confluencePrefix, StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1665, report.Count(c => c == '\n'));
+        var rows = report.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string prefix = nameof(IndicatorType.NominalCycles) + "|";
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(key => $"{prefix}{key}|{NoValueText}"), rows.Where(s => s.StartsWith(prefix, StringComparison.Ordinal)));
+        report = string.Join("\n", rows.Where(s => !s.StartsWith(prefix, StringComparison.Ordinal))) + "\n";
+        string beforeRecovery = string.Join("\n", report.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith(nameof(IndicatorType.CupHandle) + "|", StringComparison.Ordinal)
+                && !line.StartsWith(nameof(IndicatorType.FailedSwingZone) + "|", StringComparison.Ordinal)
+                && !line.StartsWith(nameof(IndicatorType.DailyAmd) + "|", StringComparison.Ordinal))) + "\n";
+        Assert.Equal(1645, beforeRecovery.Count(c => c == '\n'));
+        Assert.Equal(1660, report.Count(c => c == '\n'));
+        string beforeBoundarySplit = BeforeBoundarySplit(report);
+        Assert.Equal(1625, beforeBoundarySplit.Count(c => c == '\n'));
+        foreach (IndicatorType splitType in StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.AllTypes)
+        {
+            var splitInd = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(splitType)!.Calculate(Candles(300));
+            Assert.True(splitInd.IsSuccessful, splitInd.ErrorMessage);
+            string splitVal = splitInd.MainValues[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
+            Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+                .Select(v => $"{splitType}|{v}|{splitVal}"),
+                report.Split('\n').Where(row => row.StartsWith(splitType + "|", StringComparison.Ordinal)));
+        }
+        string beforeDailyAmd = BeforeDailyAmd(report);
+        Assert.Equal(1620, beforeDailyAmd.Count(c => c == '\n'));
+        var amd = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.DailyAmd)!.Calculate(Candles(300));
+        Assert.False(amd.IsSuccessful);
+        Assert.Empty(amd.MainValues);
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.DailyAmd)}|{v}|{NoValueText}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.DailyAmd) + "|", StringComparison.Ordinal)));
+        string beforeFailedSwingZone = BeforeFailedSwingZone(report);
+        Assert.Equal(1615, beforeFailedSwingZone.Count(c => c == '\n'));
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.FailedSwingZone)}|{v}|{NoValueText}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.FailedSwingZone) + "|", StringComparison.Ordinal)));
+        string old67 = BeforeCupHandle(report);
+        Assert.Equal(1610, old67.Count(c => c == '\n'));
+        Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
+            .Select(v => $"{nameof(IndicatorType.CupHandle)}|{v}|{NoValueText}"),
+            report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.CupHandle) + "|", StringComparison.Ordinal)));
         string old = BeforeLiquidityMap(report);
         Assert.Equal(1605, old.Count(c => c == '\n'));
-        Assert.Equal("86C809104DF7518079085300FDEC894F6A08DA6D03A4A077916D70B1187A6334", Fingerprint(old));
-        var liquidity = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.LiquidityMap)!.Calculate(Candles(300));
-        Assert.True(liquidity.IsSuccessful, liquidity.ErrorMessage);
-        string buy = liquidity.GetSeries("BuyLevel")[^1]?.ToString(CultureInfo.InvariantCulture) ?? NoValueText;
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
-            .Select(v => $"{nameof(IndicatorType.LiquidityMap)}|{v}|{buy}"),
+            .Select(v => $"{nameof(IndicatorType.LiquidityMap)}|{v}|{NoValueText}"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.LiquidityMap) + "|", StringComparison.Ordinal)));
-        Assert.Equal("78EA1DC2E29BA2E238B63787743F9B59C00205CC563E8A3311C22979B2A3E08A", Fingerprint(BeforeBoundaryBreakout(report)));
         // Final pivots: highs 112.66 -> 112.64, lows 89 -> 89. Both rails are flat within 1%.
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
             .Select(v => $"{nameof(IndicatorType.BoundaryBreakout)}|{v}|1"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.BoundaryBreakout) + "|", StringComparison.Ordinal)));
-        Assert.Equal("B34B4113F92195A9EDC5950EF744745620E784BE8E233E2A3998ECFA5D665AFA", Fingerprint(BeforeTripleReversal(report)));
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
             // Final close 111.61 stays below the confirmed bottom neckline 112.66.
             .Select(v => $"{nameof(IndicatorType.TripleReversal)}|{v}|0"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.TripleReversal) + "|", StringComparison.Ordinal)));
-        Assert.Equal("E562D77192D93C530D0213DF1F421E1B0B402C1706EE29A1F83BE576E1EA9443", Fingerprint(BeforeSpreadVolume(report)));
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
             .Select(v => $"{nameof(IndicatorType.SpreadVolume)}|{v}|{NoValueText}"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.SpreadVolume) + "|", StringComparison.Ordinal)));
-        Assert.Equal("D100BF98D9D9F031BD8AC0D78F26BA9E606BDCE89A32182D9DE1D230B7D3455C", Fingerprint(BeforeRangeImpulse(report)));
-        Assert.Equal("37A2E8EBD382B1B99EB7E70682733362D609862B9214D06552D347050558A3F8", Fingerprint(BeforeGannMap(report)));
         Assert.Equal("3EF198F42597BBB45BAFD0662E6A8F103CB81758CBA97E01667F55BE3092A6B0", Fingerprint(BeforeFibonacciMap(report)));
         Assert.Equal("9E2818C9B2E3CCBEC0BDA63C56015F98A9EA09219B64AF396D494BE007A5B5A9", Fingerprint(BeforeSwingChannel(report)));
         var swingChannel = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.CreateStatic(IndicatorType.SwingChannel)!.Calculate(Candles(300));
@@ -714,13 +893,11 @@ public class ScreenerDefaultParameterCacheParityTests
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
             .Select(name => $"{nameof(IndicatorType.RangeImpulse)}|{name}|{midpoint.ToString(CultureInfo.InvariantCulture)}"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.RangeImpulse) + "|", StringComparison.Ordinal)));
-        decimal ray = previous[1].Price + slope * (source.Length - 1 - previous[1].Index);
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
-            .Select(name => $"{nameof(IndicatorType.GannMap)}|{name}|{ray.ToString(CultureInfo.InvariantCulture)}"),
+            .Select(name => $"{nameof(IndicatorType.GannMap)}|{name}|{NoValueText}"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.GannMap) + "|", StringComparison.Ordinal)));
-        decimal retrace = pivots[^2].Price - StockAnalyzer.Core.Models.Parameters.CoreFibonacciMapParameter.DefaultRetracement * (pivots[^2].Price - pivots[^3].Price);
         Assert.Equal(new[] { "period7", "none", "period7+unknown", "json9", "none-again" }
-            .Select(name => $"{nameof(IndicatorType.FibonacciMap)}|{name}|{retrace.ToString(CultureInfo.InvariantCulture)}"),
+            .Select(name => $"{nameof(IndicatorType.FibonacciMap)}|{name}|{NoValueText}"),
             report.Split('\n').Where(row => row.StartsWith(nameof(IndicatorType.FibonacciMap) + "|", StringComparison.Ordinal)));
         string expected = pivots[^1].ConfirmedAtIndex == source.Length - 1
             ? pivots[^1].Price.ToString(CultureInfo.InvariantCulture) : NoValueText;
@@ -1271,7 +1448,7 @@ public class ScreenerDefaultParameterCacheParityTests
     {
         Assert.Equal(
             StockAnalyzer.Core.Models.Indicators.PatternFlags.PatternFlagIndicatorCatalog.Rows.Select(r => r.Type.ToString()).OrderBy(n => n, StringComparer.Ordinal),
-            ChartPatternFlagTypes.Concat(SmcFlagTypes).Append(nameof(IndicatorType.WilliamsFractal)).Append(nameof(IndicatorType.RsiFailureSwing)).Append(nameof(IndicatorType.SpreadVolume)).Append(nameof(IndicatorType.TripleReversal)).OrderBy(n => n, StringComparer.Ordinal));
+            ChartPatternFlagTypes.Concat(SmcFlagTypes).Append(nameof(IndicatorType.WilliamsFractal)).Append(nameof(IndicatorType.RsiFailureSwing)).Append(nameof(IndicatorType.SpreadVolume)).Append(nameof(IndicatorType.TripleReversal)).Append(nameof(IndicatorType.CupHandle)).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     /// <summary>

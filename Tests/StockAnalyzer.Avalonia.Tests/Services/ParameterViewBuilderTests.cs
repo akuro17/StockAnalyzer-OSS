@@ -630,6 +630,78 @@ public class ParameterViewBuilderTests
         var content = checkBox.Content?.ToString();
         Assert.False(string.IsNullOrWhiteSpace(content));
     }
+
+    [AvaloniaTheory]
+    [InlineData(typeof(CoreRectangleParameter), 61, ParameterFormLayout.InlineLabel, "en")]
+    [InlineData(typeof(CoreRisingWedgeParameter), 61, ParameterFormLayout.TwoColumnFields, "ja")]
+    [InlineData(typeof(CoreFallingWedgeParameter), 61, ParameterFormLayout.InlineLabel, "en")]
+    [InlineData(typeof(CoreAscendingTriangleParameter), 61, ParameterFormLayout.TwoColumnFields, "ja")]
+    [InlineData(typeof(CoreDescendingTriangleParameter), 61, ParameterFormLayout.InlineLabel, "en")]
+    [InlineData(typeof(CoreSymmetricTriangleParameter), 61, ParameterFormLayout.TwoColumnFields, "ja")]
+    [InlineData(typeof(CorePennantParameter), 16, ParameterFormLayout.InlineLabel, "en")]
+    [InlineData(typeof(CorePennantParameter), 16, ParameterFormLayout.TwoColumnFields, "ja")]
+    public void SplitBoundaryParameters_UseStrictFormationBarsEditor_WithPerTypeBounds(
+        Type paramType, int expectedMax, ParameterFormLayout layout, string language)
+    {
+        var loc = LocalizationManager.Instance;
+        string original = loc.CurrentLanguage;
+        loc.Initialize(language);
+        Window? window = null;
+        try
+        {
+            var parameter = (CoreBoundaryPatternParameterBase)Activator.CreateInstance(paramType)!;
+            parameter.MinFormationBars = 7;
+
+            var root = new ParameterViewBuilder().Build(parameter, Array.Empty<string>(), layout);
+            window = new Window { Content = root, Width = 800, Height = 400 };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var field = Assert.Single(root.GetVisualDescendants().OfType<NumericUpDown>());
+            Assert.Equal(4m, field.Minimum);
+            Assert.Equal((decimal)expectedMax, field.Maximum);
+            Assert.Equal(7m, field.Value);
+
+            string expectedLabel = loc.Get("Param_MinFormationBars");
+            Assert.NotEqual("Param_MinFormationBars", expectedLabel);
+            Assert.Contains(root.GetVisualDescendants().OfType<TextBlock>(), tb => tb.Text == expectedLabel);
+
+            var box = Assert.Single(field.GetVisualDescendants().OfType<TextBox>());
+            string rejectionReason = string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                loc.Get("Param_FormationBarsInvalid"), 4, expectedMax);
+
+            // Out-of-range value (e.g., 17 for Pennant or 62 for others) must be rejected without mutating the model.
+            Assert.True(box.Focus());
+            box.SelectAll();
+            window.KeyTextInput((expectedMax + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(7, parameter.MinFormationBars);
+            window.KeyPress(Key.Enter, RawInputModifiers.None);
+            window.KeyRelease(Key.Enter, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(7, parameter.MinFormationBars);
+            Assert.Equal(7m, field.Value);
+            Assert.Contains(root.GetVisualDescendants().OfType<TextBlock>(), tb => tb.IsVisible && tb.Text == rejectionReason);
+
+            // Valid upper bound must commit cleanly.
+            Assert.True(box.Focus());
+            box.SelectAll();
+            window.KeyTextInput(expectedMax.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Dispatcher.UIThread.RunJobs();
+            window.KeyPress(Key.Enter, RawInputModifiers.None);
+            window.KeyRelease(Key.Enter, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(expectedMax, parameter.MinFormationBars);
+            Assert.Equal((decimal)expectedMax, field.Value);
+            Assert.DoesNotContain(root.GetVisualDescendants().OfType<TextBlock>(), tb => tb.IsVisible && tb.Text == rejectionReason);
+        }
+        finally
+        {
+            window?.Close();
+            loc.Initialize(original);
+        }
+    }
 }
 
 

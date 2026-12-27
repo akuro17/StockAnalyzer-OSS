@@ -134,8 +134,9 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
                     !scene.Results.TryGetValue(item.Id, out var result) || !result.IsSuccessful ? "Unavailable" : null;
                 if (reason != null) exclusions.Add(Exclusion(item.DisplayName ?? item.Id, reason));
             }
-            drawings = ExportDrawingProjection.Create(source, chart, scene.Reverse,
-                new DrawingCalculationContext(snapshot.AllCandles, scene.Results, eligible, input.Symbol), exclusions);
+            var calculation = new DrawingCalculationContext(snapshot.AllCandles, scene.Results, eligible, input.Symbol);
+            drawings = ExportDrawingProjection.Create(source, chart, scene.Reverse, calculation, exclusions);
+            await drawings.PreparePinnedAsync(source, calculation, exclusions, token);
             token.ThrowIfCancellationRequested();
             source.Validate();
             return new(chart, drawings, prepared.Start, prepared.End, string.Join(Environment.NewLine, exclusions), lease, scene.Reverse);

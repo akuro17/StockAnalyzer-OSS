@@ -1014,4 +1014,158 @@ public sealed class RenderChartImageToolTests : IDisposable
         Assert.Equal(LastDay.ToString("yyyy-MM-dd"), staggeredDerived.GetProperty("leftLatestDate").GetString());
         Assert.Equal(laggedLastDay.ToString("yyyy-MM-dd"), staggeredDerived.GetProperty("rightLatestDate").GetString());
     }
+
+    [Fact]
+    public async Task CandlestickWithBaselineOrNormalization_ReturnsInvalidArgument_NotInternalError()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument baselineResp = await RenderAsync(
+            dispatcher,
+            ",\"style\":\"UserSettings\",\"baseline\":{\"mode\":\"Value\",\"value\":13455}");
+        Assert.True(McpTestSupport.IsError(baselineResp));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(baselineResp));
+        Assert.Equal("baseline", Param(baselineResp));
+        Assert.Contains("CloseLine", McpTestSupport.Structured(baselineResp).GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        using JsonDocument normResp = await RenderAsync(
+            dispatcher,
+            ",\"style\":\"UserSettings\",\"normalize\":\"Index100\"");
+        Assert.True(McpTestSupport.IsError(normResp));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(normResp));
+        Assert.Equal("normalize", Param(normResp));
+        Assert.Contains("CloseLine", McpTestSupport.Structured(normResp).GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HorizontalLines_SupportsAiRecognitionV1_AndEnforcesValidations()
+    {
+        var appearance = new CountingChartAppearanceSource();
+        McpMessageDispatcher dispatcher = await StartWithAppearanceAsync(appearance);
+
+        using JsonDocument baseline = await RenderAsync(dispatcher, string.Empty);
+        JsonElement baseAxes = McpTestSupport.Structured(baseline).GetProperty("axes");
+        decimal midPrice = decimal.Round((baseAxes.GetProperty("priceMin").GetDecimal() + baseAxes.GetProperty("priceMax").GetDecimal()) / 2m, 2);
+
+        using JsonDocument ok = await RenderAsync(
+            dispatcher,
+            $",\"horizontalLines\":[{{\"price\":{midPrice.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"label\":\"Entry\",\"lineStyle\":\"Solid\",\"color\":\"#2E7D32\"}},{{\"price\":999999,\"label\":\"Far\",\"outOfRange\":\"PinToEdge\"}},{{\"price\":1,\"outOfRange\":\"Hide\"}}]");
+        Assert.False(McpTestSupport.IsError(ok), McpTestSupport.Structured(ok).GetRawText());
+        JsonElement structured = McpTestSupport.Structured(ok);
+        JsonElement hLines = structured.GetProperty("horizontalLines");
+        Assert.Equal(3, hLines.GetArrayLength());
+        Assert.True(hLines[0].GetProperty("visible").GetBoolean());
+        Assert.True(hLines[1].GetProperty("visible").GetBoolean());
+        Assert.Equal("PinnedTop", hLines[1].GetProperty("clipReason").GetString());
+        Assert.False(hLines[2].GetProperty("visible").GetBoolean());
+        Assert.Equal("BelowMin", hLines[2].GetProperty("clipReason").GetString());
+
+        using JsonDocument noneSeries = await RenderAsync(
+            dispatcher,
+            ",\"style\":\"UserSettings\",\"seriesType\":\"None\",\"overlays\":[{\"id\":\"sma\",\"type\":\"SMA\",\"parameters\":{\"Period\":5}}],\"horizontalLines\":[{\"price\":13400}]");
+        Assert.True(McpTestSupport.IsError(noneSeries));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(noneSeries));
+
+        using JsonDocument normalized = await RenderAsync(
+            dispatcher,
+            ",\"style\":\"UserSettings\",\"seriesType\":\"CloseLine\",\"normalize\":\"Index100\",\"horizontalLines\":[{\"price\":100}]");
+        Assert.True(McpTestSupport.IsError(normalized));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(normalized));
+
+        string tooMany = string.Join(",", Enumerable.Range(1, 21).Select(i => $"{{\"price\":{13000 + i}}}"));
+        using JsonDocument limitExceeded = await RenderAsync(dispatcher, $",\"horizontalLines\":[{tooMany}]");
+        Assert.True(McpTestSupport.IsError(limitExceeded));
+        Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(limitExceeded));
+    }
+
+    [Fact]
+    public async Task InlineBars_RendersWithoutStoredData_PreservesFinalizedWeeklyBarsWhenEndDateOmitted_AndEnforcesExclusions()
+    {
+        // Incomplete data root proves inline bars bypass disk/symbol storage completely.
+        string incompleteRoot = Path.Combine(Path.GetTempPath(), "sa_inline_bars_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(incompleteRoot);
+        try
+        {
+            using var runtime = McpServerComposition.Create(
+                McpTestSupport.EmptyDataConfiguration(incompleteRoot),
+                new LogSink(new StringWriter(), quiet: true));
+            await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+            // Weekly bars (Mondays); omitted endDate treats all supplied bars as finalized even with completeBarsOnly: true.
+            string wBars = "[" + string.Join(",", Enumerable.Range(0, 6).Select(i =>
+            {
+                DateOnly d = new DateOnly(2026, 1, 5).AddDays(i * 7);
+                decimal p = 100m + i;
+                return $"{{\"date\":\"{d:yyyy-MM-dd}\",\"open\":{p},\"high\":{p + 2},\"low\":{p - 1},\"close\":{p + 1},\"volume\":{1000 + i}}}";
+            })) + "]";
+
+            using JsonDocument okWeekly = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"INLINE-X","timeFrame":"W1","completeBarsOnly":true,"style":"UserSettings","overlays":[{"id":"sma3","type":"SMA","parameters":{"Period":3}}],"horizontalLines":[{"price":108,"outOfRange":"ExpandRange"}],"bars":{{{wBars}}}}"""))!;
+            JsonElement okRoot = McpTestSupport.Structured(okWeekly);
+            Assert.False(McpTestSupport.IsError(okWeekly), okRoot.GetRawText());
+            Assert.Equal("inline", okRoot.GetProperty("dataSource").GetString());
+            Assert.Equal(6, okRoot.GetProperty("barCountDrawn").GetInt32());
+            Assert.True(okRoot.GetProperty("axes").GetProperty("priceMax").GetDecimal() >= 108m);
+
+            // Narrow width (640px) with omitted barCount checks against inline bar count (6), not default 200.
+            using JsonDocument okNarrow = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"INLINE-X","timeFrame":"W1","width":640,"height":400,"bars":{{{wBars}}}}"""))!;
+            JsonElement narrowRoot = McpTestSupport.Structured(okNarrow);
+            Assert.False(McpTestSupport.IsError(okNarrow), narrowRoot.GetRawText());
+            Assert.Equal(6, narrowRoot.GetProperty("barCountDrawn").GetInt32());
+
+            // Explicit endDate inside final week (Wednesday 2026-02-11) drops trailing partial bar when completeBarsOnly: true.
+            using JsonDocument droppedPartial = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"INLINE-X","timeFrame":"W1","endDate":"2026-02-11","completeBarsOnly":true,"bars":{{{wBars}}}}"""))!;
+            JsonElement dropRoot = McpTestSupport.Structured(droppedPartial);
+            Assert.False(McpTestSupport.IsError(droppedPartial), dropRoot.GetRawText());
+            Assert.Equal(5, dropRoot.GetProperty("barCountDrawn").GetInt32());
+
+            // Mutual exclusions
+            using JsonDocument errDrawings = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"INLINE-X","timeFrame":"D1","includeSavedDrawings":true,"bars":{{{wBars}}}}"""))!;
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(errDrawings));
+
+            using JsonDocument errAllowUnreg = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"INLINE-X","timeFrame":"D1","allowUnregistered":true,"bars":{{{wBars}}}}"""))!;
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(errAllowUnreg));
+
+            using JsonDocument errComparison = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"INLINE-X","timeFrame":"D1","style":"UserSettings","comparisonSeries":[{"symbol":"INLINE-X"}],"bars":{{{wBars}}}}"""))!;
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(errComparison));
+
+            // Invalid OHLC & non-ascending dates
+            using JsonDocument errOhlc = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                """{"symbol":"INLINE-X","timeFrame":"D1","bars":[{"date":"2026-01-05","open":10,"high":9,"low":8,"close":10}]}"""))!;
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(errOhlc));
+
+            using JsonDocument errDescDate = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_render_chart_image",
+                """{"symbol":"INLINE-X","timeFrame":"D1","bars":[{"date":"2026-01-06","open":10,"high":11,"low":9,"close":10},{"date":"2026-01-05","open":10,"high":11,"low":9,"close":10}]}"""))!;
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(errDescDate));
+
+            // Inactive chart export note appears when enableChartExport=false, preserves notes[0]
+            Assert.Contains("Do not read prices", okRoot.GetProperty("notes")[0].GetString(), StringComparison.Ordinal);
+            Assert.Contains(okRoot.GetProperty("notes").EnumerateArray(), n => n.GetString()!.Contains("--enable-chart-export", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(incompleteRoot))
+            {
+                Directory.Delete(incompleteRoot, recursive: true);
+            }
+        }
+
+        // Enabled chart export suppresses the inactive-export note
+        using var exportEnabledRuntime = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(_fixture)).Build(),
+            new LogSink(new StringWriter(), quiet: true),
+            enableChartExport: true,
+            chartExportsDirectory: Path.Combine(Path.GetTempPath(), "sa_exp_" + Guid.NewGuid().ToString("N")));
+        await exportEnabledRuntime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using JsonDocument enabledResp = (await McpTestSupport.CallAsync(exportEnabledRuntime.Dispatcher, "sa_render_chart_image",
+            """{"symbol":"MSFT","timeFrame":"D1","barCount":20}"""))!;
+        Assert.DoesNotContain(McpTestSupport.Structured(enabledResp).GetProperty("notes").EnumerateArray(),
+            n => n.GetString()!.Contains("--enable-chart-export", StringComparison.Ordinal));
+    }
 }

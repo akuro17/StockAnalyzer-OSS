@@ -6,6 +6,7 @@ using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Views.Chart;
+using StockAnalyzer.Core.Drawing.Values;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing;
@@ -23,7 +24,7 @@ public class IchimokuTimeLinesObject : IChartObject, IDrawingCalculatedValuesPro
     // Basic: 9 (Section 1), 17 (Section 2: 9+9-1), 26 (Period 1: 17+9)
     // Composite: 33 (17+17-1), 42 (26+17-1), 51 (26+26-1), 65 (33+33-1), 76 (26*3-2: Cycle 1 / Jun),
     // 83 (42+42-1), 97 (33*3-1), 101 (26*4-3), 129 (65+65-1), 172 (33+65+76-2), 226 (76*3-2: Ring 1 / Kan), 676 (226*3-2: Grand Cycle 1 / Jun-kan)
-    public static readonly int[] BaseNumbers = { 9, 17, 26, 33, 42, 51, 65, 76, 83, 97, 101, 129, 172, 226, 676 };
+    public static readonly int[] BaseNumbers = IchimokuTimeNumbers.AllNumbers.ToArray();
     public static readonly int[] AllCalculatedNumbers = BaseNumbers;
 
     public string? CustomName { get; set; }
@@ -38,13 +39,15 @@ public class IchimokuTimeLinesObject : IChartObject, IDrawingCalculatedValuesPro
     public bool IsSelected { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; } = false;
+    [StockAnalyzer.Core.Models.ParameterTag(StockAnalyzer.Core.Constants.DrawingParameterTags.Common)]
+    public bool IsPinnedToChart { get; set; } = false;
     public int PanelIndex { get; set; } = -1;
     public int ZIndex { get; set; } = 0;
     public int Priority { get; set; } = 0;
     public int AnchorPointIndex { get; set; } = 0;
 
     /// <summary>Maximum cycle limit for automatic calculation (optional, defaults to 676).</summary>
-    public int MaxCycleLimit { get; set; } = 676;
+    public int MaxCycleLimit { get; set; } = IchimokuTimeNumbers.GrandCycle;
     public bool ShowLabels { get; set; } = true;
 
     public IchimokuTimeLinesObject(ChartPoint start)
@@ -75,7 +78,7 @@ public class IchimokuTimeLinesObject : IChartObject, IDrawingCalculatedValuesPro
             }
             // Compound cycle rule according to webai.txt: T = A + B - 1
             // Adding a 676-period cycle subtracts 1 overlapping boundary day: (676 - 1) = 675
-            cycleBase += 676 - 1;
+            cycleBase += IchimokuTimeNumbers.GrandCycle - 1;
         }
     }
 

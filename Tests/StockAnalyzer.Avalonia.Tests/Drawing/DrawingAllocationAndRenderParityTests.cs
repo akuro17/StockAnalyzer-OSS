@@ -1,17 +1,24 @@
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
+using System.Reflection;
+using StockAnalyzer.Avalonia.Drawing.Serialization;
+using StockAnalyzer.Core.Models.Drawing;
 using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Tests.Common;
+using StockAnalyzer.Avalonia.Drawing.Objects;
+using StockAnalyzer.Core.Models.GeometricPattern;
+using StockAnalyzer.Core.Theme;
 using Xunit;
 using Xunit.Abstractions;
 
 namespace StockAnalyzer.Avalonia.Tests.Drawing;
 
+[Collection("DrawingThemeContext State")]
 public sealed class DrawingAllocationAndRenderParityTests
 {
     private const int Width = 800;
@@ -91,6 +98,294 @@ public sealed class DrawingAllocationAndRenderParityTests
         using var pngData = image.Encode(SKEncodedImageFormat.Png, 100);
         return Convert.ToHexString(SHA256.HashData(pngData.AsSpan()));
     }
+
+    private const int FrameWidth = 240, FrameHeight = 160, Warmup = 32, Frames = 256;
+    private static readonly SKRect ProbeClip = new(9, 7, 229, 153);
+    private static LinearCoordinateTransform ProbeTransform() =>
+        new(T1.AddDays(-1), T1.AddDays(16), 75m, 135m, FrameWidth, FrameHeight);
+
+    private static List<StockAnalyzer.Core.Models.Point> Line(int n, int offset)
+    {
+        var points = new List<StockAnalyzer.Core.Models.Point>(n);
+        for (int i = 0; i < n; i++)
+            points.Add(new(T1.AddDays(i * 2).Ticks, 100 + offset + i * (i % 2 == 0 ? 1 : -1)));
+        return points;
+    }
+
+    private static IChartObject CreateProbeObject(string kind) => kind switch
+    {
+        "Multi" => new SsaMultiComponentObject(),
+        "Projection" => new SsaProjectionObject(),
+        _ => new GeometricPatternObject()
+    };
+
+    private static void SetProbeData(IChartObject obj, string paths, bool dark, bool selected)
+    {
+        var theme = dark ? ThemeColors.Dark : ThemeColors.Light;
+        static Color ColorOf(IndicatorColor color) => Color.FromArgb(color.A, color.R, color.G, color.B);
+        obj.Color = ColorOf(theme.AxisText);
+        obj.IsSelected = selected;
+        obj.AnchorPointIndex = dark ? 1 : 0;
+        obj.Thickness = dark ? 0.8 : 2.75;
+        int n = paths == "Empty" ? 0 : 6;
+        int lower = paths switch { "ShortLower" => 3, "LongLower" => 8, "SingleLower" => 1, _ => n };
+        bool band = paths != "Off";
+        if (obj.Points.Count == 0)
+        {
+            obj.Points.Add(new(T1, 109m));
+            if (obj is not GeometricPatternObject) obj.Points.Add(new(T2, 105m));
+        }
+        switch (obj)
+        {
+            case SsaMultiComponentObject multi:
+                multi.FillOpacity = dark ? 44 : 18;
+                multi.FillColor = ColorOf(theme.Bullish);
+                multi.ShowNoiseBand = band;
+                multi.TrendColor = ColorOf(theme.Bearish);
+                multi.PrimaryCycleColor = ColorOf(theme.Bullish);
+                multi.CompositeColor = ColorOf(theme.Crosshair);
+                multi.NoiseBandColor = ColorOf(theme.AxisText);
+                multi.TrendPath = Line(n, 1); multi.PrimaryCyclePath = Line(n, 4);
+                multi.CompositePath = Line(n, -1);
+                multi.UpperNoiseBandPath = Line(n, 8); multi.LowerNoiseBandPath = Line(lower, -7);
+                break;
+            case SsaProjectionObject projection:
+                projection.FillOpacity = dark ? 44 : 18;
+                projection.FillColor = ColorOf(theme.Bullish);
+                projection.ShowConfidenceBand = band;
+                projection.ReconstructedPath = Line(n, 3); projection.ProjectedPath = Line(n, 0);
+                projection.UpperBandPath = Line(n, 8); projection.LowerBandPath = Line(lower, -7);
+                break;
+            case GeometricPatternObject geometry:
+                geometry.Formations = n == 0 ? Array.Empty<DetectedFormation>() :
+                [
+                    new(GeometricFormationType.Pennant, 0, 10, -0.25, 114, 0.3, 102, 0.83, false, T1, T2) { IsBrokenOut = true },
+                    new(GeometricFormationType.AscendingChannel, 0, 8, 0.3, 108, 0.3, 96, 0.75, false, T1.AddDays(4), T1.AddDays(12)) { IsBrokenOut = true }
+                ];
+                break;
+        }
+    }
+
+    private const BindingFlags InstanceFields = BindingFlags.NonPublic | BindingFlags.Instance;
+    private static object ResourceOwner(IChartObject obj) =>
+        obj.GetType().GetField("_renderer", InstanceFields)?.GetValue(obj) ?? obj;
+
+    private static SKNativeObject[] Handles(object owner, BindingFlags flags) =>
+        owner.GetType().GetFields(flags).Where(f => typeof(SKNativeObject).IsAssignableFrom(f.FieldType))
+            .Select(f => (SKNativeObject)f.GetValue(owner)!).ToArray();
+
+    private static nint[] Addresses(IEnumerable<SKNativeObject> handles) => handles.Select(h => h.Handle).ToArray();
+
+    private static void Invalidate(IChartObject obj)
+    {
+        switch (obj)
+        {
+            case SsaMultiComponentObject multi: multi.InvalidateCache(); break;
+            case SsaProjectionObject projection: projection.InvalidateCache(); break;
+            case GeometricPatternObject geometry: geometry.InvalidateCache(); break;
+            default: throw new ArgumentOutOfRangeException(nameof(obj));
+        }
+    }
+
+    [Theory]
+    [InlineData("Multi")]
+    [InlineData("Projection")]
+    [InlineData("Geometry")]
+    public void NativeOwners_ManagerRemovalAndDocumentDisposalReleaseAllHandles(string kind)
+    {
+        var obj = CreateProbeObject(kind);
+        using var cleanup = (IDisposable)obj;
+        SetProbeData(obj, "Equal", false, true);
+        var manager = new ChartObjectManager();
+        Assert.True(manager.AddObject(obj));
+        var state = DrawingDocumentCodec.Capture(manager, new DrawingDocumentKey("TEST", TimeframeType.Daily), 1);
+        using var document = DrawingDocumentCodec.Materialize(state);
+        var restored = Assert.Single(document.Objects[ChartDrawingContextType.Standard]);
+        var origHandles = Handles(ResourceOwner(obj), InstanceFields);
+        var otherHandles = Handles(ResourceOwner(restored), InstanceFields);
+        var shared = Handles(ResourceOwner(obj), BindingFlags.NonPublic | BindingFlags.Static);
+        var effects = Addresses(shared);
+        Assert.All(effects, h => Assert.NotEqual(0, h));
+        Assert.Empty(Addresses(origHandles).Intersect(Addresses(otherHandles)));
+        using var surface = SKSurface.Create(new SKImageInfo(FrameWidth, FrameHeight));
+        var t = ProbeTransform();
+        obj.Render(surface.Canvas, t);
+        Invalidate(obj);
+        Assert.All(origHandles.OfType<SKPath>(), p => Assert.Equal(0, p.PointCount));
+        obj.Render(surface.Canvas, t);
+        Assert.Contains(origHandles.OfType<SKPath>(), p => p.PointCount > 0);
+        Assert.True(manager.RemoveObject(obj.Id));
+        Assert.All(origHandles, h => Assert.Equal(0, h.Handle));
+        Assert.All(otherHandles, h => Assert.NotEqual(0, h.Handle));
+        document.Dispose();
+        document.Dispose();
+        Assert.All(otherHandles, h => Assert.Equal(0, h.Handle));
+        Assert.Equal(effects, Addresses(shared));
+        foreach (var disposed in new[] { obj, restored })
+        {
+            ((IDisposable)disposed).Dispose();
+            Invalidate(disposed);
+            disposed.Render(null!, null!); // Must return before touching the canvas or transform.
+        }
+    }
+
+    // The production transform is used for all math. The seam counts visits and can pause the first synchronous call.
+    private sealed class ObservedTransform(Action<ChartPoint> observe) : LinearCoordinateTransform(
+        T1.AddDays(-1), T1.AddDays(16), 75m, 135m, FrameWidth, FrameHeight), ICoordinateTransform
+    {
+        global::Avalonia.Point ICoordinateTransform.ChartToScreen(ChartPoint point)
+        {
+            observe(point);
+            return base.ChartToScreen(point);
+        }
+    }
+
+    [Fact]
+    public void ProjectionBand_TransformsEachSampleOnceAndOnlyGrowsBelowCapacity()
+    {
+        using var obj = new SsaProjectionObject();
+        using var surface = SKSurface.Create(new SKImageInfo(FrameWidth, FrameHeight));
+        var visited = new List<ChartPoint>();
+        var transform = new ObservedTransform(visited.Add);
+        var owner = ResourceOwner(obj);
+        float[] Buffer(string name) => (float[])owner.GetType().GetField(name, InstanceFields)!.GetValue(owner)!;
+        int previousCapacity = 0;
+        foreach ((int lower, bool enabled) in new[] { (3, true), (2, true), (5, true), (15, true), (60, false), (1, true) })
+        {
+            SetProbeData(obj, "Equal", false, false);
+            obj.ShowConfidenceBand = enabled;
+            obj.LowerBandPath = Line(lower, -7);
+            var before = Buffer("_lowerX");
+            visited.Clear();
+            obj.Render(surface.Canvas, transform);
+            var expected = new List<ChartPoint>(obj.Points);
+            void Append(List<StockAnalyzer.Core.Models.Point> samples) => expected.AddRange(samples.Select(
+                p => new ChartPoint(new DateTime((long)p.X), (decimal)p.Y)));
+            Append(obj.ReconstructedPath);
+            if (enabled && lower > 1) { Append(obj.UpperBandPath); Append(obj.LowerBandPath); }
+            Append(obj.ProjectedPath);
+            Assert.Equal(expected, visited);
+            int capacity = enabled && lower > 1 ? Math.Max(lower, lower > previousCapacity ? previousCapacity * 2 : previousCapacity) : previousCapacity;
+            Assert.Equal(capacity, Buffer("_lowerX").Length);
+            Assert.Equal(capacity, Buffer("_lowerY").Length);
+            if (capacity == previousCapacity) Assert.Same(before, Buffer("_lowerX"));
+            previousCapacity = capacity;
+        }
+        obj.Dispose();
+        Assert.Empty(Buffer("_lowerX"));
+        Assert.Empty(Buffer("_lowerY"));
+    }
+
+    [Theory]
+    [InlineData("Multi")]
+    [InlineData("Projection")]
+    [InlineData("Geometry")]
+    public async Task NativeOwners_ConcurrentInvalidateAndDisposeRespectActiveRender(string kind)
+    {
+        var obj = CreateProbeObject(kind);
+        using var lifetime = (IDisposable)obj;
+        SetProbeData(obj, "Equal", false, true);
+        var owner = ResourceOwner(obj);
+        var gate = (NativeResourceGate)owner.GetType().GetField("_gate", InstanceFields)!.GetValue(owner)!;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var ready = new CountdownEvent(2);
+        var timeout = TimeSpan.FromSeconds(10);
+        using var surface = SKSurface.Create(new SKImageInfo(FrameWidth, FrameHeight));
+        var transform = new ObservedTransform(_ =>
+        {
+            if (entered.IsSet) return;
+            entered.Set();
+            if (!release.Wait(timeout)) throw new TimeoutException("Test did not release render");
+        });
+        var render = Task.Run(() => obj.Render(surface.Canvas, transform));
+        Task? invalidate = null, dispose = null;
+        try
+        {
+            Assert.True(entered.Wait(timeout));
+            bool available = Monitor.TryEnter(gate.SyncRoot);
+            if (available) Monitor.Exit(gate.SyncRoot);
+            Assert.False(available);
+            invalidate = Task.Run(() => { ready.Signal(); Invalidate(obj); });
+            dispose = Task.Run(() => { ready.Signal(); lifetime.Dispose(); });
+            Assert.True(ready.Wait(timeout));
+            Assert.False(gate.IsDisposed);
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(render, invalidate ?? Task.CompletedTask, dispose ?? Task.CompletedTask).WaitAsync(timeout);
+        }
+        Assert.True(gate.IsDisposed);
+        Invalidate(obj); lifetime.Dispose(); obj.Render(null!, null!);
+    }
+
+    [Fact]
+    public void NativeOwners_CompareFixedFrames()
+    {
+        var info = new SKImageInfo(FrameWidth, FrameHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var surface = SKSurface.Create(info);
+        var canvas = surface.Canvas;
+        var transform = ProbeTransform();
+        canvas.ClipRect(ProbeClip);
+        string environment = $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}|{System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}|{typeof(SKPaint).Assembly.GetName().Version}|{SkiaSharpVersion.Native}";
+        _output.WriteLine($"P03ENV|{environment}|CPU raster BGRA8888/Premul {FrameWidth}x{FrameHeight} clip={ProbeClip} identity scale (96 DPI), PNG quality 100, warmup={Warmup}, measured={Frames}");
+        var caseHashes = new System.Text.StringBuilder();
+        bool savedTheme = DrawingThemeContext.IsDark;
+        try
+        {
+            foreach (string kind in new[] { "Multi", "Projection", "Geometry" })
+            {
+                var obj = CreateProbeObject(kind);
+                using var lifetime = obj as IDisposable;
+                foreach (bool dark in new[] { false, true })
+                foreach (bool selected in new[] { false, true })
+                foreach (string paths in kind == "Geometry" ? new[] { "Equal", "Empty" } :
+                         new[] { "Equal", "Off", "ShortLower", "LongLower", "SingleLower", "Empty" })
+                {
+                    DrawingThemeContext.SetIsDarkForTesting(dark);
+                    var bg = (dark ? ThemeColors.Dark : ThemeColors.Light).ChartBackground;
+                    var background = new SKColor(bg.R, bg.G, bg.B, bg.A);
+                    SetProbeData(obj, paths, dark, selected);
+                    void Draw() { canvas.Clear(background); obj.Render(canvas, transform); }
+                    for (int i = 0; i < Warmup; i++) Draw();
+                    var owner = ResourceOwner(obj);
+                    var handles = Handles(owner, InstanceFields);
+                    var dashes = Handles(owner, BindingFlags.NonPublic | BindingFlags.Static);
+                    var ids = Addresses(handles.Concat(dashes));
+                    Assert.Equal(kind == "Geometry" ? 3 : 6, handles.OfType<SKPaint>().Count());
+                    Assert.Equal(kind switch { "Multi" => 4, "Projection" => 5, _ => 1 }, handles.OfType<SKPath>().Count());
+                    Assert.Equal(kind == "Projection" ? 2 : 1, dashes.OfType<SKPathEffect>().Count());
+                    Assert.All(ids, id => Assert.NotEqual(0, id));
+                    long bytes = AllocationProbe.InCollectionFreeWindow(() => { for (int i = 0; i < Frames; i++) Draw(); });
+                    Assert.True(bytes >= 0);
+                    using var image = surface.Snapshot();
+                    using var png = image.Encode(SKEncodedImageFormat.Png, 100);
+                    string sha = Convert.ToHexString(SHA256.HashData(png.AsSpan()));
+                    _output.WriteLine($"P03|{kind}|{dark}|{selected}|{paths}|{bytes}|{Frames}|{sha}");
+                    caseHashes.Append(sha);
+                    Assert.Equal(0, bytes);
+                    Assert.Equal(ids, Addresses(Handles(owner, InstanceFields).Concat(Handles(owner, BindingFlags.NonPublic | BindingFlags.Static))));
+
+                    // Every backend can compare a mutable, warmed instance to a fresh one on the same surface.
+                    var fresh = CreateProbeObject(kind);
+                    using var freshLifetime = (IDisposable)fresh;
+                    SetProbeData(fresh, paths, dark, selected);
+                    canvas.Clear(background);
+                    fresh.Render(canvas, transform);
+                    using var reference = surface.Snapshot();
+                    using var referencePng = reference.Encode(SKEncodedImageFormat.Png, 100);
+                    Assert.Equal(sha, Convert.ToHexString(SHA256.HashData(referencePng.AsSpan())));
+                }
+            }
+            // Only this measured OS/backend has a pre-optimization golden. Never reuse it across platforms.
+            if (environment == "Microsoft Windows 10.0.22631|X64|2.88.0.0|88.1")
+                Assert.Equal("3253421B06189E4D37AE207FD900A4015EAE72FFF7B9793AD550F9AC953EBA29",
+                    Convert.ToHexString(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(caseHashes.ToString()))));
+        }
+        finally { DrawingThemeContext.SetIsDarkForTesting(savedTheme); }
+    }
+
 
     [Fact]
     public void MeasureRenderAllocations_AndReportPngHashes()

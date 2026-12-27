@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 
@@ -80,6 +81,10 @@ public sealed class SsaProjectionResult
     public double CumulativeVarianceRatio { get; }
     public double NuSquared { get; }
     public bool IsStable { get; }
+    public bool IsDegenerate { get; init; } = true;
+    public bool IsConverged { get; init; }
+    public bool FallbackUsed { get; init; }
+    public IReadOnlyList<double> LrrCoeffs { get; init; } = Array.Empty<double>();
 
     public SsaProjectionResult(
         IReadOnlyList<Point> projectedPoints,
@@ -145,7 +150,26 @@ public static class SsaProjectionAnalysis
         SsaForecastMode forecastMode = SsaForecastMode.Recurrent,
         bool autoRank = false,
         SsaRankSelectionMethod rankMethod = SsaRankSelectionMethod.CumulativeEnergy)
+        => CalculateProjectionCore(samples, timestamps, futureSteps, timeframeSpan, embeddingDimension, numComponents,
+            detrendMode, showConfidenceBand, confidenceMultiplier, forecastMode, autoRank, rankMethod,
+            DivergencePolicy.LegacyDamping, CancellationToken.None);
+
+    public static SsaProjectionResult CalculateProjection(IReadOnlyList<double> samples, IReadOnlyList<DateTime> timestamps,
+        int futureSteps, TimeSpan timeframeSpan, int embeddingDimension, int numComponents, SsaDetrendMode detrendMode,
+        bool showConfidenceBand, decimal confidenceMultiplier, SsaForecastMode forecastMode, bool autoRank,
+        SsaRankSelectionMethod rankMethod, CancellationToken cancellationToken)
+        => CalculateProjectionCore(samples, timestamps, futureSteps, timeframeSpan, embeddingDimension, numComponents,
+            detrendMode, showConfidenceBand, confidenceMultiplier, forecastMode, autoRank, rankMethod,
+            DivergencePolicy.Refuse, cancellationToken);
+
+    private enum DivergencePolicy { LegacyDamping, Refuse }
+
+    private static SsaProjectionResult CalculateProjectionCore(IReadOnlyList<double> samples, IReadOnlyList<DateTime> timestamps,
+        int futureSteps, TimeSpan timeframeSpan, int embeddingDimension, int numComponents, SsaDetrendMode detrendMode,
+        bool showConfidenceBand, decimal confidenceMultiplier, SsaForecastMode forecastMode, bool autoRank,
+        SsaRankSelectionMethod rankMethod, DivergencePolicy policy, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (samples == null || timestamps == null || samples.Count < MinSampleCount || samples.Count != timestamps.Count)
         {
             return SsaProjectionResult.Empty;
@@ -175,7 +199,7 @@ public static class SsaProjectionAnalysis
         int r = Math.Clamp(numComponents, 1, maxRank);
 
         // 2. Perform SSA Matrix Decomposition via SsaDecompositionEngine
-        var decomp = SsaDecompositionEngine.Decompose(sampleArray, l, detrendMode);
+        var decomp = SsaDecompositionEngine.Decompose(sampleArray, l, detrendMode, cancellationToken);
         if (decomp.SortedIndices.Length < l)
         {
             return SsaProjectionResult.Empty;
@@ -211,7 +235,7 @@ public static class SsaProjectionAnalysis
         try
         {
             SsaDecompositionEngine.Detrend(sampleArray, processed, detrendMode, out _, out _);
-            SsaDecompositionEngine.ReconstructGroup(processed, l, k, decomp.SortedIndices.AsSpan(0, r), decomp.Eigenvectors, reconstructed);
+            SsaDecompositionEngine.ReconstructGroup(processed, l, k, decomp.SortedIndices.AsSpan(0, r), decomp.Eigenvectors, reconstructed, cancellationToken);
 
             // Compute in-sample residuals
             for (int t = 0; t < n; t++)
@@ -320,6 +344,18 @@ public static class SsaProjectionAnalysis
 
         double multiplier = (double)Math.Max(0m, confidenceMultiplier);
 
+        bool fallbackUsed = false;
+        SsaProjectionResult BuildResult(IReadOnlyList<Point> path, IReadOnlyList<Point> upper, IReadOnlyList<Point> lower)
+            => new SsaProjectionResult(path, upper, lower, reconstructedPoints, componentList,
+                residualStdDev, slope, intercept, n, l, r, cumulativeVariance, nu2, isStable)
+            {
+                IsDegenerate = decomp.IsDegenerate,
+                IsConverged = decomp.IsConverged,
+                FallbackUsed = fallbackUsed,
+                LrrCoeffs = lrrCoeffs
+            };
+        SsaProjectionResult Refused() => BuildResult(Array.Empty<Point>(), Array.Empty<Point>(), Array.Empty<Point>());
+
         if (forecastMode == SsaForecastMode.Vector)
         {
             // Vector SSA: State vector evolution via signal subspace orthogonal projection
@@ -333,6 +369,7 @@ public static class SsaProjectionAnalysis
 
             for (int step = 1; step <= steps; step++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var targetTime = lastTime + (timeframeSpan * step);
 
                 // Subspace projection: P * Z = sum_{m=0}^{r-1} (Z . U_m) * U_m
@@ -370,6 +407,8 @@ public static class SsaProjectionAnalysis
                 // Guard against extreme explosive instability or NaN
                 if (double.IsNaN(nextDetrended) || double.IsInfinity(nextDetrended) || Math.Abs(nextDetrended) > maxAllowableDelta)
                 {
+                    if (policy == DivergencePolicy.Refuse) return Refused();
+                    fallbackUsed = true;
                     nextDetrended = projZ[l - 1] * 0.90;
                 }
 
@@ -406,6 +445,7 @@ public static class SsaProjectionAnalysis
 
             for (int step = 1; step <= steps; step++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var targetTime = lastTime + (timeframeSpan * step);
 
                 // Compute next extrapolated detrended value via LRR:
@@ -420,6 +460,8 @@ public static class SsaProjectionAnalysis
                 if (double.IsNaN(nextDetrended) || double.IsInfinity(nextDetrended) || Math.Abs(nextDetrended) > maxAllowableDelta)
                 {
                     // Soft damped fallback towards zero detrended deviation
+                    if (policy == DivergencePolicy.Refuse) return Refused();
+                    fallbackUsed = true;
                     nextDetrended = buffer[l - 2] * 0.90;
                 }
 
@@ -445,21 +487,8 @@ public static class SsaProjectionAnalysis
             }
         }
 
-        return new SsaProjectionResult(
-            projectedPoints,
-            upperBandPoints,
-            lowerBandPoints,
-            reconstructedPoints,
-            componentList,
-            residualStdDev,
-            slope,
-            intercept,
-            n,
-            l,
-            r,
-            cumulativeVariance,
-            nu2,
-            isStable);
+        cancellationToken.ThrowIfCancellationRequested();
+        return BuildResult(projectedPoints, upperBandPoints, lowerBandPoints);
     }
 
     /// <summary>

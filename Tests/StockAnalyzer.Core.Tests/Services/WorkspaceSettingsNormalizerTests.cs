@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Constants;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Drawing;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
@@ -590,6 +591,55 @@ public sealed class WorkspaceSettingsNormalizerTests
 
         Assert.Empty(warnings);
         Assert.Equal(IndicatorTimeframe.Weekly, other.Timeframe);
+    }
+
+    [Fact]
+    public void Normalize_InformationHud_FixesNullLayoutAndInvalidValues()
+    {
+        var brokenHud = new InformationHudSettings
+        {
+            AnchorTimeKind = (DateTimeKind)99,
+            Thickness = double.NaN,
+            FillOpacity = 150,
+            BorderOpacity = -10,
+            FontSize = 3.0,
+            IndicatorsSlotMode = (InformationSlotLayoutMode)99,
+            DrawingsSlotMode = (InformationSlotLayoutMode)77,
+            LayoutItems = null!
+        };
+        var nullCloned = brokenHud.Clone();
+        Assert.Empty(nullCloned.LayoutItems);
+
+        var panelHud = new InformationHudSettings
+        {
+            Thickness = 0.0,
+            LayoutItems = new List<InformationLayoutItemRecord> { null!, new InformationLayoutItemRecord { Kind = (InformationItemKind)99, FieldKey = null! } }
+        };
+
+        var settings = new WorkspaceSettings
+        {
+            InformationHud = brokenHud,
+            PanelCharts = { new PanelChartSettings { TabId = "p0", InformationHud = panelHud } },
+            DetachedTabs = { new DetachedTabInfo { TabId = "d0", InformationHud = new InformationHudSettings { FontSize = double.PositiveInfinity } } }
+        };
+
+        var warnings = WorkspaceSettingsNormalizer.Normalize(settings);
+
+        Assert.Equal(DateTimeKind.Utc, brokenHud.AnchorTimeKind);
+        Assert.Equal(1.0, brokenHud.Thickness);
+        Assert.Equal(100, brokenHud.FillOpacity);
+        Assert.Equal(0, brokenHud.BorderOpacity);
+        Assert.Null(brokenHud.FontSize);
+        Assert.Equal(InformationSlotLayoutMode.Vertical, brokenHud.IndicatorsSlotMode);
+        Assert.Equal(InformationSlotLayoutMode.Vertical, brokenHud.DrawingsSlotMode);
+        Assert.NotNull(brokenHud.LayoutItems);
+
+        Assert.Equal(1.0, panelHud.Thickness);
+        Assert.Single(panelHud.LayoutItems);
+        Assert.Equal(InformationItemKind.Field, panelHud.LayoutItems[0].Kind);
+        Assert.Equal(string.Empty, panelHud.LayoutItems[0].FieldKey);
+        Assert.Null(settings.DetachedTabs[0].InformationHud!.FontSize);
+        Assert.All(warnings, w => Assert.Equal(WorkspaceWarningSeverity.Cosmetic, w.Severity));
     }
 
 }

@@ -292,6 +292,8 @@ public sealed class McpLimits
     /// <summary>Most saved drawings one sa_render_chart_image call draws with includeSavedDrawings (the first in the saved order; the rest are named in warnings, nothing is refused). Standard value: 50 (owner decision U-14).</summary>
     public int MaxImageSavedDrawings { get; set; } = 50;
 
+    public int MaxImageHorizontalLines { get; set; } = 20;
+
     /// <summary>Largest saved drawing file (bytes) the server reads into memory for sa_get_chart_drawings and includeSavedDrawings; a larger file is DATA_UNAVAILABLE. Standard value: 1 MiB (1048576; the largest file measured in the application's data was about 17 KB).</summary>
     public int MaxDrawingFileBytes { get; set; } = FileReadOnlyDrawingDocumentSource.DefaultMaxFileBytes;
 

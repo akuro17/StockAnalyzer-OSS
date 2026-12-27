@@ -58,7 +58,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.LSMA, IndicatorType.VWMA,
                 IndicatorType.SuperTrend, IndicatorType.Ichimoku,
                 IndicatorType.ParabolicSAR, IndicatorType.Aroon,
-                IndicatorType.ADX, IndicatorType.ADXR, IndicatorType.ThrustContinuity, IndicatorType.ConfirmedLegs, IndicatorType.GapRecovery, IndicatorType.BreakoutPersistence, IndicatorType.ResidualChannel, IndicatorType.SwingChannel, IndicatorType.FibonacciMap, IndicatorType.GannMap, IndicatorType.RangeImpulse, IndicatorType.BoundaryBreakout,
+                IndicatorType.ADX, IndicatorType.ADXR, IndicatorType.ThrustContinuity, IndicatorType.ConfirmedLegs, IndicatorType.GapRecovery, IndicatorType.BreakoutPersistence, IndicatorType.ResidualChannel, IndicatorType.SwingChannel, IndicatorType.FailedSwingZone, IndicatorType.SwingRetestLevels, IndicatorType.DailyAmd, IndicatorType.DailyAmdRange, IndicatorType.MarketPhases, IndicatorType.MarketPhaseTransitions, IndicatorType.DowConfirmation, IndicatorType.IchimokuProjections, IndicatorType.NominalCycles, IndicatorType.FibonacciMap, IndicatorType.GannMap, IndicatorType.RangeImpulse, IndicatorType.BoundaryBreakout,
                 IndicatorType.DMI, IndicatorType.Vortex,
                 IndicatorType.TRIX, IndicatorType.SchaffTrendCycle,
                 IndicatorType.LRMA, IndicatorType.TMA, IndicatorType.VAMA,
@@ -83,7 +83,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.FisherTransform, IndicatorType.RVI,
                 IndicatorType.DPO, IndicatorType.CoppockCurve,
                 IndicatorType.KST, IndicatorType.ElderForceIndex,
-                IndicatorType.EOM, IndicatorType.BOP,
+                IndicatorType.EOM, IndicatorType.BOP, IndicatorType.ReversalEvidence, IndicatorType.ReversalContext,
                 IndicatorType.AwesomeOscillator,
                 IndicatorType.AccelerationOscillator,
                 IndicatorType.ChaikinOscillator, IndicatorType.DeMarker,
@@ -135,7 +135,7 @@ public class ScreenerIndicatorGroup
                 IndicatorType.Correlation, IndicatorType.CrossCorrelation,
                 IndicatorType.CrossTickerDtw, IndicatorType.PACF, IndicatorType.RankCorrelation,
                 IndicatorType.ZScore, IndicatorType.FourierTransform,
-                IndicatorType.FFTCycle, IndicatorType.HilbertTransform, IndicatorType.CausalHaar, IndicatorType.CalendarReturns,
+                IndicatorType.FFTCycle, IndicatorType.HilbertTransform, IndicatorType.CausalHaar, IndicatorType.CalendarReturns, IndicatorType.CalendarMarginals,
                 IndicatorType.IFFTInstantaneousPhase, IndicatorType.IFFTInstantaneousAmplitude,
                 IndicatorType.IFFTBandPassFilter, IndicatorType.PolarAmplitudeRatio,
                 IndicatorType.PolarPhase, IndicatorType.PolarCycleAngularFrequency,
@@ -198,12 +198,22 @@ public class ScreenerIndicatorGroup
     }
 
     private static ScreenerIndicatorGroup CreatePatternFlagGroup(CoreIndicatorCategory category, string groupName, string localizationKey)
-        => new(
-            groupName,
-            PatternFlagIndicatorCatalog.Rows
-                .Where(row => row.Category == category)
-                .Select(row => row.Type)
-                .ToArray(),
-            "Indicator",
-            localizationKey);
+    {
+        IEnumerable<IndicatorType> types = PatternFlagIndicatorCatalog.Rows
+            .Where(row => row.Category == category)
+            .Select(row => row.Type);
+
+        if (category == CoreIndicatorCategory.PatternRecognition)
+        {
+            types = types.Concat(Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes)
+                .Append(IndicatorType.SpreadVolumeEvidence);
+        }
+        else if (category == CoreIndicatorCategory.MarketStructure)
+        {
+            types = types.Append(IndicatorType.StructureConfluence)
+                .Append(IndicatorType.OrderedStructureEvidence);
+        }
+
+        return new(groupName, types.ToArray(), "Indicator", localizationKey);
+    }
 }

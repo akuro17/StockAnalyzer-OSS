@@ -25,7 +25,7 @@ public class GannMapTests(ITestOutputHelper log)
     private static CoreCandleData[] Bars(params decimal[] p) => p.Select((v,i) => Bar(i,v)).ToArray();
     private static PatternSeriesContext Context(CoreCandleData[] bars) =>
         new(bars.Select(c => new CandleData(c.Timestamp,c.Open,c.High,c.Low,c.Close,c.Volume)).ToArray(), bars.Length);
-    private static CoreGannMapIndicator Create() => Assert.IsType<CoreGannMapIndicator>(IndicatorFactory.CreateStatic(IndicatorType.GannMap));
+    private static CoreGannMapIndicator Create() => new();
 
     private static IIndicatorResult Run(CoreCandleData[] bars)
     {
@@ -134,11 +134,11 @@ public class GannMapTests(ITestOutputHelper log)
     public void UnitsAndHistoryKeepMixedSeriesOffPriceChart()
     {
         const IndicatorType type=IndicatorType.GannMap;
-        var settings=Assert.Single(DefaultCoreIndicatorSettings.GetDefault().Where(s=>s.TypeEnum==type));
-        Assert.Contains(type,IndicatorFactory.GetRegisteredTypesStatic());
+        Assert.DoesNotContain(DefaultCoreIndicatorSettings.GetDefault(), s => s.TypeEnum == type);
+        Assert.False(IndicatorFactory.IsRegisteredStatic(type));
+        var settings=Create().GetDefaultSettings();
         Assert.IsType<CoreGannMapParameter>(settings.ParameterObject);Assert.True(settings.IsOverlay);
-        var units=IndicatorOutputUnitCatalog.GetSeriesUnits(type)!;
-        Assert.Equal(new[]{"price","ratio","signal","price","price"}, Names.Select(k=>units[k]));
+        Assert.Null(IndicatorOutputUnitCatalog.GetSeriesUnits(type));
         foreach (var k in Names)
         {
             Assert.Equal(k=="Balance" || k=="Cross",IndicatorChartSuppression.IsSuppressed(type,k));

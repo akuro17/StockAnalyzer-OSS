@@ -24,7 +24,9 @@ namespace StockAnalyzer.Core.Services;
 /// <see cref="UnauthorizedAccessException"/>) and Loaded. Readers never fail because of Unloaded; a save or delete in
 /// Unloaded throws <see cref="IOException"/> and changes neither the cache nor the file, so an unreadable file is never
 /// replaced by an almost empty one. A file that is read but cannot be interpreted is copied to
-/// <see cref="CorruptedFile.PathFor"/> and the store starts empty. Every access to the cache runs under <c>lock (_cache)</c>.
+/// <see cref="CorruptedFile.PathFor"/> and the store starts empty. A known legacy type conflict instead throws
+/// without changing the file, its backup, or the cached items. Once identified, that conflict also prevents cached
+/// reads until a reload succeeds. Cached items and the conflict reason are accessed under <c>lock (_cache)</c>.
 /// </remarks>
 internal sealed class IndicatorListStore : IDisposable
 {
@@ -34,6 +36,7 @@ internal sealed class IndicatorListStore : IDisposable
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly SemaphoreSlim _semaphore = new(1, 1);
     private readonly List<CoreIndicatorSettings> _cache = new();
+    private string? _legacyTypeConflictReason;
     private bool _isLoaded;
     private Exception? _lastLoadError;
     private bool _isDisposed;
@@ -70,6 +73,7 @@ internal sealed class IndicatorListStore : IDisposable
         {
             lock (_cache)
             {
+                ThrowIfLegacyTypeConflict();
                 return _cache.Select(i => i.Snapshot()).ToList();
             }
         }
@@ -83,17 +87,26 @@ internal sealed class IndicatorListStore : IDisposable
     {
         lock (_cache)
         {
+            ThrowIfLegacyTypeConflict();
             return _cache.Select(i => i.Snapshot()).ToList();
         }
     }
 
     public CoreIndicatorSettings? Get(string id)
     {
-        if (string.IsNullOrEmpty(id)) return null;
         lock (_cache)
         {
+            ThrowIfLegacyTypeConflict();
+            if (string.IsNullOrEmpty(id)) return null;
             return _cache.FirstOrDefault(i => i.Id == id)?.Snapshot();
         }
+    }
+
+    // The caller holds the cache lock. A fresh exception preserves the reason without sharing a mutable stack trace.
+    private void ThrowIfLegacyTypeConflict()
+    {
+        if (_legacyTypeConflictReason is not null)
+            throw new InvalidOperationException(_legacyTypeConflictReason);
     }
 
     public async Task SaveAsync(CoreIndicatorSettings indicator)
@@ -247,6 +260,14 @@ internal sealed class IndicatorListStore : IDisposable
             {
                 items.AddRange(ParseItems(json, _jsonOptions));
             }
+            catch (Exception ex) when (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex))
+            {
+                lock (_cache)
+                {
+                    _legacyTypeConflictReason = ex.Message;
+                }
+                throw;
+            }
             catch (Exception ex)
             {
                 items.Clear();
@@ -258,6 +279,7 @@ internal sealed class IndicatorListStore : IDisposable
         {
             _cache.Clear();
             _cache.AddRange(items);
+            _legacyTypeConflictReason = null;
         }
         _lastLoadError = null;
         Volatile.Write(ref _isLoaded, true);

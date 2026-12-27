@@ -187,6 +187,54 @@ public class ChartInteractionController
     private decimal _linkedAppliedPriceDelta;
     private StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? _activeCoordinator;
     private StockAnalyzer.Core.Models.Drawing.DrawingEditToken? _activeDragToken;
+    private readonly ScreenSpaceCoordinateTransform _screenSpaceTransform = new(0, 0);
+
+    private ScreenSpaceCoordinateTransform GetScreenSpaceTransform(ICoordinateTransform chartTransform)
+    {
+        _screenSpaceTransform.UpdateRange(default, default, 0m, 0m, chartTransform.CanvasWidth, chartTransform.CanvasHeight);
+        return _screenSpaceTransform;
+    }
+
+    private ICoordinateTransform ResolveEffectiveTransform(IChartObject? obj, ICoordinateTransform chartTransform, Services.Drawing.IDrawingLayerService? layerService)
+    {
+        if (ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(obj, layerService))
+        {
+            return GetScreenSpaceTransform(chartTransform);
+        }
+        return chartTransform;
+    }
+
+    private bool IsTargetLayerScreenSpace(ChartViewModel? viewModel)
+    {
+        if (viewModel?.LayerService == null) return false;
+        if (_currentDrawingLayerId.HasValue && viewModel.LayerService.GetLayer(_currentDrawingLayerId.Value) is { } inProgressLayer)
+        {
+            return inProgressLayer.IsScreenSpace;
+        }
+        var panelKey = _activePanelIndex == -1
+            ? StockAnalyzer.Core.Models.Drawing.PanelKey.Main
+            : DrawingPanelResolver.TryResolvePanelKey(_activePanelIndex, viewModel.Indicators, viewModel.IsSubWindowVisible)
+              ?? StockAnalyzer.Core.Models.Drawing.PanelKey.OverlayGroup(_activePanelIndex);
+        var activeLayerId = viewModel.LayerService.GetActiveLayerId(panelKey);
+        return activeLayerId.HasValue && viewModel.LayerService.GetLayer(activeLayerId.Value)?.IsScreenSpace == true;
+    }
+
+    internal bool IsCurrentDrawingEffectiveScreenSpace(ChartViewModel? viewModel, IChartObject? obj)
+    {
+        if (obj == null) return false;
+        if (ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(obj, viewModel?.LayerService)) return true;
+        if (viewModel?.LayerService == null) return false;
+        if (_currentDrawingLayerId.HasValue && viewModel.LayerService.GetLayer(_currentDrawingLayerId.Value) is { } inProgressLayer)
+        {
+            return inProgressLayer.IsScreenSpace;
+        }
+        var panelKey = obj.PanelIndex == -1
+            ? StockAnalyzer.Core.Models.Drawing.PanelKey.Main
+            : DrawingPanelResolver.TryResolvePanelKey(obj.PanelIndex, viewModel.Indicators, viewModel.IsSubWindowVisible)
+              ?? StockAnalyzer.Core.Models.Drawing.PanelKey.OverlayGroup(obj.PanelIndex);
+        var activeLayerId = viewModel.LayerService.GetActiveLayerId(panelKey);
+        return activeLayerId.HasValue && viewModel.LayerService.GetLayer(activeLayerId.Value)?.IsScreenSpace == true;
+    }
 
     /// <summary>True once the pointer has moved the dragged object since the drag began (a press and release without movement must not snap anything).</summary>
     private bool _dragPointerMoved;
@@ -285,6 +333,8 @@ public class ChartInteractionController
         }
 
         var selectedObject = viewModel.ObjectManager.SelectedObject;
+        var marketTransform = coordinateTransform;
+        coordinateTransform = ResolveEffectiveTransform(selectedObject, coordinateTransform, viewModel.LayerService);
 
         // IAabbDeformableObject objects (Freehand, Highlighter) support 8-point AABB deformation handle dragging.
         if (selectedObject is StockAnalyzer.Avalonia.Drawing.IAabbDeformableObject aabbSelected)
@@ -620,8 +670,17 @@ public class ChartInteractionController
         // 1. Double Click is handled by DoubleTapped event (HandleDoubleTap)
 
         var effectiveTool = viewModel.CurrentTool;
+        var activePreset = !IsDrawingNewShape ? _presetService.GetOrCreatePresetObject(effectiveTool) : null;
+        if (activePreset != null && DrawingPlacementPolicy.IsMainVisibleStartEnabled(activePreset) && activePanelIndex != -1)
+        {
+            return false;
+        }
 
-        var chartPoint = coordinateTransform.ScreenToChart(chartPosition);
+        bool useScreenSpaceForPlacement = IsDrawingNewShape
+            ? (ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(CurrentDrawingObject, viewModel.LayerService) || IsTargetLayerScreenSpace(viewModel))
+            : (IsTargetLayerScreenSpace(viewModel) || (activePreset?.IsPinnedToChart == true));
+        var placementTransform = useScreenSpaceForPlacement ? GetScreenSpaceTransform(coordinateTransform) : coordinateTransform;
+        var chartPoint = placementTransform.ScreenToChart(chartPosition);
         bool wasDrawing = IsDrawingNewShape;
 
         // Shift modifier overrides
@@ -763,18 +822,26 @@ public class ChartInteractionController
                     {
                         var infoObj = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
                         _presetService.ApplyPresetToNewObject(DrawingTool.Information, infoObj);
-                        infoObj.Snapshot = ChartInformationDataProvider.Extract(viewModel, chartPoint.Time, chartPoint.Price);
+                        var infoTransform = ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(infoObj, viewModel.LayerService) || IsTargetLayerScreenSpace(viewModel)
+                            ? GetScreenSpaceTransform(coordinateTransform)
+                            : coordinateTransform;
+                        infoObj.Points.Add(infoTransform.ScreenToChart(chartPosition));
+                        var dataPoint = useScreenSpaceForPlacement ? coordinateTransform.ScreenToChart(chartPosition) : chartPoint;
+                        infoObj.Snapshot = ChartInformationDataProvider.Extract(viewModel, dataPoint.Time, dataPoint.Price);
+                        var mainLayerId = viewModel.LayerService?.GetActiveLayerId(StockAnalyzer.Core.Models.Drawing.PanelKey.Main);
                         if (viewModel.DrawingEditCoordinator != null)
                         {
                             viewModel.DrawingEditCoordinator.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.Add, () =>
                             {
                                 viewModel.ObjectManager.AddObject(infoObj);
+                                viewModel.LayerService?.AddObjectToLayer(infoObj.Id, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, mainLayerId);
                                 viewModel.ObjectManager.SelectObject(infoObj.Id);
                             });
                         }
                         else
                         {
                             viewModel.ObjectManager.AddObject(infoObj);
+                            viewModel.LayerService?.AddObjectToLayer(infoObj.Id, StockAnalyzer.Core.Models.Drawing.PanelKey.Main, mainLayerId);
                             viewModel.ObjectManager.SelectObject(infoObj.Id);
                         }
                     }
@@ -1023,14 +1090,17 @@ public class ChartInteractionController
 
             if (editTarget is StockAnalyzer.Avalonia.Drawing.Objects.InformationObject infoTarget)
             {
-                if (infoTarget.Snapshot == null)
+                if (viewModel.Candles != null && viewModel.Candles.Count > 0)
                 {
-                    infoTarget.Snapshot = existingSnapshot ?? (viewModel.Candles != null && viewModel.Candles.Count > 0
-                        ? ChartInformationDataProvider.Extract(
-                            viewModel,
-                            viewModel.Candles.Last().Timestamp,
-                            viewModel.Candles.Last().Close)
-                        : null);
+                    var inspectTime = (existingSnapshot ?? infoTarget.Snapshot)?.Timestamp ?? viewModel.Candles.Last().Timestamp;
+                    infoTarget.Snapshot = ChartInformationDataProvider.Extract(
+                        viewModel,
+                        inspectTime,
+                        viewModel.Candles.Last().Close);
+                }
+                else if (infoTarget.Snapshot == null)
+                {
+                    infoTarget.Snapshot = existingSnapshot;
                 }
             }
             if (viewModel.ObjectManager.InformationObject is { } mgrInfo && mgrInfo.Snapshot == null)
@@ -1071,7 +1141,9 @@ public class ChartInteractionController
                     viewModel.PersistCurrentDrawings();
                 }
                 viewModel.RequestRender(RenderReason.DataChanged);
-            }, coordinator: viewModel.DrawingEditCoordinator, candles: viewModel.Candles);
+            }, coordinator: viewModel.DrawingEditCoordinator, candles: viewModel.Candles,
+               transformResolver: panelIndex => viewModel.ResolvePanelTransform(panelIndex) ?? transform, layerService: viewModel.LayerService,
+               eligibilityContext: viewModel.CreateViewportEligibilityContext());
 
             if (result == DrawingSettingsResult.Deleted)
             {
@@ -1195,7 +1267,7 @@ public class ChartInteractionController
                 : StockAnalyzer.Avalonia.Drawing.DrawingPanelResolver.TryResolvePanelKey(_activePanelIndex, viewModel.Indicators, viewModel.IsSubWindowVisible)
                   ?? StockAnalyzer.Core.Models.Drawing.PanelKey.OverlayGroup(_activePanelIndex);
 
-            var hitId = LayeredScene.HitTest(panelKey, chartPosition, transform);
+            var hitId = LayeredScene.HitTest(panelKey, chartPosition, transform, screenSpaceTransform: GetScreenSpaceTransform(transform));
             if (hitId.HasValue)
             {
                 return viewModel.ObjectManager.GetObject(LayeredScene.RuntimeId(panelKey,hitId.Value));
@@ -1216,7 +1288,7 @@ public class ChartInteractionController
                 : StockAnalyzer.Avalonia.Drawing.DrawingPanelResolver.TryResolvePanelKey(_activePanelIndex, viewModel.Indicators, viewModel.IsSubWindowVisible)
                   ?? StockAnalyzer.Core.Models.Drawing.PanelKey.OverlayGroup(_activePanelIndex);
 
-            if (LayeredScene.HandleEraserAt(panelKey, chartPosition, transform, out var targetId, out _))
+            if (LayeredScene.HandleEraserAt(panelKey, chartPosition, transform, out var targetId, out _, screenSpaceTransform: GetScreenSpaceTransform(transform)))
             {
                 targetIdToRemove = targetId is {} persistent ? LayeredScene.RuntimeId(panelKey,persistent) : null;
             }
@@ -1423,9 +1495,10 @@ public class ChartInteractionController
         var selectedObject = viewModel.ObjectManager.SelectedObject;
         if (selectedObject != null)
         {
+            var selectedTransform = ResolveEffectiveTransform(selectedObject, transform, viewModel.LayerService);
             if (selectedObject is StockAnalyzer.Avalonia.Drawing.IAabbDeformableObject aabbSelected)
             {
-                var handles = aabbSelected.GetAabbHandlePositions(transform);
+                var handles = aabbSelected.GetAabbHandlePositions(selectedTransform);
                 for (int i = 0; i < handles.Length; i++)
                 {
                     if (Math.Abs(handles[i].X - chartPosition.X) <= ChartConstants.HandleClickToleranceScreenPx &&
@@ -1440,8 +1513,8 @@ public class ChartInteractionController
             {
                 if (selectedObject.Points.Count >= 2)
                 {
-                    var p1 = transform.ChartToScreen(selectedObject.Points[0]);
-                    var p2 = transform.ChartToScreen(selectedObject.Points[1]);
+                    var p1 = selectedTransform.ChartToScreen(selectedObject.Points[0]);
+                    var p2 = selectedTransform.ChartToScreen(selectedObject.Points[1]);
 
                     var handles = new global::Avalonia.Point[] {
                         new global::Avalonia.Point(p1.X, p1.Y), // TopLeft or BottomLeft
@@ -1487,8 +1560,8 @@ public class ChartInteractionController
             {
                 if (selectedObject.Points.Count >= 2)
                 {
-                    var p0 = transform.ChartToScreen(selectedObject.Points[0]);
-                    var p1 = transform.ChartToScreen(selectedObject.Points[1]);
+                    var p0 = selectedTransform.ChartToScreen(selectedObject.Points[0]);
+                    var p1 = selectedTransform.ChartToScreen(selectedObject.Points[1]);
 
                     if (Math.Abs(p0.X - chartPosition.X) <= ChartConstants.HandleClickToleranceScreenPx)
                     {
@@ -1502,7 +1575,7 @@ public class ChartInteractionController
             }
             else if (selectedObject is LongShortPositionObject ls2 && ls2.Points.Count >= 3)
             {
-                var handles = GetLongShortPositionHandles(ls2, transform);
+                var handles = GetLongShortPositionHandles(ls2, selectedTransform);
                 for (int i = 0; i < handles.Length; i++)
                 {
                     if (Math.Abs(handles[i].X - chartPosition.X) <= ChartConstants.HandleClickToleranceScreenPx &&
@@ -1514,7 +1587,7 @@ public class ChartInteractionController
             }
             else if (selectedObject is EllipseObject ellipseHandles2)
             {
-                var handles = ellipseHandles2.GetSelectionHandleScreenPositions(transform);
+                var handles = ellipseHandles2.GetSelectionHandleScreenPositions(selectedTransform);
                 // See the matching loop above: scan highest-index-first so an overlapping circumference
                 // handle (drawn on top of the corner) remains grabbable instead of being permanently
                 // shadowed by the handle underneath it.
@@ -1534,7 +1607,7 @@ public class ChartInteractionController
                     : selectedObject.Points.Count;
                 for (int i = 0; i < handleCount; i++)
                 {
-                    var handleScreenPoint = transform.ChartToScreen(selectedObject.Points[i]);
+                    var handleScreenPoint = selectedTransform.ChartToScreen(selectedObject.Points[i]);
 
                     if (Math.Abs(handleScreenPoint.X - chartPosition.X) <= ChartConstants.HandleClickToleranceScreenPx &&
                         Math.Abs(handleScreenPoint.Y - chartPosition.Y) <= ChartConstants.HandleClickToleranceScreenPx)
@@ -1642,7 +1715,7 @@ public class ChartInteractionController
         ICoordinateTransform transform,
         bool bypassSnap)
     {
-        if (bypassSnap || _activePanelIndex >= 0)
+        if (bypassSnap || _activePanelIndex >= 0 || transform is ScreenSpaceCoordinateTransform)
         {
             LastSnapChartPoint = null;
             return transform.ScreenToChart(pointerPos);
@@ -1664,7 +1737,8 @@ public class ChartInteractionController
         double chartMarginHorizontal,
         global::Avalonia.Rect bounds = default,
         KeyModifiers modifiers = KeyModifiers.None,
-        IReadOnlyList<CoreCandleData>? allCandles = null)
+        IReadOnlyList<CoreCandleData>? allCandles = null,
+        Services.Drawing.IDrawingLayerService? layerService = null)
     {
         // F11 fix: snapshot.Candles is only the currently-visible slice (thread-safe DTO for the
         // render pass), not the full history. A range-locked FixedRangeVolumeProfileObject drag
@@ -1676,6 +1750,13 @@ public class ChartInteractionController
         var fullHistoryCandles = allCandles != null && allCandles.Count > 0 ? allCandles : snapshot.Candles;
         var dragged = DraggedObject;
         if (dragged == null) return false;
+
+        var marketTransform = transform;
+        bool isScreenSpaceDrag = ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(dragged, layerService);
+        if (isScreenSpaceDrag)
+        {
+            transform = GetScreenSpaceTransform(transform);
+        }
 
         if (!_dragPointerMoved) _normalizedGesture=null;
         _dragPointerMoved = true;
@@ -1740,8 +1821,8 @@ public class ChartInteractionController
             return true;
         }
 
-        bool isAltBypass = modifiers.HasFlag(KeyModifiers.Alt);
-        bool isSmartGuidesActive = DrawingThemeContext.SmartGuidesEnabled && !isAltBypass;
+        bool isAltBypass = isScreenSpaceDrag || modifiers.HasFlag(KeyModifiers.Alt);
+        bool isSmartGuidesActive = !isScreenSpaceDrag && DrawingThemeContext.SmartGuidesEnabled && !isAltBypass;
         double snapDistance = DrawingThemeContext.SmartGuideSnapDistance;
         var chartArea = bounds.Width > 0 && bounds.Height > 0
             ? new global::Avalonia.Rect(0, 0, bounds.Width, bounds.Height)
@@ -1844,6 +1925,31 @@ public class ChartInteractionController
             }
             else if (DraggedObject is LongShortPositionObject ls && ls.Points.Count >= 3)
             {
+                if (isScreenSpaceDrag)
+                {
+                    // Apply price constraints in market units, then return the handle to viewport storage.
+                    ChartPoint Market(ChartPoint point) => marketTransform.ScreenToChart(transform.ChartToScreen(point));
+                    var entry = Market(ls.Points[0]);
+                    var proposed = Market(chartPoint);
+                    proposed.Price = DraggedHandleIndex switch
+                    {
+                        0 => LongShortPositionObject.ClampEntryPrice(proposed.Price, Market(ls.Points[1]).Price, Market(ls.Points[2]).Price, ls.IsLong),
+                        1 => LongShortPositionObject.ClampStopPrice(proposed.Price, entry.Price, ls.IsLong),
+                        _ => LongShortPositionObject.ClampTargetPrice(proposed.Price, entry.Price, ls.IsLong)
+                    };
+                    var normalized = transform.ScreenToChart(marketTransform.ChartToScreen(proposed));
+                    if (DraggedHandleIndex == 0)
+                    {
+                        ls.Points[0] = normalized;
+                        for (int i = 1; i < 3; i++) ls.Points[i] = new ChartPoint(normalized.Time, ls.Points[i].Price);
+                    }
+                    else
+                    {
+                        ls.Points[DraggedHandleIndex] = new ChartPoint(ls.Points[0].Time, normalized.Price);
+                        ls.BoxWidth = ComputeLongShortBoxWidth(ls, chartRelativePos, transform);
+                    }
+                    return true;
+                }
                 decimal entryP = (DraggedHandleIndex == 0) ? chartPoint.Price : ls.Points[0].Price;
                 if (DraggedHandleIndex == 0) // Entry
                 {
@@ -1990,15 +2096,15 @@ public class ChartInteractionController
             }
             else if (DraggedObject is StockAnalyzer.Avalonia.Drawing.FixedRangeVolumeProfileObject frvp)
             {
-                TryUpdateBarLockedVerticalHandleDrag(frvp, frvp.LockRange, chartPoint, fullHistoryCandles);
+                TryUpdateBarLockedVerticalHandleDrag(frvp, !isScreenSpaceDrag && frvp.LockRange, chartPoint, fullHistoryCandles);
             }
             else if (DraggedObject is StockAnalyzer.Avalonia.Drawing.TimeAtPriceObject tap)
             {
-                TryUpdateBarLockedVerticalHandleDrag(tap, tap.LockRange, chartPoint, fullHistoryCandles);
+                TryUpdateBarLockedVerticalHandleDrag(tap, !isScreenSpaceDrag && tap.LockRange, chartPoint, fullHistoryCandles);
             }
             else if (DraggedObject is StockAnalyzer.Avalonia.Drawing.DistributionRangeObject dist)
             {
-                TryUpdateBarLockedVerticalHandleDrag(dist, dist.LockRange, chartPoint, fullHistoryCandles);
+                TryUpdateBarLockedVerticalHandleDrag(dist, !isScreenSpaceDrag && dist.LockRange, chartPoint, fullHistoryCandles);
             }
             else if (DraggedObject is StockAnalyzer.Avalonia.Drawing.RectangleObject)
             {
@@ -2203,6 +2309,7 @@ public class ChartInteractionController
             // 2.3 s, Pearson 0.16 ms vs 17.6 ms, the other projection tools 0.1-1.6 ms vs 2.8-4.5 ms
             // (Kalman 0.07 ms vs 0.26 ms). Consequence: a Heikin-Ashi price source recurses from the
             // slice start while dragging (the seed difference halves per bar) and from candle 0 on release.
+            if (isScreenSpaceDrag) return true;
             if (DraggedObject is RangeSplineObject rangeSplineDragged)
             {
                 rangeSplineDragged.Recalculate(snapshot.Candles);
@@ -2373,7 +2480,7 @@ public class ChartInteractionController
             }
 
             bool draggedMovedByBars = false;
-            if (BarLockedTranslation.IsBarLocked(dragged) && fullHistoryCandles != null && fullHistoryCandles.Count > 0 && _moveDragAnchorPoints != null && _moveDragAnchorPoints.Count >= 2)
+            if (!isScreenSpaceDrag && BarLockedTranslation.IsBarLocked(dragged) && fullHistoryCandles != null && fullHistoryCandles.Count > 0 && _moveDragAnchorPoints != null && _moveDragAnchorPoints.Count >= 2)
             {
                 draggedMovedByBars = true;
                 dragged.Points[0] = _moveDragAnchorPoints[0];
@@ -2419,7 +2526,9 @@ public class ChartInteractionController
     /// matching how they are drawn in LongShortPositionObject.Render(): Entry at the
     /// box's left edge, Stop/Target at the (BoxWidth-derived) right edge.
     /// </summary>
-    internal static global::Avalonia.Point[] GetLongShortPositionHandles(LongShortPositionObject ls, ICoordinateTransform transform)
+    internal static global::Avalonia.Point[] GetLongShortPositionHandles(
+        LongShortPositionObject ls,
+        ICoordinateTransform transform)
     {
         var entryScreen = transform.ChartToScreen(ls.Points[0]);
         var stopScreen = transform.ChartToScreen(ls.Points[1]);
@@ -2477,7 +2586,10 @@ public class ChartInteractionController
     /// Entry's screen position, clamped to a minimum so the right edge cannot cross
     /// back past Entry (which would invert the box).
     /// </summary>
-    internal static double ComputeLongShortBoxWidth(LongShortPositionObject ls, global::Avalonia.Point chartRelativePos, ICoordinateTransform transform)
+    internal static double ComputeLongShortBoxWidth(
+        LongShortPositionObject ls,
+        global::Avalonia.Point chartRelativePos,
+        ICoordinateTransform transform)
     {
         var entryScreen = transform.ChartToScreen(ls.Points[0]);
         double newWidth = chartRelativePos.X - entryScreen.X;
@@ -2539,7 +2651,10 @@ public class ChartInteractionController
         // Drawing New Shape Update
         if (IsDrawingNewShape && CurrentDrawingObject != null)
         {
-            if (UpdateNewShape(chartPosition, snapshot.Candles, transform, chartMarginTop, chartMarginHorizontal))
+            var newShapeTransform = (ScreenSpaceCoordinateConverter.IsEffectiveScreenSpace(CurrentDrawingObject, viewModel.LayerService) || IsTargetLayerScreenSpace(viewModel))
+                ? GetScreenSpaceTransform(transform)
+                : transform;
+            if (UpdateNewShape(chartPosition, snapshot.Candles, newShapeTransform, chartMarginTop, chartMarginHorizontal))
             {
                 needsUpdate = true;
                 return true;
@@ -2549,7 +2664,7 @@ public class ChartInteractionController
         // Dragging Existing Object
         if (DraggedObject != null)
         {
-            if (HandleObjectDrag(point, snapshot, transform, chartMarginTop, chartMarginHorizontal, bounds, modifiers, viewModel.Candles))
+            if (HandleObjectDrag(point, snapshot, transform, chartMarginTop, chartMarginHorizontal, bounds, modifiers, viewModel.Candles, viewModel.LayerService))
             {
                 needsUpdate = true;
                 return true;
@@ -2563,8 +2678,9 @@ public class ChartInteractionController
         }
 
         // Harmonic Pattern / Elliott Wave label hover detection (idle state)
-        foreach (var obj in viewModel.ObjectManager.Objects)
+        foreach (var source in viewModel.ObjectManager.Objects)
         {
+            var obj = PinnedDrawingProjection.Resolve(source);
             if (obj is HarmonicPatternObject hObj)
             {
                 int hitIndex = hObj.HitTestLabel(chartPosition, transform);
@@ -2730,12 +2846,13 @@ public class ChartInteractionController
         // Delegate to active behavior if available (New Architecture)
         if (_activeBehavior != null)
         {
-            _activeBehavior.UpdatePoint(CurrentDrawingObject, DrawingStep, chartPoint, candles);
+            bool viewport = transform is ScreenSpaceCoordinateTransform;
+            _activeBehavior.UpdatePoint(CurrentDrawingObject, DrawingStep, chartPoint, viewport ? null : candles);
 
             // Handled by the SSoT recalculator for every object type it knows (RegressionTrend / RangeSpline / FixedRangeVolumeProfile /
             // Harmonic / AutoElliottWave / GeometricPattern ...). The result is not needed here: the new shape was updated either way.
             // The range-analysis tools (IRangeAnalysisDrawing) calculate once the placement has finished (OnDrawingFinished): their kernels are too heavy for every pointer move.
-            if (CurrentDrawingObject is not IRangeAnalysisDrawing)
+            if (transform is not ScreenSpaceCoordinateTransform && CurrentDrawingObject is not IRangeAnalysisDrawing)
             {
                 DeferredComputationRecalculator.TryRecalculate(CurrentDrawingObject, candles, _candleDataCache);
             }
@@ -2750,6 +2867,7 @@ public class ChartInteractionController
             CurrentDrawingObject.Points[CurrentDrawingObject.Points.Count - 1] = chartPoint;
 
             // Recalculate if needed
+            if (transform is ScreenSpaceCoordinateTransform) return true;
             if (CurrentDrawingObject is RegressionTrendObject reg)
             {
                 reg.Recalculate(candles);
@@ -2834,6 +2952,13 @@ public class ChartInteractionController
         var behavior = DrawingToolBehaviorRegistry.GetBehavior(tool);
         if (behavior == null) return false;
 
+        // Behaviors must not slice real history using viewport ticks. BarPattern converts its
+        // capture endpoints separately, before recording the relative candle offsets.
+        if (tool != DrawingTool.BarPattern && viewModel != null &&
+            (IsTargetLayerScreenSpace(viewModel) || (IsDrawingNewShape ? CurrentDrawingObject?.IsPinnedToChart
+                : _presetService.GetOrCreatePresetObject(tool)?.IsPinnedToChart) == true))
+            candles = null;
+
         // --- Variable-point tools (Polyline/ElliottWave/NurbsTrendCurve/CurveLineText/ClothoidArrow): add points dynamically ---
         if (behavior.RequiredSteps == 0 && IsDrawingNewShape)
         {
@@ -2886,14 +3011,28 @@ public class ChartInteractionController
         // --- BarPattern: special multi-step with data extraction ---
         if (tool == DrawingTool.BarPattern)
         {
-            return HandleBarPatternStep(behavior, chartPoint, objectManager, candles, viewModel?.LayerService, viewModel?.DrawingEditCoordinator);
+            return HandleBarPatternStep(behavior, chartPoint, objectManager, candles, viewModel?.LayerService, viewModel?.DrawingEditCoordinator, viewModel);
         }
 
         // --- Click-to-place tools (1 step): create and immediately finish ---
         if (behavior.RequiredSteps == 1)
         {
-            var obj = behavior.CreateObject(chartPoint, candles);
+            bool pinned = viewModel != null && (IsTargetLayerScreenSpace(viewModel) ||
+                _presetService.GetOrCreatePresetObject(tool)?.IsPinnedToChart == true);
+            var panelTransform = pinned ? viewModel?.ResolvePanelTransform(_activePanelIndex) : null;
+            bool marketPlacement = pinned && tool is DrawingTool.LongPosition or DrawingTool.ShortPosition;
+            if (marketPlacement && panelTransform == null) return false;
+            var initial = marketPlacement
+                ? panelTransform!.ScreenToChart(GetScreenSpaceTransform(panelTransform).ChartToScreen(chartPoint))
+                : chartPoint;
+            var obj = behavior.CreateObject(initial, candles);
             _presetService.ApplyPresetToNewObject(tool, obj);
+            if (marketPlacement && !ScreenSpaceCoordinateConverter.TryConvertPoints(obj, panelTransform, true))
+            {
+                objectManager.RetireDetachedObject(obj);
+                return false;
+            }
+            if (pinned) DrawingPinPolicy.SetDomain(obj, true);
             if (obj is StockAnalyzer.Avalonia.Drawing.StepBadgeObject badge)
             {
                 badge.StepNumber = ActiveStepIndex;
@@ -2984,6 +3123,21 @@ public class ChartInteractionController
         {
             if (!behavior.FinishesOnRelease && DrawingStep == 1)
             {
+                // Capture a pinned ghost feed once. A later viewport change only moves its origin.
+                if (CurrentDrawingObject is GhostFeedObject ghost && viewModel != null &&
+                    IsCurrentDrawingEffectiveScreenSpace(viewModel, ghost))
+                {
+                    var panel = viewModel.ResolvePanelTransform(ghost.PanelIndex);
+                    if (panel == null || ghost.Points.Count < 2 || viewModel.Candles == null) return false;
+                    var viewport = GetScreenSpaceTransform(panel);
+                    var start = panel.ScreenToChart(viewport.ChartToScreen(ghost.Points[0]));
+                    var end = panel.ScreenToChart(viewport.ChartToScreen(chartPoint));
+                    var capture = new GhostFeedObject(start, end);
+                    capture.UpdateEndPoint(end, viewModel.Candles);
+                    if (capture.Candles.Count == 0) return false;
+                    ghost.Candles = capture.Candles;
+                    ghost.Points[1] = chartPoint;
+                }
                 // Second click for TwoClickBehavior
                 FinishDrawing(objectManager, viewModel?.LayerService, viewModel?.DrawingEditCoordinator);
             }
@@ -3007,7 +3161,8 @@ public class ChartInteractionController
         ChartObjectManager objectManager,
         IEnumerable<CoreCandleData>? candles,
         StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService = null,
-        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator = null)
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator = null,
+        ChartViewModel? owner = null)
     {
         if (!IsDrawingNewShape)
         {
@@ -3026,6 +3181,14 @@ public class ChartInteractionController
                 {
                     DateTime t1 = barPattern.Points[0].Time;
                     DateTime t2 = chartPoint.Time;
+                    if (owner != null && IsCurrentDrawingEffectiveScreenSpace(owner, barPattern))
+                    {
+                        var panel = owner.ResolvePanelTransform(barPattern.PanelIndex);
+                        if (panel == null || panel.CanvasWidth <= 0 || panel.CanvasHeight <= 0) return false;
+                        var screen = GetScreenSpaceTransform(panel);
+                        t1 = panel.ScreenToChart(screen.ChartToScreen(barPattern.Points[0])).Time;
+                        t2 = panel.ScreenToChart(screen.ChartToScreen(chartPoint)).Time;
+                    }
                     if (t1 > t2) (t1, t2) = (t2, t1);
 
                     var source = candles
@@ -3085,6 +3248,22 @@ public class ChartInteractionController
             var obj = CurrentDrawingObject;
             var panel = _currentDrawingPanel;
             var layerId = _currentDrawingLayerId;
+            if (layerId.HasValue && layerService?.GetLayer(layerId.Value)?.IsScreenSpace == true)
+                DrawingPinPolicy.SetDomain(obj, true);
+            if (DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj))
+            {
+                bool isEffectiveScreen = obj.IsPinnedToChart || (layerId.HasValue && layerService?.GetLayer(layerId.Value)?.IsScreenSpace == true);
+                if (!DrawingPlacementPolicy.TryActivate(
+                    obj,
+                    RangeSnapCandlesProvider?.Invoke(),
+                    isEffectiveScreenSpace: isEffectiveScreen,
+                    context: null,
+                    transform: null,
+                    out _))
+                {
+                    DrawingPlacementPolicy.DisableMainVisibleStart(obj);
+                }
+            }
 
             if (coordinator != null)
             {
@@ -3460,6 +3639,7 @@ public class ChartInteractionController
         {
             CurrentDrawingObject.Points[CurrentDrawingObject.Points.Count - 1] = chartPoint;
 
+            if (DrawingPinPolicy.IsViewport(CurrentDrawingObject) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(CurrentDrawingObject)) return;
             if (CurrentDrawingObject is RegressionTrendObject regression && coreCandles != null)
             {
                 regression.Recalculate(coreCandles);

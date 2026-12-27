@@ -1,5 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using System.Globalization;
+using StockAnalyzer.Avalonia.Drawing.Objects;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using StockAnalyzer.Avalonia.Drawing;
@@ -21,6 +24,8 @@ public partial class DrawingSettingsDialog : Window
     private readonly Action<IChartObject>? _onApply;
     private readonly StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? _coordinator;
     private readonly System.Collections.Generic.IReadOnlyList<StockAnalyzer.Core.Models.CoreCandleData>? _candles;
+    private readonly Func<int, ICoordinateTransform?>? _transformResolver;
+    private readonly StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? _layerService;
     private StockAnalyzer.Core.Models.Drawing.DrawingEditToken? _activeToken;
     private bool _isBusyOrUnavailable;
     private DrawingObjectSettingsViewModel? _viewModel;
@@ -28,6 +33,42 @@ public partial class DrawingSettingsDialog : Window
 
     /// <summary>The period of a fixed-period range drawing when the dialog was opened (or last applied); the range is snapped only when the user changed it.</summary>
     private int _periodAtOpen = -1;
+
+    /// <summary>Snapshot of IsPinnedToChart at dialog open (or last Apply), so Cancel never leaves converted Points behind.</summary>
+    private bool _pinnedAtOpen;
+    private bool _isPinnedByLayer;
+    private Action? _restorePin;
+    private bool _mainVisibleStartAtOpen;
+    private int _mainVisibleStartOffsetAtOpen;
+    private StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget _mainVisibleStartEndTargetAtOpen;
+    private Action? _restoreMainVisibleStart;
+    private long? _layerRevision;
+    private readonly int _originalPanel;
+    private readonly DrawingViewportEligibilityContext? _eligibilityContext;
+
+    private void RestoreFailedPin()
+    {
+        if (_restorePin == null || _drawing == null) return;
+        _restorePin();
+        _restorePin = null;
+        _drawing.IsPinnedToChart = _pinnedAtOpen;
+        if (this.FindControl<CheckBox>("PinToChartCheck") is { } check) check.IsChecked = _pinnedAtOpen;
+    }
+
+    private void RestoreFailedMainVisibleStart()
+    {
+        if (_restoreMainVisibleStart == null || _drawing == null) return;
+        _restoreMainVisibleStart();
+        _restoreMainVisibleStart = null;
+        if (this.FindControl<CheckBox>("MainVisibleStartCheck") is { } check) check.IsChecked = _mainVisibleStartAtOpen;
+        if (this.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin") is { } offsetSpin) offsetSpin.Value = _mainVisibleStartOffsetAtOpen;
+        if (this.FindControl<ComboBox>("MainVisibleStartEndTargetCombo") is { } endTargetCombo)
+        {
+            endTargetCombo.SelectedIndex = _mainVisibleStartEndTargetAtOpen == StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary ? 1 : 0;
+        }
+        UpdateMainVisibleStartUiState();
+    }
+    private InformationOpacityEditor? _informationOpacity;
 
     public DrawingSettingsDialog() : this(null!, null, null, null) { }
 
@@ -41,7 +82,10 @@ public partial class DrawingSettingsDialog : Window
         IDrawingSettingsPanelRegistry? registry,
         Action<IChartObject>? onApply,
         StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
-        System.Collections.Generic.IReadOnlyList<StockAnalyzer.Core.Models.CoreCandleData>? candles = null)
+        System.Collections.Generic.IReadOnlyList<StockAnalyzer.Core.Models.CoreCandleData>? candles = null,
+        Func<int, ICoordinateTransform?>? transformResolver = null,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService = null,
+        DrawingViewportEligibilityContext? eligibilityContext = null)
     {
         InitializeComponent();
         Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
@@ -49,7 +93,18 @@ public partial class DrawingSettingsDialog : Window
         _onApply = onApply;
         _coordinator = coordinator;
         _candles = candles;
+        _transformResolver = transformResolver;
+        _layerService = layerService;
+        _eligibilityContext = eligibilityContext;
+        _layerRevision = layerService?.Revision;
+        _originalPanel = drawing?.PanelIndex ?? -1;
         _periodAtOpen = (_drawing as IPeriodSnappedRange)?.Period ?? -1;
+        _pinnedAtOpen = _drawing?.IsPinnedToChart ?? false;
+        _isPinnedByLayer = _drawing != null && _layerService?.GetLayerForObject(_drawing.Id)?.IsScreenSpace == true;
+        _mainVisibleStartAtOpen = (_drawing as IMainVisibleStartTrackable)?.TrackMainVisibleStart ?? false;
+        _mainVisibleStartOffsetAtOpen = (_drawing as IMainVisibleStartTrackable)?.MainVisibleStartBarOffset ?? 0;
+        _mainVisibleStartEndTargetAtOpen = (_drawing as IMainVisibleStartFrameTool)?.MainVisibleStartEndTarget
+            ?? StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary;
 
         if (_coordinator != null)
         {
@@ -142,7 +197,13 @@ public partial class DrawingSettingsDialog : Window
             }
             if (opacitySpin != null && supportsOpacity)
             {
-                if (alphaProp != null)
+                if (_drawing is InformationObject info && colorPicker != null)
+                {
+                    this.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible = false;
+                    this.FindControl<TextBlock>("InformationOpacityLabel")!.IsVisible = true;
+                    _informationOpacity = new InformationOpacityEditor(info, opacitySpin, colorPicker);
+                }
+                else if (alphaProp != null)
                 {
                     var rawAlpha = Convert.ToDouble(alphaProp.GetValue(_drawing));
                     opacitySpin.Value = (decimal)Math.Clamp(Math.Round(rawAlpha / 2.55), 1.0, 100.0);
@@ -150,6 +211,71 @@ public partial class DrawingSettingsDialog : Window
                 else
                 {
                     opacitySpin.Value = (decimal)Math.Clamp(Math.Round((double)_drawing.Color.A / 2.55), 1.0, 100.0);
+                }
+            }
+
+            // Initialize common Pin to Chart Position toggle
+            var pinToChartCheck = this.FindControl<CheckBox>("PinToChartCheck");
+            var pinToChartLayerHint = this.FindControl<TextBlock>("PinToChartLayerHint");
+            var pinToChartHelpTip = this.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>("PinToChartHelpTip");
+            if (pinToChartHelpTip != null)
+            {
+                pinToChartHelpTip.Text = DrawingPinPolicy.NeedsProjection(_drawing)
+                    ? Services.LocalizationManager.Instance.Get("Drawing_AnalyticalPinWarning")
+                    : Services.LocalizationManager.Instance.Get("Drawing_PinToChart_Help");
+            }
+            if (pinToChartCheck != null)
+            {
+                if (_isPinnedByLayer)
+                {
+                    pinToChartCheck.IsChecked = true;
+                    pinToChartCheck.IsEnabled = false;
+                    if (pinToChartLayerHint != null) pinToChartLayerHint.IsVisible = true;
+                }
+                else
+                {
+                    pinToChartCheck.IsChecked = _drawing.IsPinnedToChart;
+                    bool hasGeometry = _drawing.Points.Count > 0 || (_drawing is Drawing.Objects.VectorPathObject vp && vp.Commands.Count > 0);
+                    bool canEditPin = !hasGeometry || (!_drawing.IsLocked && !Drawing.Serialization.DrawingDocumentCodec.IsGroupMember(_drawing));
+                    pinToChartCheck.IsEnabled = canEditPin;
+                    if (pinToChartLayerHint != null) pinToChartLayerHint.IsVisible = false;
+                }
+            }
+
+            // Initialize MainVisibleStart tracking toggle, offset, and end-target controls for the 5 supported tools
+            var mainVisibleStartPanel = this.FindControl<StackPanel>("MainVisibleStartPanel");
+            var mainVisibleStartCheck = this.FindControl<CheckBox>("MainVisibleStartCheck");
+            var mainVisibleStartOffsetSpin = this.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin");
+            var mainVisibleStartEndTargetPanel = this.FindControl<Grid>("MainVisibleStartEndTargetPanel");
+            var mainVisibleStartEndTargetCombo = this.FindControl<ComboBox>("MainVisibleStartEndTargetCombo");
+            if (mainVisibleStartPanel != null && mainVisibleStartCheck != null)
+            {
+                bool supported = DrawingPlacementPolicy.IsSupportedTool(_drawing);
+                mainVisibleStartPanel.IsVisible = supported;
+                if (supported)
+                {
+                    mainVisibleStartCheck.IsChecked = _mainVisibleStartAtOpen;
+                    mainVisibleStartCheck.IsCheckedChanged += (_, _) => UpdateMainVisibleStartUiState();
+                    if (mainVisibleStartOffsetSpin != null)
+                    {
+                        mainVisibleStartOffsetSpin.Minimum = StockAnalyzer.Core.Drawing.DrawingStoredOptions.MinMainVisibleStartBarOffset;
+                        mainVisibleStartOffsetSpin.Maximum = StockAnalyzer.Core.Drawing.DrawingStoredOptions.MaxMainVisibleStartBarOffset;
+                        mainVisibleStartOffsetSpin.Value = _mainVisibleStartOffsetAtOpen;
+                        mainVisibleStartOffsetSpin.ValueChanged += (_, _) => UpdateMainVisibleStartUiState();
+                    }
+                    bool isFrameTool = _drawing is IMainVisibleStartFrameTool;
+                    if (mainVisibleStartEndTargetPanel != null) mainVisibleStartEndTargetPanel.IsVisible = isFrameTool;
+                    if (mainVisibleStartEndTargetCombo != null)
+                    {
+                        mainVisibleStartEndTargetCombo.SelectedIndex =
+                            _mainVisibleStartEndTargetAtOpen == StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary ? 1 : 0;
+                        mainVisibleStartEndTargetCombo.SelectionChanged += (_, _) => UpdateMainVisibleStartUiState();
+                    }
+                    if (pinToChartCheck != null)
+                    {
+                        pinToChartCheck.IsCheckedChanged += (_, _) => UpdateMainVisibleStartUiState();
+                    }
+                    UpdateMainVisibleStartUiState();
                 }
             }
         }
@@ -257,10 +383,14 @@ public partial class DrawingSettingsDialog : Window
         var genericColorPanel = this.FindControl<StackPanel>("GenericColorPanel");
         var thicknessPanel = this.FindControl<StackPanel>("ThicknessPanel");
         var lineTextCommonPanel = this.FindControl<StackPanel>("LineTextCommonPanel");
+        var pinToChartPanel = this.FindControl<StackPanel>("PinToChartPanel");
+        var mainVisibleStartPanel = this.FindControl<StackPanel>("MainVisibleStartPanel");
 
         bool hasGeneral = (genericColorPanel?.IsVisible == true) ||
                           (thicknessPanel?.IsVisible == true) ||
-                          (lineTextCommonPanel?.IsVisible == true);
+                          (lineTextCommonPanel?.IsVisible == true) ||
+                          (pinToChartPanel?.IsVisible == true) ||
+                          (mainVisibleStartPanel?.IsVisible == true);
 
         noGeneralCard.IsVisible = !hasGeneral;
     }
@@ -303,15 +433,117 @@ public partial class DrawingSettingsDialog : Window
     /// Commits every UI control's current value onto <see cref="_drawing"/>. Shared by OK (commit
     /// then close) and Apply (commit without closing, so the change previews live on the chart).
     /// </summary>
-    private void ApplyCurrentSettingsToModel()
+    private bool ApplyCurrentSettingsToModel()
     {
-        if (_drawing == null) return;
+        if (_drawing == null) return false;
+        var pinCheck = this.FindControl<CheckBox>("PinToChartCheck");
+        var mainCheck = this.FindControl<CheckBox>("MainVisibleStartCheck");
+        var offsetSpin = this.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin");
+        var endTargetCombo = this.FindControl<ComboBox>("MainVisibleStartEndTargetCombo");
+        bool wantPin = _isPinnedByLayer || (pinCheck?.IsChecked == true);
+        bool isSupportedMain = _drawing is IMainVisibleStartTrackable && DrawingPlacementPolicy.IsSupportedTool(_drawing);
+        bool wantMain = isSupportedMain && (mainCheck?.IsChecked == true);
+        int wantOffset = offsetSpin?.Value is decimal decOffset
+            ? StockAnalyzer.Core.Drawing.DrawingStoredOptions.ClampMainVisibleStartBarOffset((int)Math.Round(decOffset))
+            : _mainVisibleStartOffsetAtOpen;
+        var wantEndTarget = _drawing is IMainVisibleStartFrameTool && endTargetCombo?.SelectedIndex == 1
+            ? StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary
+            : StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary;
+        bool changePin = !_isPinnedByLayer && pinCheck != null && (pinCheck.IsChecked == true) != _pinnedAtOpen;
+        bool changeMain = isSupportedMain && mainCheck != null && wantMain != _mainVisibleStartAtOpen;
+        bool changeOffset = isSupportedMain && offsetSpin != null && wantOffset != _mainVisibleStartOffsetAtOpen;
+        bool changeEndTarget = isSupportedMain && _drawing is IMainVisibleStartFrameTool && endTargetCombo != null && wantEndTarget != _mainVisibleStartEndTargetAtOpen;
+        bool changeMainOrParams = changeMain || changeOffset || changeEndTarget;
+
+        Action? applyPin = null;
+        if (changePin)
+        {
+            var layer = _layerService?.GetLayerForObject(_drawing.Id);
+            bool hasGeometry = !DrawingToolPresetService.IsPrototype(_drawing) &&
+                (_drawing.Points.Count > 0 || _drawing is VectorPathObject { Commands.Count: > 0 });
+            if (_drawing.PanelIndex != _originalPanel || _layerService?.Revision != _layerRevision ||
+                layer?.IsScreenSpace == true || layer?.IsEditLocked == true || _drawing.IsPinnedToChart != _pinnedAtOpen ||
+                (!hasGeometry && layer.HasValue) ||
+                (hasGeometry && !ScreenSpaceCoordinateConverter.TryStage(_drawing,
+                    _transformResolver?.Invoke(_originalPanel), !_pinnedAtOpen, out applyPin)))
+            {
+                pinCheck!.IsChecked = layer?.IsScreenSpace == true || _drawing.IsPinnedToChart;
+                _layerRevision = _layerService?.Revision;
+                return false;
+            }
+        }
+
+        bool isPrototype = DrawingToolPresetService.IsPrototype(_drawing);
+        if (changeMainOrParams && _drawing is IMainVisibleStartTrackable trackable)
+        {
+            var layer = _layerService?.GetLayerForObject(_drawing.Id);
+            bool targetDiverged = _drawing is IMainVisibleStartFrameTool currentFrame
+                && currentFrame.MainVisibleStartEndTarget != _mainVisibleStartEndTargetAtOpen;
+            if (_drawing.PanelIndex != _originalPanel || _layerService?.Revision != _layerRevision ||
+                layer?.IsEditLocked == true || trackable.TrackMainVisibleStart != _mainVisibleStartAtOpen ||
+                trackable.MainVisibleStartBarOffset != _mainVisibleStartOffsetAtOpen || targetDiverged)
+            {
+                mainCheck!.IsChecked = trackable.TrackMainVisibleStart;
+                if (offsetSpin != null) offsetSpin.Value = trackable.MainVisibleStartBarOffset;
+                if (endTargetCombo != null && _drawing is IMainVisibleStartFrameTool curFrame)
+                {
+                    endTargetCombo.SelectedIndex = curFrame.MainVisibleStartEndTarget == StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary ? 1 : 0;
+                }
+                _layerRevision = _layerService?.Revision;
+                UpdateMainVisibleStartUiState();
+                return false;
+            }
+
+            bool prevTrack = _mainVisibleStartAtOpen;
+            int prevOffset = _mainVisibleStartOffsetAtOpen;
+            var prevEndTarget = _mainVisibleStartEndTargetAtOpen;
+            _restoreMainVisibleStart = () =>
+            {
+                trackable.TrackMainVisibleStart = prevTrack;
+                trackable.MainVisibleStartBarOffset = prevOffset;
+                if (trackable is IMainVisibleStartFrameTool restoreFrame)
+                {
+                    restoreFrame.MainVisibleStartEndTarget = prevEndTarget;
+                }
+                trackable.ClearDerivedState();
+            };
+
+            trackable.MainVisibleStartBarOffset = wantOffset;
+            if (trackable is IMainVisibleStartFrameTool frameTool)
+            {
+                frameTool.MainVisibleStartEndTarget = wantEndTarget;
+            }
+
+            if (changeMain && wantMain)
+            {
+                if (!DrawingPlacementPolicy.TryActivate(
+                    _drawing,
+                    _candles,
+                    wantPin,
+                    _eligibilityContext,
+                    _transformResolver?.Invoke(_originalPanel),
+                    out var activationStatus,
+                    isPrototype))
+                {
+                    _restoreMainVisibleStart();
+                    _restoreMainVisibleStart = null;
+                    mainCheck!.IsChecked = prevTrack;
+                    SetMainVisibleStartReason(DrawingPlacementPolicy.GetLocalizedReason(activationStatus));
+                    return false;
+                }
+            }
+            else if (changeMain && !wantMain)
+            {
+                DrawingPlacementPolicy.DisableMainVisibleStart(_drawing, manager: null, candles: _candles);
+            }
+        }
+        if (_informationOpacity != null && !_informationOpacity.TryApply()) return false;
 
         // Apply generic color & opacity
         var colorPicker = this.FindControl<ColorPicker>("ColorPickerControl");
         var opacitySpin = this.FindControl<NumericUpDown>("GenericOpacitySpin");
         byte? appliedAlpha = null;
-        if (opacitySpin?.Value != null)
+        if (_informationOpacity == null && opacitySpin?.Value != null)
         {
             double pct = (double)opacitySpin.Value;
             appliedAlpha = (byte)Math.Clamp((int)Math.Round(pct * 2.55), 1, 255);
@@ -330,7 +562,7 @@ public partial class DrawingSettingsDialog : Window
             }
         }
 
-        if (colorPicker != null && (_panelDefinition?.SupportsStrokeColor ?? true))
+        if (_informationOpacity == null && colorPicker != null && (_panelDefinition?.SupportsStrokeColor ?? true))
         {
             var col = colorPicker.Color;
             if (appliedAlpha.HasValue)
@@ -369,9 +601,17 @@ public partial class DrawingSettingsDialog : Window
             _panelDefinition.Commit(this, _drawing);
         }
 
+        // Points are excluded from the settings snapshot. Restore the exact originals on commit failure.
+        if (changePin)
+        {
+            _restorePin = ScreenSpaceCoordinateConverter.CaptureGeometry(_drawing, _drawing, _pinnedAtOpen);
+            applyPin?.Invoke();
+            _drawing.IsPinnedToChart = !_pinnedAtOpen;
+        }
+
         // End-point snap of a fixed-period range drawing: only when the user changed the period (a colour change must not move an anchor), before TakeSnapshot() so the period and the anchors
         // are captured together (the same reason and position as the F10 fix below). OK and Apply both come through here.
-        if (_drawing is IPeriodSnappedRange periodRange && _candles != null && periodRange.Period != _periodAtOpen)
+        if (!DrawingPinPolicy.IsViewport(_drawing) && _drawing is IPeriodSnappedRange periodRange && _candles != null && periodRange.Period != _periodAtOpen)
         {
             periodRange.SnapToPeriod(_candles, StockAnalyzer.Core.Drawing.RangeSnapKind.PeriodChange);
             _periodAtOpen = periodRange.Period;
@@ -386,12 +626,22 @@ public partial class DrawingSettingsDialog : Window
         // before TakeSnapshot()/Commit() -- guarantees RangeBars and Points are captured together in
         // a consistent state. See
         // sa_analysis_report_VolumeProfile_PostImplementation_StrictReview_20260914.md F10.
-        if ((_drawing is FixedRangeVolumeProfileObject || _drawing is TimeAtPriceObject || _drawing is DistributionRangeObject) && _candles != null)
+        if ((_drawing is FixedRangeVolumeProfileObject || _drawing is TimeAtPriceObject || _drawing is DistributionRangeObject)
+            && _candles != null
+            && !DrawingPinPolicy.IsViewport(_drawing))
         {
-            StockAnalyzer.Avalonia.Drawing.DeferredComputationRecalculator.TryRecalculate(_drawing, _candles);
+            if (_drawing is IMainVisibleStartFrameTool frameToolForSnap && DrawingPlacementPolicy.IsMainVisibleStartEnabled(_drawing))
+            {
+                frameToolForSnap.ApplyPendingRangeBarsSnap(_candles);
+            }
+            else
+            {
+                StockAnalyzer.Avalonia.Drawing.DeferredComputationRecalculator.TryRecalculate(_drawing, _candles);
+            }
         }
 
-        _viewModel?.TakeSnapshot();
+        if (_informationOpacity == null && !changePin && !changeMainOrParams) _viewModel?.TakeSnapshot();
+        return true;
     }
 
     private void OnOkClick(object sender, RoutedEventArgs e)
@@ -415,13 +665,15 @@ public partial class DrawingSettingsDialog : Window
 
         try
         {
-            ApplyCurrentSettingsToModel();
+            if (!ApplyCurrentSettingsToModel()) return;
             if (_coordinator != null && _activeToken.HasValue)
             {
                 var commitResult = _coordinator.Commit(_activeToken.Value);
                 _activeToken = null;
                 if (!commitResult.IsSuccess && commitResult.Status != DrawingCommandStatus.NoChange)
                 {
+                    RestoreFailedPin();
+                    RestoreFailedMainVisibleStart();
                     _viewModel?.Rollback();
                     Close((DrawingSettingsResult?)DrawingSettingsResult.None);
                     return;
@@ -432,6 +684,8 @@ public partial class DrawingSettingsDialog : Window
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"DrawingSettingsDialog commit error: {ex.Message}");
+            RestoreFailedPin();
+            RestoreFailedMainVisibleStart();
             _viewModel?.Rollback();
             Close((DrawingSettingsResult?)DrawingSettingsResult.None);
         }
@@ -500,7 +754,11 @@ public partial class DrawingSettingsDialog : Window
                 strokeProp.SetValue(_drawing, DrawingStrokeStyle.Solid);
             }
 
-            if (alphaProp != null && alphaProp.CanWrite)
+            if (_informationOpacity != null)
+            {
+                _informationOpacity.Reset(defaultColor);
+            }
+            else if (alphaProp != null && alphaProp.CanWrite)
             {
                 if (alphaProp.PropertyType == typeof(byte)) alphaProp.SetValue(_drawing, (byte)100);
                 else if (alphaProp.PropertyType == typeof(int)) alphaProp.SetValue(_drawing, 100);
@@ -534,12 +792,14 @@ public partial class DrawingSettingsDialog : Window
 
         try
         {
-            ApplyCurrentSettingsToModel();
+            if (!ApplyCurrentSettingsToModel()) return;
             if (_coordinator != null && _activeToken.HasValue)
             {
                 var commitResult = _coordinator.Commit(_activeToken.Value);
                 if (!commitResult.IsSuccess && commitResult.Status != DrawingCommandStatus.NoChange)
                 {
+                    RestoreFailedPin();
+                    RestoreFailedMainVisibleStart();
                     _viewModel?.Rollback();
                     var retryBegin = _coordinator.BeginEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.SettingsApply);
                     _activeToken = retryBegin.IsSuccess ? retryBegin.Token : null;
@@ -556,12 +816,247 @@ public partial class DrawingSettingsDialog : Window
                     _isBusyOrUnavailable = true;
                 }
             }
+            _layerRevision = _layerService?.Revision;
+            if (_restorePin != null || _restoreMainVisibleStart != null || _informationOpacity != null)
+            {
+                _restorePin = null;
+                _restoreMainVisibleStart = null;
+                _pinnedAtOpen = _drawing.IsPinnedToChart;
+                if (_drawing is IMainVisibleStartTrackable appliedTrackable)
+                {
+                    _mainVisibleStartAtOpen = appliedTrackable.TrackMainVisibleStart;
+                    _mainVisibleStartOffsetAtOpen = appliedTrackable.MainVisibleStartBarOffset;
+                    if (appliedTrackable is IMainVisibleStartFrameTool appliedFrame)
+                    {
+                        _mainVisibleStartEndTargetAtOpen = appliedFrame.MainVisibleStartEndTarget;
+                    }
+                }
+                else
+                {
+                    _mainVisibleStartAtOpen = false;
+                }
+                _informationOpacity?.Accept();
+                _viewModel?.TakeSnapshot();
+            }
+            UpdateMainVisibleStartUiState();
             _onApply?.Invoke(_drawing);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"DrawingSettingsDialog apply error: {ex.Message}");
+            RestoreFailedPin();
+            RestoreFailedMainVisibleStart();
             _viewModel?.Rollback();
+        }
+    }
+
+    private sealed class InformationOpacityEditor
+    {
+        private readonly InformationObject _info;
+        private readonly NumericUpDown _spin;
+        private readonly ColorPicker _picker;
+        private Color _stroke;
+        private int _border;
+        private decimal _display;
+        private bool _edited;
+        private string? _invalidText;
+
+        public InformationOpacityEditor(InformationObject info, NumericUpDown spin, ColorPicker picker)
+        {
+            _info = info;
+            _spin = spin;
+            _picker = picker;
+            picker.IsAlphaEnabled = false;
+            picker.IsAlphaVisible = false;
+            spin.Minimum = 0;
+            spin.Increment = 1;
+            Accept();
+
+            // ValueChanged alone cannot distinguish retyping a rounded zero from a no-op.
+            spin.AddHandler(InputElement.TextInputEvent, (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Text)) MarkEdited();
+            }, RoutingStrategies.Tunnel);
+            spin.AddHandler(Spinner.SpinEvent, (_, _) => MarkEdited(), RoutingStrategies.Bubble, true);
+            spin.TemplateApplied += (_, args) =>
+            {
+                if (args.NameScope.Find<TextBox>("PART_TextBox") is not { } editor) return;
+                editor.PastingFromClipboard += (_, _) => MarkEdited();
+                editor.CuttingToClipboard += (_, _) => MarkEdited();
+                editor.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+                {
+                    if (e.Key is Key.Back or Key.Delete) MarkEdited();
+                    if (e.Key == Key.Enter) RememberInvalid(editor.Text);
+                }, RoutingStrategies.Tunnel);
+                // NumericUpDown may restore the previous value when focus leaves its editor.
+                editor.LostFocus += (_, _) => RememberInvalid(editor.Text);
+            };
+        }
+
+        private void MarkEdited()
+        {
+            _edited = true;
+            _invalidText = null;
+        }
+
+        private static bool TryPercent(string? text, out int value) =>
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.CurrentCulture, out value)
+            && value is >= 0 and <= 100;
+
+        private void RememberInvalid(string? text)
+        {
+            if (!TryPercent(text, out _)) _invalidText = text ?? string.Empty;
+        }
+
+        public void Accept()
+        {
+            _stroke = _info.Color;
+            _border = _info.BorderOpacity;
+            var alpha = Math.Round(_stroke.A * _border / 100m, MidpointRounding.ToEven);
+            _display = Math.Round(alpha * 100m / byte.MaxValue, MidpointRounding.ToEven);
+            _spin.Value = _display;
+            _edited = false;
+            _invalidText = null;
+        }
+
+        public void Reset(Color theme)
+        {
+            MarkEdited();
+            _info.Color = Color.FromRgb(theme.R, theme.G, theme.B);
+            _info.BorderOpacity = 100;
+            _spin.Value = 100;
+            _spin.Text = "100";
+        }
+
+        public bool TryApply()
+        {
+            if (_invalidText != null || !TryPercent(_spin.Text, out int percent)
+                || _spin.Value is not decimal value || value != percent)
+            {
+                if (_invalidText != null) _spin.Text = _invalidText;
+                _spin.Focus();
+                return false;
+            }
+
+            var rgb = _picker.Color;
+            var color = Color.FromArgb(_stroke.A, rgb.R, rgb.G, rgb.B);
+            if (_edited || percent != _display)
+            {
+                _info.Color = Color.FromRgb(rgb.R, rgb.G, rgb.B);
+                _info.BorderOpacity = percent;
+            }
+            else if (color.ToUInt32() == 0 && color != _stroke)
+            {
+                // A zero ARGB is the workspace's unset-color sentinel.
+                _info.Color = Colors.Black;
+                _info.BorderOpacity = 0;
+            }
+            else
+            {
+                _info.Color = color;
+                _info.BorderOpacity = _border;
+            }
+            return true;
+        }
+    }
+
+    private void SetMainVisibleStartReason(string? reason)
+    {
+        if (this.FindControl<TextBlock>("MainVisibleStartReasonText") is not { } reasonText) return;
+        reasonText.Text = reason ?? string.Empty;
+        reasonText.IsVisible = !string.IsNullOrEmpty(reason);
+    }
+
+    private void UpdateMainVisibleStartUiState()
+    {
+        if (_drawing is not IMainVisibleStartTrackable trackable) return;
+        var mainCheck = this.FindControl<CheckBox>("MainVisibleStartCheck");
+        var pinCheck = this.FindControl<CheckBox>("PinToChartCheck");
+        if (mainCheck == null) return;
+
+        bool pendingScreen = _isPinnedByLayer || (pinCheck?.IsChecked == true);
+        bool wantMain = mainCheck.IsChecked == true;
+        bool isPrototype = DrawingToolPresetService.IsPrototype(_drawing);
+        var panelTransform = _transformResolver?.Invoke(_originalPanel);
+
+        var status = DrawingViewportRangeResolver.ValidateEligibility(
+            _drawing, _candles, pendingScreen, _eligibilityContext, panelTransform, isPrototype, forActivation: !trackable.TrackMainVisibleStart);
+
+        var offsetSpin = this.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin");
+        var endTargetCombo = this.FindControl<ComboBox>("MainVisibleStartEndTargetCombo");
+        int currentOffset = offsetSpin?.Value is decimal decOffset
+            ? StockAnalyzer.Core.Drawing.DrawingStoredOptions.ClampMainVisibleStartBarOffset((int)Math.Round(decOffset))
+            : _mainVisibleStartOffsetAtOpen;
+        var currentEndTarget = _drawing is IMainVisibleStartFrameTool && endTargetCombo?.SelectedIndex == 1
+            ? StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary
+            : StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary;
+
+        if (status == MainVisibleStartStatus.Eligible
+            && !isPrototype
+            && (wantMain || trackable.TrackMainVisibleStart)
+            && _candles != null
+            && panelTransform != null)
+        {
+            DrawingViewportRangeResolver.TryResolveTrackedRangeWindow(
+                _drawing, _candles, panelTransform, _pinnedAtOpen || _isPinnedByLayer, null, out var liveWindow, _eligibilityContext,
+                trackOverride: wantMain,
+                barOffsetOverride: currentOffset,
+                endTargetOverride: currentEndTarget);
+            status = liveWindow.Status;
+        }
+
+        var layer = _layerService?.GetLayerForObject(_drawing.Id);
+        bool editBlocked = _drawing.IsLocked || Drawing.Serialization.DrawingDocumentCodec.IsGroupMember(_drawing) || layer?.IsEditLocked == true;
+
+        // Keep OFF available whenever tracking is active/checked (even if eligibility was lost), unless edit-locked or grouped.
+        mainCheck.IsEnabled = !editBlocked && (wantMain || _mainVisibleStartAtOpen || status == MainVisibleStartStatus.Eligible);
+
+        if (offsetSpin != null) offsetSpin.IsEnabled = !editBlocked;
+        if (endTargetCombo != null) endTargetCombo.IsEnabled = !editBlocked;
+
+        if (this.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>("MainVisibleStartHelpTip") is { } helpTip)
+        {
+            if (wantMain)
+            {
+                string offsetLabel = currentOffset == 0
+                    ? "s"
+                    : currentOffset > 0
+                        ? $"s + {currentOffset}"
+                        : $"s - {Math.Abs(currentOffset)}";
+                if (_drawing is IMainVisibleStartFrameTool)
+                {
+                    string frameKey = currentEndTarget == StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.EndBoundary
+                        ? "Drawing_MainVisibleStart_Summary_On_Frame_EndBoundary"
+                        : "Drawing_MainVisibleStart_Summary_On_Frame_StartBoundary";
+                    helpTip.Text = string.Format(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        Services.LocalizationManager.Instance.Get(frameKey),
+                        offsetLabel);
+                }
+                else
+                {
+                    helpTip.Text = string.Format(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        Services.LocalizationManager.Instance.Get("Drawing_MainVisibleStart_Summary_On_OnePoint"),
+                        offsetLabel);
+                }
+            }
+            else
+            {
+                string summaryKey = pendingScreen
+                    ? "Drawing_MainVisibleStart_Summary_Off_Pinned"
+                    : "Drawing_MainVisibleStart_Summary_Off_Unpinned";
+                helpTip.Text = Services.LocalizationManager.Instance.Get(summaryKey);
+            }
+        }
+
+        if (status != MainVisibleStartStatus.Eligible)
+        {
+            SetMainVisibleStartReason(DrawingPlacementPolicy.GetLocalizedReason(status));
+        }
+        else
+        {
+            SetMainVisibleStartReason(null);
         }
     }
 

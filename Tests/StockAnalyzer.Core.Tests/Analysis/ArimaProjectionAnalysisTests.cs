@@ -87,4 +87,31 @@ public class ArimaProjectionAnalysisTests
         Assert.Equal(autoResult.SelectedD, autoResult.D);
         Assert.Equal(autoResult.SelectedQ, autoResult.Q);
     }
+
+    [Fact]
+    public void T10_SolvedAndFlatSubstitutionAreDifferentOutcomes()
+    {
+        var wavy = WavyCandles(80);
+        var fit = ArimaProjectionAnalysis.CalculateProjection(wavy, 0, 79, p: 1, d: 0, q: 0);
+        Assert.False(fit.FallbackUsed);
+        Assert.True(fit.IsConverged);
+        var flat = wavy.Select(c => new CoreCandleData(c.Timestamp, 100, 100, 100, 100, 1000)).ToList();
+        var substitute = ArimaProjectionAnalysis.CalculateProjection(flat, 0, 79);
+        Assert.True(substitute.FallbackUsed);
+        Assert.False(substitute.IsConverged);
+        Assert.NotEmpty(substitute.ProjectedPoints);
+        var refused = ArimaProjectionAnalysis.CalculateProjection(flat, 0, 0);
+        Assert.False(refused.FallbackUsed);
+        Assert.False(refused.IsConverged);
+    }
+
+    [Fact]
+    public void T10_CoreExactPopulationVarianceFlatnessOwnsTheSharedDiagnostic()
+    {
+        Assert.True(StockAnalyzer.Core.MathUtils.ArimaMath.IsFlatProjectionWindow(new[] { 1m, 1.000002m }));
+        Assert.False(StockAnalyzer.Core.MathUtils.ArimaMath.IsFlatProjectionWindow(new[] { 1m, 1.000003m }));
+        Assert.True(StockAnalyzer.Core.MathUtils.ArimaMath.IsFlatProjectionWindow(new[] { decimal.MaxValue, decimal.MaxValue }));
+        Assert.False(StockAnalyzer.Core.MathUtils.ArimaMath.IsFlatProjectionWindow(new[] { decimal.MinValue, decimal.MaxValue }));
+        Assert.False(StockAnalyzer.Core.MathUtils.ArimaMath.IsFlatProjectionWindow(Array.Empty<decimal>()));
+    }
 }

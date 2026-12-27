@@ -95,7 +95,12 @@ public class DrawingParameterViewBuilder
         "Thickness",
         "MoveAxisMode",
         "StrokeStyle",
-        "Alpha"
+        "Alpha",
+        "IsPinnedToChart",
+        "TrackMainVisibleStart",
+        "MainVisibleStartBarSpan",
+        "MainVisibleStartEndTarget",
+        "MainVisibleStartBarOffset"
     };
 
     public static IReadOnlyList<PropertyMetadata> GetOrReflectMetadata(Type type)

@@ -18,15 +18,72 @@ namespace StockAnalyzer.Avalonia.Tests.Views;
 [Collection("LocalizationSharedState")]
 public sealed class ExportChartImageLayoutTests
 {
-    [Fact]
-    public void BothTabViewersDeclarePermanentOverflowBars()
+    private static XDocument LoadExportView()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory != null && !File.Exists(Path.Combine(directory.FullName, "StockAnalyzer.sln")))
             directory = directory.Parent;
         Assert.NotNull(directory);
-        var view = XDocument.Load(Path.Combine(directory.FullName, "StockAnalyzer.Avalonia",
+        return XDocument.Load(Path.Combine(directory.FullName, "StockAnalyzer.Avalonia",
             "Views", "Dialogs", "ExportChartImageView.axaml"));
+    }
+
+    [AvaloniaFact]
+    public void HeaderAndSingleExportTogglesShareBaseFontSize()
+    {
+        const double detailSize = 13;
+        const double initialSize = 17;
+        const double updatedSize = 21;
+        var window = new ExportChartImageView();
+        try
+        {
+            window.Show();
+            var tabs = window.GetVisualDescendants().OfType<TabControl>().Single();
+            ScrollViewer SelectOptions(int index)
+            {
+                tabs.SelectedIndex = index;
+                window.UpdateLayout();
+                return OptionsViewer(tabs);
+            }
+
+            static CheckBox FindToggle(ScrollViewer viewer, string suffix)
+            {
+                var key = "Dialog_ExportChartImage_" + suffix;
+                Assert.True(LocalizationManager.Instance.TryGet(key, out var label), key);
+                return Assert.Single(viewer.GetVisualDescendants().OfType<CheckBox>()
+                    .Where(toggle => Equals(toggle.Content, label)));
+            }
+
+            var batchSize = FindToggle(SelectOptions(1), "Batch_IncludeHeader").FontSize;
+            var single = SelectOptions(0);
+            var expander = single.GetVisualDescendants().OfType<Expander>()
+                .Single(e => e.Header is TextBlock text &&
+                    text.Text == LocalizationManager.Instance.Get("Dialog_ExportChartImage_HeaderItems_Title"));
+            expander.IsVisible = true;
+            expander.IsExpanded = true;
+            single.Resources["DetailFontSize"] = detailSize;
+            foreach (var size in new[] { initialSize, updatedSize })
+            {
+                single.Resources["BaseFontSize"] = size;
+                window.UpdateLayout();
+                Assert.Equal(size, Assert.IsType<TextBlock>(expander.Header).FontSize);
+                foreach (var suffix in new[]
+                {
+                    "IncludeHeader", "Header_Symbol", "Header_CompanyName", "Header_Timeframe",
+                    "Header_DateRange", "Header_Indicators", "Header_Brand", "EmbedMetadata",
+                    "TransparentBackground", "IncludeCrosshair"
+                })
+                    Assert.Equal(size, FindToggle(single, suffix).FontSize);
+            }
+            Assert.Equal(batchSize, FindToggle(SelectOptions(1), "Batch_IncludeHeader").FontSize);
+        }
+        finally { window.Close(); }
+    }
+
+    [Fact]
+    public void BothTabViewersDeclarePermanentOverflowBars()
+    {
+        var view = LoadExportView();
         XNamespace ns = "https://github.com/avaloniaui";
         var tabs = view.Descendants(ns + "TabItem").ToArray();
         Assert.Equal(2, tabs.Length);

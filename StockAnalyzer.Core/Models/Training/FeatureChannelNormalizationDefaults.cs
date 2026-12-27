@@ -20,6 +20,11 @@ public static class FeatureChannelNormalizationDefaults
     /// <summary>Bounded oscillators, ratios and percentages (standard definitions).</summary>
     private static readonly HashSet<IndicatorType> UnitStable = new()
     {
+        IndicatorType.ReversalEvidence, // bounded candle ratios
+        IndicatorType.ReversalContext, // bounded signed setup (-1, 0, +1)
+        IndicatorType.StructureConfluence, // four bounded signed directions
+        IndicatorType.OrderedStructureEvidence, // bounded signed event (-1, 0, +1)
+        IndicatorType.SpreadVolumeEvidence, // bounded signed direction (-1, 0, +1)
         // bounded oscillators
         IndicatorType.RSI, IndicatorType.ConnorsRsi, IndicatorType.AdaptiveRSI, IndicatorType.Stoch, IndicatorType.WilliamsR, IndicatorType.MFI,
         IndicatorType.CMO, IndicatorType.UltimateOscillator, IndicatorType.DeMarker, IndicatorType.RCI, IndicatorType.SchaffTrendCycle,
@@ -59,6 +64,9 @@ public static class FeatureChannelNormalizationDefaults
         IndicatorType.TrimmedMA, IndicatorType.WinsorizedMA, IndicatorType.HuberMA, IndicatorType.BiweightMA, IndicatorType.GeometricMA, IndicatorType.HarmonicMA,
         IndicatorType.PolynomialRegression, IndicatorType.NonlinearRegression,
         IndicatorType.SwingChannel,
+        IndicatorType.FailedSwingZone,
+        IndicatorType.SwingRetestLevels,
+        IndicatorType.DailyAmdRange,
         IndicatorType.FibonacciMap,
         IndicatorType.GannMap,
         IndicatorType.RangeImpulse,
@@ -70,8 +78,9 @@ public static class FeatureChannelNormalizationDefaults
     public static ChannelNormalization ForPrice() => ChannelNormalization.WindowMinMax;
 
     public static ChannelNormalization ForIndicator(IndicatorType type) =>
-        // A chart-pattern flag is a 0m / 1m (or -1m / +1m) series: bounded, so a window z-score would turn the rare 1m into an outlier. The set of flag types is the catalog table (one definition).
-        UnitStable.Contains(type) || PatternFlagIndicatorCatalog.Contains(type) ? ChannelNormalization.None
+        // A chart-pattern flag / boundary breakout signal is bounded ({0,1} or {-1,0,+1}), so a window z-score would distort sparse signals into outliers.
+        UnitStable.Contains(type) || PatternFlagIndicatorCatalog.Contains(type) || Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.IsBoundaryPatternType(type)
+            ? ChannelNormalization.None
         : PriceNative.Contains(type) ? ChannelNormalization.WindowMinMax
         : ChannelNormalization.WindowZScore;
 }

@@ -184,6 +184,7 @@ public static class SeriesRenderStyleCatalog
     /// <summary>
     /// Returns the explicit selectable render primitive override configured for <paramref name="seriesName"/>,
     /// or null if unset or outside <see cref="SelectablePrimitives"/>.
+    /// The Nominal Cycles Target needs a synthesized dot even when its legacy override is unset.
     /// </summary>
     public static SeriesPrimitiveType? ResolveExplicitPrimitive(CoreIndicatorSettings? setting, string? seriesName)
     {
@@ -203,10 +204,31 @@ public static class SeriesRenderStyleCatalog
             candidate = setting.MainRenderPrimitive;
         }
 
-        return candidate.HasValue && IsSelectablePrimitive(candidate.Value)
-            ? candidate.Value
+        if (candidate.HasValue && IsSelectablePrimitive(candidate.Value))
+            return candidate.Value;
+
+        if (IsConfluenceHistogram(setting, seriesName)) return SeriesPrimitiveType.Histogram;
+        return IsNominalCyclesTarget(setting, seriesName) || IsSwingRetestLevelsDot(setting, seriesName)
+            ? SeriesPrimitiveType.Dot
             : null;
     }
+
+    private static bool IsConfluenceHistogram(CoreIndicatorSettings? setting, string? seriesName)
+        => setting?.TypeEnum == IndicatorType.StructureConfluence && (
+            string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreStructureConfluenceIndicator.Structure), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreStructureConfluenceIndicator.Liquidity), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreStructureConfluenceIndicator.Imbalance), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreStructureConfluenceIndicator.Agreement), StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsNominalCyclesTarget(CoreIndicatorSettings? setting, string? seriesName)
+        => setting?.TypeEnum == IndicatorType.NominalCycles &&
+           string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreNominalCyclesIndicator.Target), StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSwingRetestLevelsDot(CoreIndicatorSettings? setting, string? seriesName)
+        => setting?.TypeEnum == IndicatorType.SwingRetestLevels && (
+            string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreSwingRetestLevelsIndicator.TestedTop), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreSwingRetestLevelsIndicator.TestedBottom), StringComparison.OrdinalIgnoreCase) ||
+            IsMainSeriesName(setting, seriesName));
 
     /// <summary>
     /// Resolves the legacy default primitive for <paramref name="setting"/> and <paramref name="seriesName"/>
@@ -220,14 +242,47 @@ public static class SeriesRenderStyleCatalog
             return SeriesPrimitiveType.Histogram;
         }
 
+        if (setting?.TypeEnum == IndicatorType.MarketPhaseTransitions &&
+            (string.IsNullOrEmpty(seriesName) || IsMainSeriesName(setting, seriesName) ||
+             string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreMarketPhaseTransitionsIndicator.Changed), StringComparison.OrdinalIgnoreCase)))
+            return SeriesPrimitiveType.Histogram;
+
+        if (setting?.TypeEnum == IndicatorType.SpreadVolumeEvidence &&
+            (string.IsNullOrEmpty(seriesName) || IsMainSeriesName(setting, seriesName) ||
+             string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreSpreadVolumeEvidenceIndicator.Direction), StringComparison.OrdinalIgnoreCase)))
+            return SeriesPrimitiveType.Histogram;
+
+        if (setting?.TypeEnum == IndicatorType.ReversalContext &&
+            (string.IsNullOrEmpty(seriesName) || IsMainSeriesName(setting, seriesName) ||
+             string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreReversalContextIndicator.Setup), StringComparison.OrdinalIgnoreCase)))
+            return SeriesPrimitiveType.Histogram;
+
+        if (setting?.TypeEnum == IndicatorType.OrderedStructureEvidence &&
+            (string.IsNullOrEmpty(seriesName) || IsMainSeriesName(setting, seriesName) ||
+             string.Equals(seriesName, nameof(Indicators.Ohlcv.CoreOrderedStructureEvidenceIndicator.Event), StringComparison.OrdinalIgnoreCase)))
+            return SeriesPrimitiveType.Histogram;
+
         if (setting?.TypeEnum == IndicatorType.BoundaryBreakout &&
             Indicators.Ohlcv.CoreBoundaryBreakoutIndicator.IsShapeSeries(seriesName))
             return SeriesPrimitiveType.Histogram;
+
+        if (Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.IsBoundaryPatternType(setting?.TypeEnum) &&
+            (string.IsNullOrEmpty(seriesName) ||
+             IsMainSeriesName(setting, seriesName) ||
+             AreSeriesNamesEquivalent(setting?.TypeEnum, seriesName, nameof(Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.Breakout))))
+        {
+            return SeriesPrimitiveType.Histogram;
+        }
 
         if (setting?.TypeEnum == IndicatorType.Volume)
         {
             return SeriesPrimitiveType.Histogram;
         }
+
+        if (IsConfluenceHistogram(setting, seriesName)) return SeriesPrimitiveType.Histogram;
+
+        if (IsNominalCyclesTarget(setting, seriesName) || IsSwingRetestLevelsDot(setting, seriesName))
+            return SeriesPrimitiveType.Dot;
 
         if (setting?.TypeEnum == IndicatorType.ParabolicSAR)
         {

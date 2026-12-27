@@ -13,7 +13,7 @@ definition:
   - subject: Versioning Policy
     value: 'SemVer specification versioning: bump minor (x.Y.0) for compatible sections, indicators, public APIs, or contract additions; bump patch (x.y.Z) for wording clarifications or fixes without public additions. Incompatible removals, renames, or type or contract changes stop version and history updates until the owner explicitly decides whether to adopt a major version (X.0.0). No major version is assigned automatically. The optional offline check is python -B tools/check_api_spec.py --target <full-commit-SHA>; CI runs this check only when selected in the existing workflow_dispatch.'
   - subject: DSL Built-in Functions
-    value: '1092 total (828 native + 264 ind_* bridge; CalculatorVersion 13; see api_specification_0230)'
+    value: '1120 total (856 native + 264 ind_* bridge; CalculatorVersion 14; see api_specification_0230)'
   - subject: Target
     value: Core Library Indicators, Pipeline, and Infrastructure
   - subject: Release Mapping
@@ -1289,6 +1289,8 @@ definition:
     value: '`CoreGarch11Parameter`: `Period` (int, default: 250, 50-2000, bars of the estimation window), `RefitInterval` (int, default: 20, 1-250), `MaxIterations` (int, default: 1000, 50-20000), `Annualize` (bool, default: false), `PeriodsPerYear` (int, default: 252, 1-366, used only when `Annualize` is true). `omega`, `alpha` and `beta` are estimated per window, not settings. Out-of-range values are rejected by `Validate()` (`ArgumentOutOfRangeException`); the indicator returns a failure result for them.'
   - subject: Execution
     value: 'Native C# causal rolling QMLE on percent log returns `r = 100 ln(P_k / P_(k-1))` with variance targeting (`omega = s^2 (1 - alpha - beta)`, `s^2` = window variance with divisor `Period`); only (`alpha`, `beta`) are optimised with `NelderMeadOptimizer` from (0.10, 0.85); a rejected optimizer result (outside the constraints, non-finite, not converged) uses (0.10, 0.85). First estimate at bar `Period`, then every `RefitInterval` bars; between estimates the variance is advanced with each new return; a window or return that is unusable gives null until the next clean estimate.'
+  - subject: Explicit rolling volatility requests (GARCH/GJR and EGARCH)
+    value: '`CalculateBounded(IReadOnlyList<CandleData>, CancellationToken)` validates before renting or starting optimization. The request permits up to `MathBufferLimits.VolatilityMaxRequestBars` (2500) candles and `VolatilityMaxRequestRefits` (128) scheduled fits, excluding warmup. The first zero-based fit is at `Period` for GARCH/GJR and `Period + 1` for EGARCH, then every `RefitInterval` bars. An excess throws `ArgumentOutOfRangeException`; cancellation propagates without publishing partial success. Legacy and profile-aware calls do not inherit these request limits.'
   - subject: Output
     value: '`Main` = conditional standard deviation for the NEXT bar, `sqrt(sigma^2_(j+1))`, from returns up to bar j. Unit: percent per bar by default (the unit does not change with the chart time frame); annual percent when `Annualize` is true.'
   - subject: Constraint
@@ -1355,6 +1357,10 @@ definition:
     value: '`P` (int, default: 1, 1-3), `Q` (int, default: 1, 1-3), `Period` (int, default: 250), `RefitInterval` (int, default: 20), `MaxIterations` (int, default: 1000), `MaxSigmaRatio` (decimal, default: 50, 2-100000), `MinSigmaRatio` (decimal, default: 0.01, 0-0.5); values outside these ranges are reported through `INotifyDataErrorInfo` (`[Range]`) and rejected by `Validate()`'
   - subject: Execution
     value: 'Native C# (`EgarchMath`): causal rolling QMLE, output = conditional standard deviation in percent per bar. A refit block whose fixed-coefficient filter reaches a variance guard (collapse / run-away of sigma) is empty from the first guarded bar to the end of the block (`LastUnstableRefitCount`); earlier bars keep their values. Independently, a bar whose sigma is outside [`MinSigmaRatio`, `MaxSigmaRatio`] x the window RMS return is empty on its own.'
+  - subject: Undefined filter tail
+    value: 'If `EgarchMath.Recurse` encounters nonfinite log variance, it preserves the written prefix and marks the unwritten logical suffix (through the last filter step) as NaN, never touching buffer capacity after it. The likelihood-only path keeps the existing rejection. The public filter publishes these undefined estimates as null on bounded, unrestricted and profile-aware paths. No restart or change to scheduled refits, guard accounting, or per-bar units.'
+  - subject: Bounded result ownership
+    value: 'Uses the explicit request limits in `api_specification_0045`. A successful result owns a read-only series and immutable `EgarchRunSummary` in `CustomData`. Scheduled, failed, nonconverged and unstable fits are separate counts. Warmup means no scheduled fit; valid means at least one successful fit; converged means at least one scheduled fit and no failure or nonconvergence. The summary does not imply that the final bar has a value.'
 ```
 
 ### Hurst Exponent
@@ -1715,6 +1721,8 @@ definition:
     clauses:
     - fact: Ehlers Homodyne Discriminator.
     - fact: Period-native Dynamic Period Driver for SMA/EMA/RSI.
+  - subject: Diagnostics payload (not a series)
+    value: '`IndicatorResult.Success.CustomData` may carry one immutable Hilbert/Polar pair and the original final index from the completed final contiguous segment. The existing Hilbert result is reused to compute Polar once. No snapshot is published for empty or short qualifying input, a trailing gap, failure or cancellation. `Main`, `InPhase` and `Quadrature` remain unchanged. Data Window publication and eligibility are defined in [SA_UI_INTERACTION.md](../SA_UI_INTERACTION.md#3-visual-guidance--feedback).'
 ```
 
 ### Hidden Markov Model (HMM)
@@ -2249,6 +2257,8 @@ definition:
     value: 'The token is checked once per window position; a cancelled scan throws OperationCanceledException to the caller and is NOT turned into a Failure result. Any other exception of the scan becomes a Failure result (the MCP tool sa_detect_chart_patterns reports it as a warning).'
   - subject: Settings
     value: '`appsettings` section `PatternRecognition` (`MinWindow` 20, `MaxWindow` 60, `WindowStep` 5, `DefaultThreshold` 0.5) is applied by `ScreenerViewModel` to `PatternMatchCondition`; fallback `ChartConstants.PatternRecognitionDefault*`.'
+  - subject: Explicit bounded distance operations
+    value: '`DtwMath.CalculateBounded`, `StructuralDtwMath.CalculateBounded` and the bounded `FrechetMath` methods are separate token-bearing operations. Validate shapes/radius before allocation; compute the actual input-length product in checked long and reject above `MathBufferLimits.DtwMaxMatrixCells` (1000000) with `ArgumentOutOfRangeException`, independent of radius. Structural DTW bounds query × each candidate, not whole history, and preserves its existing Failure result for invalid shapes. Bounded reads treat infinity as NaN; preserve each kernel’s NaN handling and singleton result. Check cancellation before rent, per candidate and per matrix row; no truncation or opt-in for existing callers.'
 ```
 
 ### Market Structure (BOS / CHoCH)
@@ -4645,8 +4655,7 @@ kind: api
 scope: 13. Parameter & Metadata Infrastructure / Canonical Daily Indicator Input
 definition:
   owner: IndicatorTimeframePolicy
-  implemented_types: [GapRecovery, BreakoutPersistence, CalendarReturns, SpreadVolume]
-  future_policy_only: [CupHandle, DailyAmd, NominalCycles]
+  implemented_types: [GapRecovery, BreakoutPersistence, CalendarReturns, CalendarMarginals, SpreadVolume, SpreadVolumeEvidence, CupHandle, DailyAmd, DailyAmdRange, NominalCycles]
   source_proof:
     - Require the actual provider to supply canonical TimeFrame.D1 for this invocation. Carry proof with the actual input series; the requested window must be an exact suffix of the canonical history at the same cutoff.
     - Timestamps, bar count, defaults and saved metadata alone do not establish proof. Replaced, aggregated or generated input does not inherit proof.
@@ -4673,7 +4682,12 @@ definition:
     - Source trading dates are used as supplied. No calendar bucket is estimated from a shortened history or unproven input.
   spread_volume_history:
     - Apply the same full-history canonical D1 proof before slicing. The 21-bar calculation minimum does not authorize a 21-bar public history request; see indicators_formulas_ohlcv_spread_volume.
-related_ids: [api_specification_indicator_timeframe, indicators_formulas_ohlcv_breakout_persistence, indicators_formulas_ohlcv_calendar_returns, indicators_formulas_ohlcv_spread_volume]
+  cup_handle_daily_amd_nominal_cycles_history:
+    - Require the same-origin full canonical D1 history and actual-load budget check before calculating and slicing. The public history request is 0 for full history. A finite candidate window, warmup or pivot window does not substitute for history proof.
+    - Treat isolated arithmetic or candle failures within proven history according to the affected indicator's segment rules, not as successful zero signals.
+  ohlcv_daily_companions_history:
+    - Apply the same full-origin canonical D1 proof and budget gate to `CalendarMarginals` (prior-observation buckets from origin), `SpreadVolumeEvidence` (default `SpreadVolume` + 20 preceding spreads/volumes, atomic overflow masking) and `DailyAmdRange` (10-bar freeze window from `DailyAmd`, chronological state-transition validation).
+related_ids: [api_specification_indicator_timeframe, indicators_formulas_ohlcv_breakout_persistence, indicators_formulas_ohlcv_calendar_returns, indicators_formulas_ohlcv_calendar_marginals, indicators_formulas_ohlcv_spread_volume, indicators_formulas_ohlcv_spread_volume_evidence, indicators_formulas_ohlcv_cup_handle, indicators_formulas_ohlcv_daily_amd, indicators_formulas_ohlcv_daily_amd_range, indicators_formulas_ohlcv_nominal_cycles]
 source:
 - StockAnalyzer.Core/Models/Indicators/IndicatorTimeframePolicy.cs
 - StockAnalyzer.Core/Models/Indicators/CanonicalDailyIndicatorInput.cs
@@ -4702,7 +4716,7 @@ scope: 13. Parameter & Metadata Infrastructure / Timeframe-Neutral Full-History 
 definition:
   owner: FullHistoryIndicatorInput
   classification: ScreenerHistoryRequirements.NeedsVerifiedHistory
-  implemented_types: [ThrustContinuity, RsiFailureSwing, ConfirmedLegs, OscillatorConfirmation, ResidualChannel, ReturnHistogram, CausalHaar, SwingChannel, FibonacciMap, GannMap, LiquidityMap, RangeImpulse, TripleReversal, BoundaryBreakout]
+  implemented_types: [ThrustContinuity, RsiFailureSwing, ConfirmedLegs, OscillatorConfirmation, ResidualChannel, ReturnHistogram, CausalHaar, SwingChannel, FibonacciMap, GannMap, LiquidityMap, RangeImpulse, TripleReversal, BoundaryBreakout, Rectangle, RisingWedge, FallingWedge, AscendingTriangle, DescendingTriangle, SymmetricTriangle, Pennant, FailedSwingZone, SwingRetestLevels, IchimokuProjections, StructureConfluence, OrderedStructureEvidence, ReversalEvidence, ReversalContext, MarketPhases, MarketPhaseTransitions, DowConfirmation]
   calculation_reference:
     path: docs/indicators_formulas.md
     sections:
@@ -4720,6 +4734,23 @@ definition:
       - indicators_formulas_ohlcv_range_impulse
       - indicators_formulas_ohlcv_triple_reversal
       - indicators_formulas_ohlcv_boundary_breakout
+      - indicators_formulas_ohlcv_rectangle
+      - indicators_formulas_ohlcv_rising_wedge
+      - indicators_formulas_ohlcv_falling_wedge
+      - indicators_formulas_ohlcv_ascending_triangle
+      - indicators_formulas_ohlcv_descending_triangle
+      - indicators_formulas_ohlcv_symmetric_triangle
+      - indicators_formulas_ohlcv_pennant
+      - indicators_formulas_ohlcv_failed_swing_zone
+      - indicators_formulas_ohlcv_swing_retest_levels
+      - indicators_formulas_ohlcv_ichimoku_projections
+      - indicators_formulas_ohlcv_structure_confluence
+      - indicators_formulas_ohlcv_ordered_structure_evidence
+      - indicators_formulas_ohlcv_reversal_evidence
+      - indicators_formulas_ohlcv_reversal_context
+      - indicators_formulas_ohlcv_market_phases
+      - indicators_formulas_ohlcv_market_phase_transitions
+      - indicators_formulas_ohlcv_dow_confirmation
   liquidity_map: {main_alias: BuyLevel, output_series: [BuyLevel, SellLevel, EqualHigh, EqualLow, Illiquidity], chart_price_overlay: [BuyLevel, SellLevel], illiquidity_unit: inverse_traded_value, comparison_transform: Unknown}
   effective_frame: Supported time-based D1, W1 and MN1, including a supported indicator-specific effective frame. The canonical D1-only gate does not apply.
   input_proof:
@@ -4729,8 +4760,8 @@ definition:
     - Calculate on the proven full history and slice the named results back to the original requested positions. Preserve existing screener and backtest full-history preparation.
     - For sa_calculate_indicators and sa_extract_signal_events, enforce the existing candle budget on the actual full-history load. A bounded read must distinguish the cap from cap plus one before accepting; no truncated history may be reported as complete.
     - If proof is unavailable, reject the affected indicator or evaluation with a reason, never supply a synthetic value, success or signal. This includes unproven data routes, generated candles and chained inputs that cannot carry the required history. A dependent source or dynamic-period chain must not fall back to price when its upstream proof fails. Keep a same-effective-frame chain together only when its cutoff and bars match.
-    - Independent legacy members keep their existing lookback and result behavior. GapRecovery, BreakoutPersistence, CalendarReturns and SpreadVolume use the separate canonical daily contract. No public schema or persistence field is added.
-related_ids: [api_specification_indicator_timeframe, api_specification_canonical_daily_indicator_input, indicators_formulas_ohlcv_thrust_continuity, indicators_formulas_ohlcv_rsi_failure_swing, indicators_formulas_ohlcv_confirmed_legs, indicators_formulas_ohlcv_oscillator_confirmation, indicators_formulas_ohlcv_residual_channel, indicators_formulas_ohlcv_return_histogram, indicators_formulas_ohlcv_causal_haar, indicators_formulas_ohlcv_swing_channel, indicators_formulas_ohlcv_fibonacci_map, indicators_formulas_ohlcv_gann_map, indicators_formulas_ohlcv_liquidity_map, indicators_formulas_ohlcv_range_impulse, indicators_formulas_ohlcv_triple_reversal, indicators_formulas_ohlcv_boundary_breakout]
+    - Independent legacy members keep their existing lookback and result behavior. Types listed in the separate canonical daily contract follow that contract, not this timeframe-neutral one. No public schema or persistence field is added.
+related_ids: [api_specification_indicator_timeframe, api_specification_canonical_daily_indicator_input, indicators_formulas_ohlcv_thrust_continuity, indicators_formulas_ohlcv_rsi_failure_swing, indicators_formulas_ohlcv_confirmed_legs, indicators_formulas_ohlcv_oscillator_confirmation, indicators_formulas_ohlcv_residual_channel, indicators_formulas_ohlcv_return_histogram, indicators_formulas_ohlcv_causal_haar, indicators_formulas_ohlcv_swing_channel, indicators_formulas_ohlcv_fibonacci_map, indicators_formulas_ohlcv_gann_map, indicators_formulas_ohlcv_liquidity_map, indicators_formulas_ohlcv_range_impulse, indicators_formulas_ohlcv_triple_reversal, indicators_formulas_ohlcv_boundary_breakout, indicators_formulas_ohlcv_rectangle, indicators_formulas_ohlcv_rising_wedge, indicators_formulas_ohlcv_falling_wedge, indicators_formulas_ohlcv_ascending_triangle, indicators_formulas_ohlcv_descending_triangle, indicators_formulas_ohlcv_symmetric_triangle, indicators_formulas_ohlcv_pennant, indicators_formulas_ohlcv_failed_swing_zone, indicators_formulas_ohlcv_swing_retest_levels, indicators_formulas_ohlcv_ichimoku_projections, indicators_formulas_ohlcv_structure_confluence, indicators_formulas_ohlcv_ordered_structure_evidence, indicators_formulas_ohlcv_reversal_evidence, indicators_formulas_ohlcv_reversal_context, indicators_formulas_ohlcv_market_phases, indicators_formulas_ohlcv_market_phase_transitions, indicators_formulas_ohlcv_dow_confirmation]
 source:
 - StockAnalyzer.Core/Services/ScreenerHistoryRequirements.cs
 - StockAnalyzer.Core/Models/Indicators/FullHistoryIndicatorInput.cs
@@ -4839,6 +4870,10 @@ definition:
   - subject: Price Source Editing
     value: '`DynamicPeriodDriverRegistrationViewModel.PriceTypeOptions` (`PriceDataHelper.PriceTypeOptions`) drives an editable
       `PriceSource` selector bound to the registered driver indicator''s `CoreIndicatorSettings.PriceSource`.'
+  - subject: Explicit runtime opt-in
+    value: 'Only a deliberate selection of a different nonempty driver in an existing editor can stage consent; Apply must publish it to the originating live chart settings owner/generation. Membership is by consumer ID and exact driver ID plus canonical series. No initialization, checkbox auto-choice, unchanged selection, cancel, load/template, serialization or clone to another chart grants consent. Unlink/rebind removes the old edge; stale-generation work may not publish data, proof, or cache entries.'
+  - subject: Exact opted-in pairs (`DynamicPeriodDriverRegistry`)
+    value: 'Ordinal pairs only: HilbertTransform/Main, FFTCycle/Main, SSACycle/DominantPeriod, Autocorrelation/DominantPeriod, IFFTInstantaneousPhase/LocalPeriod. `HasAnyEligibleSeries` is discovery only. The shared Core resolver must prove the selected pair exists in the current matching driver result before UI shows the native suffix or the pipeline bypasses normalization.'
   - subject: Library catalog
     value: 'The same catalog and ordering contract as `Source Indicator Infrastructure` (`api_specification_0101`, Library catalog), built by `IndicatorRegistrationCatalog.BuildItems`.'
   - subject: Design constraint
@@ -4859,6 +4894,8 @@ definition:
   - value: 'Resolves `SourceIndicatorId` and `DynamicPeriodIndicatorId` references per edge: `SourceOutputSeriesName` / `DynamicPeriodOutputSeriesName` on the consumer `CoreIndicatorSettings` takes precedence when non-empty (both increment `MathematicalVersion` on change), falling back to the upstream setting''s `OutputSeriesName` when null or empty (preserving single-edge GUI workspace behavior and causality/autocorrelation checks on the resolved `dynSeriesName`), and applying the Fallback Contracts above.'
   - value: Returns the resolved input series, the resolved dynamic period series, and any fallback warnings, for both entry
       points from one code path.
+  - subject: Dynamic period normalization boundary
+    value: 'A noncausal driver is resolved first. Every Close substitute is smoothed then causally normalized, never tagged native. For runtime opt-ins, resolve the explicit series, otherwise driver selection, otherwise Main; preserve the verified Autocorrelation Period alias and the existing missing-series fallback, but do not mark an unknown or unproven result native. Only an available, eligible opted-in pair uses smoothing alone. Remaining opted-in paths normalize causally; non-opted-in bindings otherwise retain legacy type-based behavior.'
   - subject: Chained Input Warmup Contract (D-6=A)
     clauses:
     - fact: 'Parent Series Slicing: Let $F$ be the index of the first non-null (valid) element in the parent input series. For $t < F$, the child indicator outputs null. For $t \ge F$, calculation executes on the valid slice `series[F..]` with standard child warm-up semantics, padded with $F$ leading null elements.'
@@ -5248,7 +5285,7 @@ definition:
   - subject: Avalonia single chart export session
     inputs:
       constructor_tail: 'ExportChartImageDialogViewModel accepts optional chartTypeAlternatives and singleSource, both defaulting to null.'
-      composition: 'DialogService resolves the transient SingleChartSceneBuilder and captures SingleChartExportSource before awaiting company metadata.'
+      composition: 'DialogService resolves the transient SingleChartSceneBuilder, captures SingleChartExportSource before awaiting company metadata, and injects typedResourceBudget (IResourceBudgetCoordinator) directly into ExportChartImageDialogViewModel without Service Locator fallback.'
       compatibility: 'Without singleSource the constructor retains the current type alone or the complete validated RawStyles catalog.'
     dispatch:
       entry: 'PrepareChartAsync uses SelectRoute for ordinary FullChart requests with a source.'
@@ -5263,9 +5300,11 @@ definition:
       lifetime: 'Serialize preparation per dialog and rendering per converted scene. Retain the scene during rendering. Release the reservation and drawing copies after the final reference is disposed.'
       errors: 'ExportConversionException resolves Dialog_ExportChartImage_Conversion_ keys for Stale, Comparison, Range, History, Scale, Targets, Budget or Unavailable. Cancellation discards superseded work.'
     output:
+      save_precondition: 'SaveCommand applies the single-tab refusal and request-validity guards in sa_ui_interaction_0068 before writer dispatch. Check the requested transparency flag before option normalization. This GUI guard does not change the preview or encoder contract.'
+      status: 'DisplayStatusMessage is the read-only single-tab footer value. StatusMessage remains writable. See sa_ui_interaction_0068 for refusal precedence and progress ownership.'
       preview_and_save: 'Reuse the prepared target scene while valid. Create a target renderer per invocation. Check source validity after preview rendering and before a converted write.'
       converted_save: 'AtomicFileWriter.WriteAllBytesIfNotExistsAsync creates a new file. WriteAllBytesAsync replaces an existing file only after overwrite confirmation.'
-      other_routes: 'Original and RawStyle retain ExportToFileAsync. The separate typed PNG checkbox uses FileChartExportWriteGateway.'
+      other_routes: 'Original and RawStyle retain ExportToFileAsync. The current-chart-type checkbox uses FileChartExportWriteGateway when typed PNG eligibility holds and falls back to the original chart route otherwise (while still refusing non-FullChart targets and stale live TypedExportGeneration).'
   - subject: Contracts
     items:
     - subject: IChartImageExportService
@@ -5508,8 +5547,8 @@ definition:
     value: 'PitchforkKind enum (Andrews = 0, Schiff = 1, ModifiedSchiff = 2; same members and numbers as the GUI PitchforkType, pinned by a test). static GetAnchor(kind, DrawingAnchor p1, DrawingAnchor p2), GetMedianPoint(DrawingAnchor p2, DrawingAnchor p3), and GetParallelAnchor(DrawingAnchor p2, DrawingAnchor median, decimal factor) (M + f*(P2 - M) in ticks/decimal) define the geometry in chart coordinates (mid time = first time plus half the calendar seconds, mid price = mean of the two prices, decimal); the GUI projects the anchor, the median point and the base point Q(f) with ICoordinateTransform for Render and HitTest. static Calculate(kind, p1, p2, p3, DateTime timestamp, IndicatorColor color) returns UpperLine, MedianLine, LowerLine (price at the timestamp: with Med(x) = the straight line through the anchor and the median point, offset2 = p2 - Med(t2) and offset3 = p3 - Med(t3) measured at the time of each control point, UpperLine = Med(t) + Math.Max(offset2, offset3), LowerLine = Med(t) + Math.Min(offset2, offset3), so the two outer values are the prices of the lines through P2 and P3 parallel to the median line and UpperLine >= LowerLine; owner decision D-1 A, 2026-11-16) and ForkType (text, null number); the texts use DrawingValueFormat.Culture. The tool is in DrawingValueCatalog (name Pitchfork, 3 points, kind from DrawingValueOptions.PitchforkKind), so sa_calculate_drawing_values offers it with the argument pitchforkKind. The GUI additional lines use the screen vector of the median line as direction (DRAWING_TOOLS_SPEC, decision D-3 B); the former Core function OffsetByMedianVector (origin + (M - A) in chart coordinates) was removed because nothing used it'
   - subject: Core calculators of the eight tools appended to DrawingValueCatalog (StockAnalyzer.Core.Drawing.Values)
     value: 'AngleToolValues.Calculate(p1, p2, timestamp, color) (LinePrice, PriceDelta). GannSquareOfNineValues.Calculate(start, color) (Base, then Res_{label} and Sup_{label} for the factors 0.25 to 2.0 in steps of 0.25, labels 45 to 360 degrees, published as Factors and Labels; the level is (Sqrt(price) +/- factor) squared evaluated in double and each result is narrowed once through IndicatorCalculationHelper.ToDecimalOrNull, so a level the decimal range cannot hold is omitted and the call never throws; a negative base price gives no values; a support exists only while Sqrt(price) - factor is positive). TargetPriceProjectionValues (Targets(points, selection), Calculate(points, currentPrice, color, ProjectionTargetSelection); keys Target_V, Target_N, Target_%, Target_E, Target_NT; MaxTargets 5). LongShortPositionValues.Calculate(entry, stop, target, entryColor, targetColor, stopColor, indicatorValueAtEntry) (Entry, Target, Stop, RiskReward; it never refuses a point order, IsOrdered(entry, stop, target, isLong) reports the valid order Stop < Entry < Target for a long and Target < Entry < Stop for a short and the caller decides). RegressionTrendValues (Fit(candles, time1, time2), Calculate(fit, timestamp, stdDevMultiplier, extendRight, color); keys include RegressionCenter, RegressionUpper2, RegressionLower2, Slope, StdDev). AnchoredVwapValues (Calculate from bars: the curve starts at the first bar at or after the anchor time and no such bar gives no values; MatchedIndex returns the latest curve point when no point is at or before the time, as the GUI always did, so a causal caller passes only the bars up to the evaluation time and an anchor after the last bar passed gives no values; MinBandMultiplier and MaxBandMultiplier are IndicatorDefaultConstants.VwapMinStdDevMultiplierDecimal and VwapMaxStdDevMultiplierDecimal, from which the double forms used in attributes are derived). ClassicPivotPointsValues (GetPeriodBoundaries, TryCompute, Calculate; the levels HBOP, R2, R1, Pivot, S1, S2, LBOP, then Period and ExtendLines). Item keys, labels and order are those of the Data tab'
-  - subject: StockAnalyzer.Core.Drawing.DrawingStoredOptions, LineExtendMode and DrawingContextNames.Standard
-    value: 'DrawingStoredOptions (static) reads the options of a saved drawing object from its style and parameters dictionary without Avalonia, with the keys the Avalonia codec writes (including type, showExtensions, pitchforkType, stdDevMultiplier, extendRight, priceSource, showBand1..2, period, extendMode, channelMode, isVisible, indicatorValueAtEntry, projection flags, and DistributionRange keys dataMode, binningRule, fixedBinCount, referenceDistribution, overrideStudentTDegreesOfFreedom, studentTDegreesOfFreedom, gevShapeParameter, bandwidthMultiplier): Read(parameters) gives the DrawingValueOptions (a missing or unreadable key keeps the GUI default; DistributionPriceSource defaults to PriceType.Close independently of AnchoredVWAP PriceSource), ReadTool gives the saved tool name of a LongShortPositionObject, IsVisible (default true), ReadLineExtendMode (default None) and ReadChannelMode (default Parallel); a round-trip test in StockAnalyzer.Avalonia.Tests saves real objects and reads them back. LineExtendMode (None 0, Right 1, Left 2, Both 3) is defined in StockAnalyzer.Core/Drawing/LineExtendMode.cs (moved from StockAnalyzer.Avalonia on 2026-11-17, members and numbers unchanged) and is the saved extend mode of a TrendLine. DrawingContextNames.Standard (StockAnalyzer.Core.Models.Drawing) names the drawing context of the candle, bar and Heikin-Ashi charts and is the default context of the MCP tools'
+  - subject: StockAnalyzer.Core.Drawing.DrawingStoredOptions, MainVisibleStartEndTarget, LineExtendMode and DrawingContextNames.Standard
+    value: 'DrawingStoredOptions (static) reads the options of a saved drawing object from its style and parameters dictionary without Avalonia, with the keys the Avalonia codec writes (including type, showExtensions, pitchforkType, stdDevMultiplier, extendRight, priceSource, showBand1..2, period, extendMode, channelMode, isVisible, isPinnedToChart, trackMainVisibleStart, mainVisibleStartEndTarget, mainVisibleStartBarOffset [clamped MinMainVisibleStartBarOffset = -10000 to MaxMainVisibleStartBarOffset = 10000], LegacyMainVisibleStartBarSpanKey = mainVisibleStartBarSpan, indicatorValueAtEntry, projection flags, and DistributionRange keys dataMode, binningRule, fixedBinCount, referenceDistribution, overrideStudentTDegreesOfFreedom, studentTDegreesOfFreedom, gevShapeParameter, bandwidthMultiplier): Read(parameters) gives the DrawingValueOptions (a missing or unreadable key keeps the GUI default; DistributionPriceSource defaults to PriceType.Close independently of AnchoredVWAP PriceSource), ReadTool gives the saved tool name of a LongShortPositionObject, IsVisible (default true), IsPinnedToChart (default false), IsMainVisibleStartTracked (default false), ReadMainVisibleStartEndTarget (MainVisibleStartEndTarget enum: StartBoundary = 0, EndBoundary = 1), ReadMainVisibleStartBarOffset / ClampMainVisibleStartBarOffset (default 0, clamped [-10000, +10000]), ReadLineExtendMode (default None) and ReadChannelMode (default Parallel); a round-trip test in StockAnalyzer.Avalonia.Tests saves real objects and reads them back. LineExtendMode (None 0, Right 1, Left 2, Both 3) is defined in StockAnalyzer.Core/Drawing/LineExtendMode.cs (moved from StockAnalyzer.Avalonia on 2026-11-17, members and numbers unchanged) and is the saved extend mode of a TrendLine. DrawingContextNames.Standard (StockAnalyzer.Core.Models.Drawing) names the drawing context of the candle, bar and Heikin-Ashi charts and is the default context of the MCP tools'
   - subject: DrawingValueMath
     value: 'static class: InterpolatePrice, CalculateSlopePerDay, CalculatePercentageChange, SafeAddSeconds (same contracts as DrawingMath, api_specification_0164); internal const MinTimeDeltaSeconds = 1e-4 (seconds: interpolation and the two-point fan, channel and parallel-channel calculators) and MinSlopeTimeDeltaDays = 1e-4 (days = 8.64 s: slope) and MinPeriodSeconds = 1.0 (seconds: the period of the time cycles and the sine line) and SecondsPerDay = 86400.0, the only definitions of the thresholds and of the day length'
   - subject: DrawingValueFormat.CultureName and DrawingValueFormat.Culture
@@ -5713,6 +5752,8 @@ definition:
     - value: Fallback to `ArrayPool<double>.Shared.Rent` for $M > 512$.
   - subject: CalculateDiscreteFrechetDistance2D(ReadOnlySpan<(double T, double P)> p, ReadOnlySpan<(double T, double P)> q)
     value: '`double`'
+  - subject: Bounded overloads
+    value: '`CalculateDiscreteFrechetDistanceBounded` and `CalculateDiscreteFrechetDistance2DBounded` preserve the corresponding span domains and require a cancellation token. They apply the explicit distance request boundary in `api_specification_0069`; the original operations remain unrestricted.'
 ```
 
 ### FrechetDistanceAnalysis
@@ -5834,6 +5875,8 @@ definition:
     value: 1e-10
   - subject: Decompose(ReadOnlySpan<double> input, int embeddingDimension, SsaDetrendMode mode)
     value: '`SsaDecompositionResult`'
+  - subject: Jacobi rotation and convergence
+    value: 'Rotate saved operand pairs, mirror each updated upper-triangle value across the diagonal and zero the pivot pair on the working matrix, without mutating caller input. `IsConverged` reports the original sweep-start stop below `JacobiConvergenceTolerance`; reaching 50 sweeps is not convergence. The token overload of `Decompose` checks cancellation before work, per covariance row and at Jacobi sweep and pivot-row boundaries.'
   - subject: ComputeCausalEndpoint(ReadOnlySpan<double> input, int embeddingDimension, int numComponents, SsaDetrendMode detrendMode)
     value: '`double`'
   - subject: Scratch buffers (Decompose, ComputeCausalEndpoint, SsaProjectionAnalysis, SsaSupportResistanceEngine, SsaAnomalyDetectionEngine)
@@ -5911,7 +5954,8 @@ definition:
     value: '`Recurrent` (0), `Vector` (1)'
   - subject: CalculateProjection(IReadOnlyList<double> samples, IReadOnlyList<DateTime> timestamps, int futureSteps = 20,
       TimeSpan timeframeSpan = default, int embeddingDimension = 10, int numComponents = 2, SsaDetrendMode detrendMode = SsaDetrendMode.LeastSquaresLinear,
-      bool showConfidenceBand = true, decimal confidenceMultiplier = 2.0m, SsaForecastMode forecastMode = SsaForecastMode.Recurrent)
+      bool showConfidenceBand = true, decimal confidenceMultiplier = 2.0m, SsaForecastMode forecastMode = SsaForecastMode.Recurrent,
+      bool autoRank = false, SsaRankSelectionMethod rankMethod = SsaRankSelectionMethod.CumulativeEnergy)
     value: '`SsaProjectionResult`'
     items:
     - value: Zero-allocation analytical OLS linear regression detrending (`LeastSquaresLinear`).
@@ -5924,6 +5968,8 @@ definition:
         = \max(1-\nu^2, 10^{-4}) + 10^{-6}$).
     - subject: Time-scaled prediction uncertainty diffusion band
       value: $W_h = \text{stdDev} \times \sqrt{1 + h/L} \times M$ (applied identically to both Recurrent and Vector modes).
+  - subject: Token overload and divergence behavior
+    value: 'The overload takes the same twelve arguments explicitly followed by `CancellationToken`. Both forecast modes check the raw detrended step before restoring trend. On a nonfinite step or magnitude strictly above the existing threshold, the original overload damps using the mode-specific previous detrended state and records actual `FallbackUsed`; the token overload refuses the entire path and bands without substitution and retains available decomposition diagnostics. `IsStable` means `NuSquared < 0.95`; being unstable alone is not rejection or fallback. Cancellation is checked before work and during decomposition, reconstruction and forecast steps. The MCP request limits are owned by the [tool contract](MCP/tools/sa_project_price_path.md).'
 ```
 
 ### Data Structures
@@ -5939,8 +5985,8 @@ definition:
   - subject: '`SsaProjectionResult` (sealed class)'
     value: '`ProjectedPoints` (`IReadOnlyList<Point>`), `UpperBandPoints` (`IReadOnlyList<Point>`), `LowerBandPoints` (`IReadOnlyList<Point>`),
       `ReconstructedPoints` (`IReadOnlyList<Point>`), `Components` (`IReadOnlyList<SsaComponentInfo>`), `ResidualStdDev` (double),
-      `Slope` (double), `Intercept` (double), `SampleCount` (int), `FutureSteps` (int), `EmbeddingDimension` (int), `CumulativeVarianceRatio`
-      (double), `NuSquared` (double), `IsStable` (bool)'
+      `Slope` (double), `Intercept` (double), `SampleCount` (int), `EmbeddingDimension` (int), `NumComponents` (int, effective rank),
+      `CumulativeVarianceRatio` (double), `NuSquared` (double), `IsStable` (bool), `IsDegenerate` (bool), `IsConverged` (bool), `FallbackUsed` (bool), and owned `LrrCoeffs` (Core only; not serialized by MCP)'
 ```
 
 ### SsaRankSelector
@@ -5955,14 +6001,16 @@ definition:
   - subject: SsaRankSelectionMethod
     value: '`KaiserGuttman` (0), `ScreeMaxCurvature` (1), `CumulativeEnergy` (2)'
   - subject: DefaultTargetEnergy
-    value: '`double` const `0.90` (default `targetEnergy` of both overloads; the drawing tools and `CoreSSAIndicator` pass this constant).'
+    value: '`double` const `0.90` (default `targetEnergy` of all four overloads; the drawing tools and `CoreSSAIndicator` pass this constant).'
   - subject: EstimateSignalRank(ReadOnlySpan<double> eigenvalues, SsaRankSelectionMethod method, double targetEnergy = 0.90,
       int maxRank = int.MaxValue)
     value: '`int`. `eigenvalues` MUST be in descending order.'
   - subject: EstimateSignalRank(SsaDecompositionResult decomposition, SsaRankSelectionMethod method, int maxRank, double targetEnergy = DefaultTargetEnergy)
     value: '`int`. Delegates to the (eigenvalues, sortedIndices) overload below. `SsaDecompositionResult.Eigenvalues` is in raw Jacobi order, so this overload reads the eigenvalues in descending order through `SsaDecompositionResult.SortedIndices` before selecting the rank.'
   - subject: EstimateSignalRank(double[] eigenvalues, int[] sortedIndices, SsaRankSelectionMethod method, int maxRank, double targetEnergy = DefaultTargetEnergy)
-    value: '`int`. The single definition of "read the raw-order eigenvalues in descending order through `sortedIndices`" (owner decision R-11 = A); `SsaMultiComponentObject`, which builds its own lag matrix, calls it. Null arguments throw `ArgumentNullException`.'
+    value: '`int`. Delegates to the active-span overload; null arguments throw `ArgumentNullException`. `SsaMultiComponentObject`, which builds its own lag matrix, calls this array entry point. The shared descending-order rule (owner decision R-11 = A) is unchanged.'
+  - subject: EstimateSignalRank(ReadOnlySpan<double> eigenvalues, ReadOnlySpan<int> sortedIndices, SsaRankSelectionMethod method, int maxRank, double targetEnergy = DefaultTargetEnergy)
+    value: 'The single implementation reads `eigenvalues` through the active `sortedIndices` span into descending scratch and calls the descending-span selector. Invalid indices throw `IndexOutOfRangeException`; the matched scratch lease is returned even on failure. Scratch follows the existing LargeBufferPool rule in SA_RENDERING_PERFORMANCE.md. No bounded MCP embedding cap applies to this unrestricted entry point.'
   - subject: SsaDecompositionEngine.ClampEmbeddingDimension(int embeddingDimension, int sampleCount)
     value: '`int`. `Math.Clamp(embeddingDimension, MinEmbeddingDimension (2), Math.Max(MinEmbeddingDimension, sampleCount / 2))`; single definition used by every SSA engine, indicator (`CoreSSAIndicator`, `CoreSSAAnomalyIndicator`, `CoreSSACycleIndicator`, `CoreSSAEntropyIndicator`, `CoreSSASNRIndicator`, `CoreSSASqueezeIndicator`, `CoreSSAResidualBandIndicator`) and drawing (`SsaMultiComponentObject`, `SsaProjectionObject`); no copy of the formula remains (owner decision R-12 = A, completed 2026-11-17).'
 ```
@@ -6254,7 +6302,7 @@ definition:
       - fact: Includes `GetPriceAt(int barIndex)` with `IsVertical` safe fallback.
     - subject: '`HoughChannel` (readonly record struct)'
       value: '`UpperLine` (`HoughDetectedLine`), `LowerLine` (`HoughDetectedLine`), `Width` (decimal), `Slope` (double), `RelativePosition`
-        (double; the channel quality score in [0, 1], not a price position)'
+        (double; the channel quality score in [0, 1], not a price position; read-only nonserialized alias `QualityScore`)'
     - subject: '`HoughChannel.GetWidthAt(int barIndex)` / `GetPricePositionPercent(int barIndex, decimal price)`'
       value: '`GetWidthAt` returns `max(0, upper - lower)` at the bar (decimal, price-native). `GetPricePositionPercent` returns `(price - lower) / width * 100` (percent, `decimal`) clamped to +-`MaxPositionPercentMagnitude` (999.9), and `NeutralPositionPercent` (50) when the width is at or below `MinMeasurableWidth` (`1e-9`, price units).'
     - subject: '`HoughTransformResult` (sealed record)'
@@ -6266,10 +6314,12 @@ definition:
       value: Extracts fractal pivots, enforces causality by filtering unconfirmed pivots (`Index <= count - 1 - pivotWindow`),
         detects lines via Hough accumulator, refines lines with Inlier Ordinary Least Squares (`LinearRegression`) within
         $\pm 0.15 \times ATR$, derives saturated touch-span strength, and identifies parallel channels.
-    - subject: DetectLines(...)
-      value: Core Hough transform voting with static 180-step trigonometric LUT, bounded rho space $[-\sqrt{2}, \sqrt{2}]$,
-        flat-market center-mapping ($P_{\max} == P_{\min} \to y=0.5$), vertical line safe tagging ($|\sin\theta| < 10^{-4}$),
-        and $3 \times 3$ Non-Maximum Suppression (NMS).
+    - subject: DetectLines and normalization modes
+      value: 'MinMax keeps the original vote, fixed rho range, flat-market center mapping, peak order and line recovery. Raw keeps price scale, Relative scales by positive minimum, Log uses the log of price divided by positive minimum, and ZScore centers and scales by population statistics, rejecting negligible standard deviation. Non-MinMax validates shape and vote budget, uses a rho range derived from the normalized points, and scans boundary rho bins as well. Ties use vote count descending then rho and theta indices ascending. Rho bins are capped at `MathBufferLimits.HoughMaxRhoBins` (4096), theta bins at 1800; the active accumulator is cleared and returned to the pool. Both endpoints are recovered in the chosen mode and publication rejects an unrepresentable candidate instead of switching modes.'
+    - subject: DetectLinesDetailed and DetectLinesFromCandlesDetailed
+      value: '`HoughDetectionDetails` wraps the unchanged `HoughTransformResult` plus `IsValid`, `IsDegenerate`, `FallbackUsed`. Invalid input returns Empty and (false, true, false). A completed vote with no published peak is (true, false, false); absence of a line is not a fallback.'
+    - subject: ParabolicHoughTransformEngine.DetectParabolasFromCandles
+      value: 'Computes mean true range over the requested window through the last available bar, using the previous close even if it is just outside the window. Bar zero has no previous close and is skipped. The low-ATR retry, final 1.0 fallback and confirmed pivot rules are unchanged.'
   - subject: StockAnalyzer.Core.Models.Indicators.Advanced.CoreHoughTrendStrengthIndicator
     clauses:
     - fact: '`IndicatorType.HoughTrendStrength`, `CoreHoughTrendStrengthParameter`.'
@@ -9676,10 +9726,10 @@ definition:
     - 'opt_qp / opt_lp / opt_qp_eq (EvaluateOptQp / EvaluateOptLp / EvaluateOptQpEq): fixed legacy axis guard 16 also in Expanded; solver-specific input and constraint checks still apply.'
   - subject: '`DslLargeLinearAlgebraMath` & New DSL Functions (`mat_cov_cols`, `mat_corr_cols`)'
     value: 'Delegates `N <= 16` bit-identically to `DslLinearAlgebraMath`; evaluates `N > 16` dense linear algebra, decompositions, `mat_nearest_corr`, and multivariate regression/portfolio/diagnostics under `LargeBufferPool<double>` with `try/finally` return (`ConvergenceFailure` on non-convergence). The supported matrix kernels and their direct fallbacks use the cooperative cancellation contract in `docs/SA_ARCHITECTURE_RULES.md` (`sa_architecture_rules_0005`); the public signatures, operation budget and profile limits are unchanged. `mat_cov_cols(X, rows, cols[, ddof])` (`ddof` in `{0, 1}`, default `1`) and `mat_corr_cols(X, rows, cols)` (`rows >= 2`) enforce pre-allocation dimension and `O(rows * cols^2 / 2)` op-budget checks (raising `ExpressionCalculator.Functions` to 796 entries).'
-  - subject: '`IDslExecutionService` / `DslExecutionService`'
-    signature: 'GetActiveLimits(), EvaluateBatch(DslExecutionRequest, CancellationToken), EvaluateBatchAsync(DslExecutionRequest, CancellationToken)'
+  - subject: '`IDslExecutionService` / `DslExecutionService` & `DslSymbolSeriesField`'
+    signature: 'GetActiveLimits(), EvaluateBatch(DslExecutionRequest, CancellationToken), EvaluateBatchAsync(DslExecutionRequest, CancellationToken); DslSymbolSeriesField { Close = 0, Open = 1, High = 2, Low = 3, Volume = 4, DateSerial = 5 }'
     inputs: 'ScalarVariables, ArrayVariables, Expressions, optional SymbolBindings (D1/W1/MN1 via DataServiceTimeFrames.Supported), optional OverrideLimits'
-    outputs: 'DslExecutionResult(EffectiveLimits, Results)'
+    outputs: 'DslExecutionResult(EffectiveLimits, Results); DslSymbolSeriesField.DateSerial yields chronological integer Unix day serials (1970-01-01 = 0 via DslQuantAndInfoMath.DateSerial on candle.Timestamp.Date)'
     preconditions: 'Both entries first null-check the request, ScalarVariables and Expressions. EvaluateBatch then rejects nonempty SymbolBindings with InvalidOperationException before checking cancellation and resolving limits. EvaluateBatchAsync checks cancellation and resolves limits before optionally loading chronological OHLCV arrays via IDataService; bindings require that service.'
     working_memory_admission:
       condition: 'Only when the effective mode is ProfileExpanded and an IResourceBudgetCoordinator is injected. StandardContract or no coordinator takes no shared lease; calculator limits still apply.'
@@ -9713,10 +9763,13 @@ definition:
     constraints: 'Single-pass checked decimal calculation without double conversion; returns Count=0 and null extrema/mean on null or empty inputs, and sets MeanOverflowed=true (Mean=null) when checked summation or division overflows decimal.'
   - subject: '`DslFunctionMetadataCatalog`, `DslFunctionCategory`, `DslFunctionReturnKind` & Return Kind Lookup'
     signature: 'DslFunctionMetadataCatalog.Entries, DslFunctionMetadataCatalog.TryGetMetadata(string? functionName, out DslFunctionMetadata metadata), static ExpressionCalculator.GetFunctionReturnKind(string functionName), CalculatorFunctionInfo.ReturnKind'
-    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1092 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
+    constraints: 'Provides SSoT metadata bijection covering every entry in ExpressionCalculator.Functions (1120 entries; with ReturnKind delegating to ExpressionCalculator.GetFunctionReturnKind / CalculatorArrayFunctions.ReturnsArray and "if_gt"/"if_ge"/"if_eq" classified as ScalarOrArray).'
   - subject: '`DslIndicatorBindingCatalog` 2-Partition Registration (Wave-1..Wave-7B, 264 / 290 Target Indicators) & `CoreNatrIndicator` 1-Bar Guard'
     signature: 'DslIndicatorBindingCatalog.Wave1FunctionInfos ([785..793], 9 rows), DslIndicatorBindingCatalog.ExtendedFunctionInfos ([796..1050], 255 rows), DslIndicatorInputRole, DslIndicatorPriceSourceMode, DslIndicatorParameterKind, DslIndicatorUnit, DslIndicatorCostClass'
-    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) + [1051..1079] (29 V12 native math functions) + [1080..1091] (12 V13 equity index idx_* native functions) = 1092 total DSL functions (828 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1092 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (14 canonical tokens: SameAsInput, Percent0To100, PriceNative, VolumeCount, Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag, Ratio, PeriodCount, Radians, Degrees, Dimensionless), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
+    constraints: 'Disjoint ExpressionCalculator.Functions index partition: [0..784] (785 frozen v1..v10) + [785..793] (9 Wave1FunctionInfos ind_*) + [794..795] (2 mat_cov_cols/mat_corr_cols) + [796..1050] (255 ExtendedFunctionInfos Wave-2..Wave-7B ind_*, covering W2A/2B and W3-1..W7B-4) + [1051..1079] (29 V12 native math functions) + [1080..1091] (12 V13 equity index idx_* native functions) + [1092..1119] (28 V14 Excel-compatible helpers in DslExcelCompatMath) = 1120 total DSL functions (856 native + 264 bridged single-ticker date-free indicators out of 290 registered; all 1120 functions callable via sa_evaluate_expressions and DslWorkbench; intermediate Wave-2A/2B milestone [0..803] was 804 prior to Wave-3..Wave-7B adding 247 entries at [804..1050]). Extends DslIndicatorInputRole with Open (CandleData.IsValid pre-check), DslIndicatorPriceSourceMode (ForceClose vs PreserveEngineDefault), DslIndicatorParameterKind (Int, Decimal, Bool, Enum, Double), DslIndicatorUnit (14 canonical tokens: SameAsInput, Percent0To100, PriceNative, VolumeCount, Percent, PercentMinus100To0, IndexPoints, BooleanFlag, SignalFlag, Ratio, PeriodCount, Radians, Degrees, Dimensionless), and DslIndicatorCostClass (Light=8, Medium=64, Heavy=256, VeryHeavy=512). Auxiliary high-arity settings follow <= 8-argument curation pinned to Screener defaults, documented in docs/MCP/tools/sa_evaluate_expressions.md. CoreNatrIndicator guards i >= atr.Values.Count so N = 1 yields [null] (resolved as [fill] via SeriesLengthResolution.Exact) without affecting N >= 2.'
+  - subject: '`DslExcelCompatMath` (DSL v14, `[1092..1119]`) & `DslExcelAliasCatalog`'
+    signature: 'DslExcelCompatMath (28 Excel-compatible stock-analysis kernels); DslExcelAliasCatalog (TryLookup, TryGetSemanticWarningKey, TryFormatErrorHint, FilterAndRankFunctions)'
+    constraints: 'D1 checked System.Decimal kernels: xl_npv (t=1 Horner discounting), xl_yearfrac (swaps d2 < d1; Excel average-year basis=1; delegates basis != 1 to DslQuantAndInfoMath.YearFrac), arr_rank_eq (0=asc default, 1=desc), arr_percent_rank, arr_large, arr_small, stat_percentile_exc (p first), xl_trimmean ([0, 0.98] delegating to DecimalRobustLocationMath.TrimmedMean), arr_sum_where, arr_count_where, arr_avg_where, arr_match_exact, round_up, round_down, mround, date_from_excel (>= 61, offset 25569), date_to_excel (>= -25508), date_year/month/day/weekday/edate/eomonth. D2 binary64 kernels narrowed via IndicatorCalculationHelper.ToDecimalOrNull: ols_slope/intercept/rsq/forecast, mirr (log-sum-exp). DslExcelAliasCatalog acts as Core SSoT for alias search ranking, 7 silent-miscalculation warning keys, 4 dotted aliases, and 12 unsupported Excel hints without altering calculator parser error codes.'
   - subject: '`IndicatorOutputUnitCatalog` (`StockAnalyzer.Core.Models.Indicators`)'
     signature: 'IndicatorOutputUnitCatalog.ToCanonicalToken(DslIndicatorUnit) -> string; GetSeriesUnits(IndicatorType, IIndicatorFactory? = null) -> IReadOnlyDictionary<string, string>?; GetIndicatorUnit(IReadOnlyDictionary<string, string>?) -> string?; MixedUnitToken = "mixed"'
     constraints: 'Single source of truth for canonical indicator output units across Core and MCP capabilities. Reuses DslIndicatorBindingCatalog.Rows for the 264 DSL-bound indicators and supplements DisplaySeriesUnitOverrides plus the 26 non-DSL registered indicators so all 290 registered IndicatorTypes map 1:1 with IndicatorOutputSeriesResolver.GetDisplayNames (unregistered types return null). MixedUnitToken ("mixed") is returned only by GetIndicatorUnit when seriesUnits has >= 2 distinct tokens, never inside seriesUnits; sa_get_capabilities reports unitUndefined == [].'
@@ -9733,6 +9786,11 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBindingCatalogTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorDslV13IntegrationTests.cs'
 - 'Tests/McpServer/EvaluateExpressionsV13Tests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorDslV14IntegrationTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorDslV14ExcelOracleTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Calculator/DslExcelAliasCatalogTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/DslExecutionServiceDateSerialTests.cs'
+- 'Tests/McpServer/EvaluateExpressionsV14Tests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBridgeTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorPreCheckTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Calculator/CalculatorIndicatorBoundaryTests.cs'
@@ -10207,7 +10265,7 @@ definition:
   batch_export_engine:
     contracts: '`ChartBatchExportService` (`StockAnalyzer.Core/Services/Export/ChartBatchExportService.cs`) and `ChartBatchExportLimits` (`HardMaxWidth = 1920`, `HardMaxHeight = 1200`, `MaxSingleImageBufferBytes = 67108864`, `DefaultParallelWorkerBudgetBytes = 268435456`, `DefaultMaxParallelism = 4`, `GuiDefaults` `DefaultWidth = 1200` / `DefaultHeight = 800` / `DefaultBarCount = 120` / `EffectiveMaxChartImageBars = 500`).'
     memory_reservation: '`ChartBatchExportLimits.CreatePngBatchEstimate(widthPx, heightPx)` computes the Phase-A working-memory reservation (`surfaceCount = 1`, `pixelCopyCount = 1`), and `ComputeParallelism` bounds worker count by `min(ParallelWorkerBudgetBytes, coordinator.EffectiveCeilingBytes)` and `min(MaxChartExportParallelism, ProcessorCount)`.'
-    ssot_consolidation: 'GUI (`ChartBatchExportViewModel` via DI factory + `IDispatcherService` + `FileChartExportWriteGateway`), MCP (`ExportChartImagesTool`), and headless CLI (`ChartExportCliRunner`) share `ChartBatchExportService`, `AiChartSeriesSelector.IchimokuDrawnSeries`, `ChartBackgroundSpec.ResolveEffective`, `AiChartLayoutOptions.BuildResolved`, and `ChartStyleHashBuilder.ComputeFromResolved` / `BuildComparisonSeriesStyleKey`.'
+    ssot_consolidation: 'GUI (`ChartBatchExportViewModel` via DI factory + `IDispatcherService` + `FileChartExportWriteGateway`), MCP (`ExportChartImagesTool`), and headless CLI (`ChartExportCliRunner`) share `ChartBatchExportService`, `AiChartSeriesSelector.IchimokuDrawnSeries` / `IsHistogramSeries` (paired with histogram-only non-overlay guards across `ChartSpecImageProjector`, `ChartBatchExportService`, `RenderChartImageTool`, and `ChartImageToolSupport`), `ChartBackgroundSpec.ResolveEffective`, `AiChartLayoutOptions.BuildResolved`, and `ChartStyleHashBuilder.ComputeFromResolved` / `BuildComparisonSeriesStyleKey`.'
   same_axis_comparison:
     contracts: '`ComparisonRenderContract.Prepare` + `NormalizedComparisonSeries` + `PriorObservationComparisonBasis` align `1..N` time-domain chart series (`Candlestick`, `OHLCBar`, `HeikinAshi`, `Line`, `Area`, `Dot`, `Invisible`) on the union of trading days using `Index100` (default) or `PercentChange` without synthetic OHLC/volume or forward-fill.'
     entry_points: 'GUI (`ChartViewModel.IsSameAxisComparisonEnabled` + `SameAxisComparisonRenderer` reusing `DotPrimaryGeometry.Draw`), MCP (`sa_render_chart_image` / `sa_export_chart_images` `comparisonSeries` up to `1 + MaxComparisonTargets` requiring `style: UserSettings`), and CLI (`--comparison-series` XOR `--comparison-series-json`); surfaces `NO_COMPARABLE_SERIES` and `INCOMPATIBLE_AXIS_KIND`.'
@@ -10266,4 +10324,26 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Services/WatchlistWorkspaceStoreTests.cs'
 - 'Tests/Services/WatchlistWorkspaceLeaseTests.cs'
 - 'Tests/McpServer/WatchlistWriteToolTests.cs'
+```
+
+## 52. MCP Chart Image Horizontal Guide Lines & Inline OHLCV Bars Contract
+
+```yaml
+id: api_specification_0247
+kind: api
+scope: 'StockAnalyzer.Core (Rendering, Export, ReadOnly), StockAnalyzer.McpServer'
+definition:
+  horizontal_lines:
+    models: '`AiChartHorizontalLine(Price, Label?, LineStyle = Dashed, ColorHex? = null, OutOfRange = Hide)` (`AiChartHorizontalLineStyle`: `Solid|Dashed|Dotted`; `AiChartHorizontalLineOutOfRangeMode`: `Hide|PinToEdge|ExpandRange`) and `AiChartHorizontalLinePlacement(Index, Price, YPx, IsVisible, ClipReason?, Label?)` (`AiChartImageModels.cs`).'
+    validator_ssot: '`AiChartHorizontalLineValidator` (`StockAnalyzer.Core/Rendering/AiChartHorizontalLineValidator.cs`) unifies compatibility (`comparisonSeries == false`, `seriesType != None`, `normalize == None`, `chartType != RelativePerformance`, non-`Percent` scale) and item invariants (`BaselineCrossingMath.IsWithinBaselineRange`, `Enum.IsDefined`, `Log > 0`, `!manualBounds + ExpandRange`, label length <= `AiChartImageStyle.HorizontalLineLabelMaxLength` without control chars, non-transparent `HexColorParser`) across `AiChartImageRenderer`, `ChartBatchExportService`, and `ChartImageToolSupport` (MCP schemas further enforce `#RRGGBB`/`#AARRGGBB`).'
+    rendering_and_hash: 'Zero-alloc `DrawHorizontalLines` reuses one `SKPaint`/`SKPathEffect` outside loops, measures labels strictly at draw time without disturbing layout, flips `PinToEdge` clip edge on `PriceScaleType.Inverted`, passes `ExpandRange` bounds via `AiChartPriceRange.Compute`/`ComputeSeriesRange` trailing optional `extraMin`/`extraMax` (`logSourceMin`/`Max` on `Log`; applied after `XYBounds` on `ReverseWatch`), skips standalone `exportIndicatorsSeparately: true` indicator images when `SeriesTypeOverride == None`, and hashes canonically via `ChartStyleHashBuilder.FormatHorizontalLinesForHash` (`FormatNormalizedDecimal` + `#AARRGGBB`).'
+  inline_bars_and_data_guard:
+    inline_bars: '`RenderChartImageTool` accepts `bars` (`1..MaxCandlesPerRequest` OHLCV entries validated via `ChartImageToolSupport.ParseInlineBarsInput` and `CandleInvariant`), renders directly with `dataSource: "inline"` bypassing stored market-data lookup, bounds preflight `CheckSize` by `Math.Min(requestedBarCount, inlineBars.Count)`, applies `TimeFrameAggregator.IsPartialPeriod` on `completeBarsOnly: true` only when `endDate` is explicit, and rejects `includeSavedDrawings: true`, `comparisonSeries`, and `allowUnregistered: true`.'
+    data_tree_guard: '`ReadOnlyDataTree.MissingRequiredDataDirectoryItems` reports only missing required directories (`Daily`, `Weekly`, `Monthly`, `Metadata`, excluding optional `TickerListPath`); `SymbolResolver` and `ListTickersTool` fail closed with `DATA_UNAVAILABLE` listing missing directories unless explicitly bypassed (`enforceCompleteDataDirectories: false`).'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Rendering/AiChartHorizontalLineTests.cs'
+- 'Tests/McpServer/RenderChartImageToolTests.cs'
+- 'Tests/McpServer/RenderChartTypesTests.cs'
+- 'Tests/McpServer/ExportChartImagesToolTests.cs'
+- 'Tests/McpServer/DataToolsTests.cs'
 ```

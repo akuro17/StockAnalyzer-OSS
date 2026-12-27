@@ -45,13 +45,28 @@ internal sealed class ChartObjectJsonConverter : JsonConverter<IChartObject>
         {
             if (SkippedPropertyNames.Contains(prop.Name)) continue;
             if (prop.GetIndexParameters().Length > 0) continue;
+            if (prop.GetCustomAttribute<JsonIgnoreAttribute>() != null) continue;
 
             var setter = prop.GetSetMethod(nonPublic: true);
             if (setter == null) continue; // computed / read-only property (e.g. SkiaColor, IsLong)
 
             var jsonName = JsonNamingPolicy.CamelCase.ConvertName(prop.Name);
             if (!root.TryGetProperty(jsonName, out var valueEl)) continue;
-            if (valueEl.ValueKind == JsonValueKind.Null) continue;
+            if (valueEl.ValueKind == JsonValueKind.Null)
+            {
+                if (Nullable.GetUnderlyingType(prop.PropertyType) != null)
+                {
+                    try
+                    {
+                        setter.Invoke(instance, new object?[] { null });
+                    }
+                    catch
+                    {
+                        // Best-effort: skip members that fail to convert rather than aborting the whole object.
+                    }
+                }
+                continue;
+            }
 
             try
             {
@@ -79,6 +94,7 @@ internal sealed class ChartObjectJsonConverter : JsonConverter<IChartObject>
         {
             if (SkippedPropertyNames.Contains(prop.Name)) continue;
             if (prop.GetIndexParameters().Length > 0) continue;
+            if (prop.GetCustomAttribute<JsonIgnoreAttribute>() != null) continue;
             if (!prop.CanRead) continue;
             // Only persist properties a future Read() could actually restore.
             if (prop.GetSetMethod(nonPublic: true) == null) continue;

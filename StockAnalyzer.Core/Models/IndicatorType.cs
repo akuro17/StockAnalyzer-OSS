@@ -495,7 +495,32 @@ public enum IndicatorType
     [Description("Spread Volume")] SpreadVolume,
     [Description("Triple Reversal")] TripleReversal,
     [Description("Boundary Breakout")] BoundaryBreakout,
-    [Description("Liquidity Map")] LiquidityMap
+    [Description("Liquidity Map")] LiquidityMap,
+
+    // Split Boundary Breakout individual pattern indicators (SA-PLAN-BOUNDARY-BREAKOUT-SPLIT-20261226, append-only; preserves all existing ordinals).
+    [Description("Rectangle")] Rectangle,
+    [Description("Rising Wedge")] RisingWedge,
+    [Description("Falling Wedge")] FallingWedge,
+    [Description("Ascending Triangle")] AscendingTriangle,
+    [Description("Descending Triangle")] DescendingTriangle,
+    [Description("Symmetric Triangle")] SymmetricTriangle,
+    [Description("Pennant")] Pennant,
+    [Description("Cup With Handle")] CupHandle,
+    [Description("Failed Swing Zone")] FailedSwingZone,
+    [Description("AMD D1_BAR_APPROX")] DailyAmd,
+    [Description("Nominal Cycles")] NominalCycles,
+    [Description("Structure Confluence")] StructureConfluence,
+    [Description("Reversal Evidence")] ReversalEvidence,
+    [Description("Market Phases")] MarketPhases,
+    [Description("Single-Symbol Dow Structure")] DowConfirmation,
+    [Description("Ichimoku Projections")] IchimokuProjections,
+    [Description("Market phase changes")] MarketPhaseTransitions,
+    [Description("Retested mitigation zone")] SwingRetestLevels,
+    [Description("AMD frozen range (daily proxy, no sessions)")] DailyAmdRange,
+    [Description("Month and weekday daily returns")] CalendarMarginals,
+    [Description("VSA two-pattern evidence")] SpreadVolumeEvidence,
+    [Description("Contrarian setup before confirmation")] ReversalContext,
+    [Description("Ordered SMC evidence")] OrderedStructureEvidence
 }
 
 public static class IndicatorTypeExtensions

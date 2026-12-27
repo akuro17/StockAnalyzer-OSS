@@ -12,14 +12,12 @@ namespace StockAnalyzer.Tests.Drawing;
 public class ChartInformationDataProviderTests
 {
     [Fact]
-    public void CandleInformation_SymbolPropertyIsExplicitlyExcluded()
+    public void ChartInformationSnapshot_IncludesSymbolAndSpecializedProperties()
     {
-        // Specification requirement: Ticker symbol must be excluded from display
-        var candleProps = typeof(CandleInformation).GetProperties(BindingFlags.Public | BindingFlags.Instance);
-        Assert.DoesNotContain(candleProps, p => p.Name.Equals("Symbol", StringComparison.OrdinalIgnoreCase) || p.Name.Equals("Ticker", StringComparison.OrdinalIgnoreCase));
-
+        // Updated specification: Information HUD mirrors Data tab, including Symbol and specialized fields.
         var snapshotProps = typeof(ChartInformationSnapshot).GetProperties(BindingFlags.Public | BindingFlags.Instance);
-        Assert.DoesNotContain(snapshotProps, p => p.Name.Equals("Symbol", StringComparison.OrdinalIgnoreCase) || p.Name.Equals("Ticker", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(snapshotProps, p => p.Name == nameof(ChartInformationSnapshot.Symbol));
+        Assert.Contains(snapshotProps, p => p.Name == nameof(ChartInformationSnapshot.Specialized));
     }
 
     [Fact]
@@ -45,7 +43,7 @@ public class ChartInformationDataProviderTests
         );
 
         Assert.NotNull(snapshot.Candle);
-        Assert.Equal("2026/01/02", snapshot.Candle.DateText);
+        Assert.Equal("2026-01-02", snapshot.Candle.DateText);
         Assert.Equal("102.000", snapshot.Candle.OpenText);
         Assert.Equal("110.000", snapshot.Candle.HighText);
         Assert.Equal("101.000", snapshot.Candle.LowText);
@@ -192,5 +190,74 @@ public class ChartInformationDataProviderTests
         Assert.Null(snapshot.Candle);
         Assert.Empty(snapshot.Indicators);
         Assert.Empty(snapshot.Drawings);
+    }
+
+    [Fact]
+    public void Extract_UsesDisplayFormatInvariantFormatting_ForPricesAndChanges()
+    {
+        var d1 = new DateTime(2026, 1, 1);
+        var d2 = new DateTime(2026, 1, 2);
+        var candles = new List<CoreCandleData>
+        {
+            new CoreCandleData(d1, 1000m, 1010m, 990m, 1000m, 1000),
+            new CoreCandleData(d2, 1005m, 1020m, 1000m, 1015m, 12345)
+        };
+
+        var snapshot = ChartInformationDataProvider.Extract(
+            candles: candles,
+            indicators: null,
+            indicatorResults: null,
+            objectManager: null,
+            targetTime: d2,
+            targetPrice: 1015m,
+            theme: ThemeColors.Dark);
+
+        Assert.NotNull(snapshot.Candle);
+        Assert.Equal("1005.000", snapshot.Candle.OpenText);
+        Assert.Equal("12,345", snapshot.Candle.VolumeText);
+        Assert.Equal("+15.000", snapshot.Candle.YesterdayChangeText);
+        Assert.Equal("+1.50%", snapshot.Candle.YesterdayChangeRatioText);
+    }
+
+    [Fact]
+    public void Extract_WithDataWindowSuppressedSeries_MatchesDataTabSuppression()
+    {
+        var d1 = new DateTime(2026, 1, 1);
+        var candles = new List<CoreCandleData>
+        {
+            new CoreCandleData(d1, 100m, 105m, 99m, 102m, 1000)
+        };
+
+        var indicatorSetting = new CoreIndicatorSettings
+        {
+            Id = "ind-ret-hist",
+            TypeEnum = IndicatorType.ReturnHistogram,
+            DisplayName = "Return Histogram",
+            IsEnabled = true,
+            Color = IndicatorColor.FromRgb(100, 180, 255)
+        };
+
+        var multiSeries = new Dictionary<string, IReadOnlyList<decimal?>>
+        {
+            ["Main"] = new decimal?[] { 0.5m },
+            ["Mean"] = new decimal?[] { 0.012m }
+        };
+        var result = IndicatorResult.Success(multiSeries);
+        var indicatorResults = new Dictionary<string, IIndicatorResult>
+        {
+            { indicatorSetting.Id, result }
+        };
+
+        var snapshot = ChartInformationDataProvider.Extract(
+            candles: candles,
+            indicators: new[] { indicatorSetting },
+            indicatorResults: indicatorResults,
+            objectManager: null,
+            targetTime: d1,
+            targetPrice: 102m);
+
+        Assert.Single(snapshot.Indicators);
+        Assert.Equal("Return Histogram", snapshot.Indicators[0].Name);
+        Assert.Equal("0.012", snapshot.Indicators[0].FormattedValue);
     }
 }

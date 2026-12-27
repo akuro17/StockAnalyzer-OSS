@@ -237,6 +237,7 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
     private readonly Func<Guid, LinkRole>? _getLinkRole;
     private readonly Func<StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext>? _calculationContextProvider;
     private readonly Action<IChartObject>? _onObjectCloned;
+    private readonly Func<int, ICoordinateTransform?>? _panelTransformResolver;
 
     public DrawingObjectItemViewModel(
         IChartObject model,
@@ -252,12 +253,14 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
         Action<Guid>? unlink = null,
         Func<Guid, LinkRole>? getLinkRole = null,
         Func<StockAnalyzer.Avalonia.Drawing.DrawingCalculationContext>? calculationContextProvider = null,
-        Action<IChartObject>? onObjectCloned = null)
+        Action<IChartObject>? onObjectCloned = null,
+        Func<int, ICoordinateTransform?>? panelTransformResolver = null)
     {
         Model = model ?? throw new ArgumentNullException(nameof(model));
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
         _onStateChanged = onStateChanged;
         _onOpenSettings = onOpenSettings;
+        _panelTransformResolver = panelTransformResolver;
         _iconDrawingService = iconDrawingService;
         _layerService = layerService;
         _coordinatorProvider = coordinatorProvider;
@@ -363,26 +366,51 @@ public partial class DrawingObjectItemViewModel : ViewModelBase
         }
     }
 
+    public string? LastConflictNotice { get; private set; }
+
     [RelayCommand]
     public void MoveToLayer(Guid targetLayerId)
     {
+        LastConflictNotice = null;
         if (!EffectiveEditAllowed || _layerService == null) return;
+
+        var sourceLayer = _layerService.GetLayerForObject(Model.Id);
+        var targetLayer = _layerService.GetLayer(targetLayerId);
+        if (!sourceLayer.HasValue || !targetLayer.HasValue) return;
+        if (sourceLayer.Value.LayerId == targetLayer.Value.LayerId || sourceLayer.Value.Panel != targetLayer.Value.Panel) return;
+        if (sourceLayer.Value.IsEditLocked || targetLayer.Value.IsEditLocked) return;
+
+        bool prevEffective = Model.IsPinnedToChart || sourceLayer.Value.IsScreenSpace;
+        bool nextEffective = Model.IsPinnedToChart || targetLayer.Value.IsScreenSpace;
+        bool needsConversion = prevEffective != nextEffective;
+
+        Action? apply = null;
+        ICoordinateTransform? chartTransform = null;
+        if (needsConversion)
+        {
+            chartTransform = _panelTransformResolver?.Invoke(Model.PanelIndex);
+            if (!ScreenSpaceCoordinateConverter.TryStage(Model, chartTransform, nextEffective, out apply))
+            {
+                return;
+            }
+        }
+
+        void ExecuteMove()
+        {
+            apply?.Invoke();
+            _layerService.MoveObjectToLayer(Model.Id, targetLayerId);
+        }
+
         var coord = _coordinatorProvider?.Invoke();
         if (coord != null)
         {
-            coord.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.LayerReorder, () =>
-            {
-                _layerService.MoveObjectToLayer(Model.Id, targetLayerId);
-            });
+            coord.ExecuteEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.ObjectMoveToLayer, ExecuteMove);
             _onStateChanged?.Invoke();
         }
         else
         {
-            var result = _layerService.MoveObjectToLayer(Model.Id, targetLayerId);
-            if (result.IsSuccess)
-            {
-                _onStateChanged?.Invoke();
-            }
+            ExecuteMove();
+            _onStateChanged?.Invoke();
         }
     }
 

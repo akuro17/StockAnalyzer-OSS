@@ -109,6 +109,7 @@ public sealed record ChartBatchExportLimits
     public int MinBarsToRenderNormalized { get; init; } = 2;
     public int MaxImageOverlays { get; init; } = 5;
     public int MaxImageSavedDrawings { get; init; } = 50;
+    public int MaxImageHorizontalLines { get; init; } = 20;
     public string DefaultBaselineAboveColor { get; init; } = AiChartBaselineOptions.DefaultAboveColorHex;
     public string DefaultBaselineBelowColor { get; init; } = AiChartBaselineOptions.DefaultBelowColorHex;
     public string DefaultBaselineLineColor { get; init; } = AiChartBaselineOptions.DefaultLineColorHex;
@@ -266,6 +267,7 @@ public sealed record ChartBatchExportRequest
     public IReadOnlyList<ChartBatchComparisonSeriesItem>? ComparisonSeries { get; init; }
     public ChartBatchExportLimits Limits { get; init; } = ChartBatchExportLimits.GuiDefaults;
     public Func<string, string, string, ChartImageSeriesMetadata, string>? TypedRowSerializer { get; init; }
+    public IReadOnlyList<AiChartHorizontalLine>? HorizontalLines { get; init; }
 }
 
 /// <summary>Structured per-item failure sample included in a batch summary.</summary>
