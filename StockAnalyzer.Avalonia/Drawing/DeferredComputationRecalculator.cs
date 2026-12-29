@@ -85,7 +85,7 @@ public static class DeferredComputationRecalculator
                 dpr.Recalculate(candles);
                 return true;
             case DistributionRangeObject dist:
-                dist.Recalculate(candles);
+                dist.Recalculate(candles, context.MaxDslExecutionOps);
                 return true;
             case Objects.KalmanFilterProjectionObject kalman:
                 kalman.Recalculate(candles);

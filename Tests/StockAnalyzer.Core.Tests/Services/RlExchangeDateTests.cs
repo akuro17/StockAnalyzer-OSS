@@ -1,5 +1,6 @@
 using System;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services;
@@ -14,7 +15,7 @@ public sealed class RlExchangeDateTests
     private const string Tokyo = "Asia/Tokyo";
 
     // New York: DST starts 2026-03-08 02:00 local (UTC-5 -> UTC-4) and ends 2026-11-01 02:00 local (UTC-4 -> UTC-5).
-    [Theory]
+    [PrerequisiteTheory]
     [InlineData(NewYork, "2026-03-08T04:59:59Z", "2026-03-07")] // 23:59:59 on 7 March (UTC-5)
     [InlineData(NewYork, "2026-03-08T05:00:00Z", "2026-03-08")] // local midnight of the day DST starts (UTC-5)
     [InlineData(NewYork, "2026-03-09T03:59:59Z", "2026-03-08")] // 23:59:59 on 8 March (UTC-4: the first midnight after the change)
@@ -29,14 +30,22 @@ public sealed class RlExchangeDateTests
     [InlineData(Tokyo, "2026-11-01T15:00:00Z", "2026-11-02")]
     public void TheExchangeDateFollowsTheLocalMidnightOfTheExchangeZone(string zoneId, string instant, string expected)
     {
-        if (!TryFindZone(zoneId, out var zone)) return; // The host has no time-zone data for this id; there is nothing to verify here.
+        if (!TryFindZone(zoneId, out var zone))
+        {
+            TestPrerequisites.SkipHostCapability($"Host lacks time-zone data for '{zoneId}'.");
+        }
+
         Assert.Equal(DateOnly.Parse(expected), RlLocalSnapshotFactory.ExchangeDate(zone, DateTimeOffset.Parse(instant, null, System.Globalization.DateTimeStyles.AssumeUniversal)));
     }
 
-    [Fact]
+    [PrerequisiteFact]
     public void TheSameInstantGivesTheSameExchangeDateWhateverOffsetItIsExpressedIn()
     {
-        if (!TryFindZone(Tokyo, out var zone)) return;
+        if (!TryFindZone(Tokyo, out var zone))
+        {
+            TestPrerequisites.SkipHostCapability($"Host lacks time-zone data for '{Tokyo}'.");
+        }
+
         var utc = new DateTimeOffset(2026, 3, 8, 15, 0, 0, TimeSpan.Zero);
         Assert.Equal(RlLocalSnapshotFactory.ExchangeDate(zone, utc), RlLocalSnapshotFactory.ExchangeDate(zone, utc.ToOffset(TimeSpan.FromHours(-8))));
     }

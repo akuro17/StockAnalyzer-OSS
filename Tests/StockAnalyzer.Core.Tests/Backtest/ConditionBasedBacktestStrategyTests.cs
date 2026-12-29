@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
@@ -32,38 +31,6 @@ public class ConditionBasedBacktestStrategyTests
     private static CandleData WeeklyBar(int weekOffset, decimal close)
         => new(DailyStart.AddDays(weekOffset * 7), close, close, close, close, 1000);
 
-    /// <summary>Deterministic fake: "computes" an indicator by returning each candle's own Close price
-    /// unchanged, so the resulting series is trivially comparable against crafted bars in assertions.</summary>
-    private sealed class CloseValueIndicator : ICoreIndicator
-    {
-        public string Name => "CloseValue";
-        public IReadOnlyList<decimal?> Values { get; private set; } = Array.Empty<decimal?>();
-        public void Configure(CoreIndicatorParameterBase parameters) { }
-
-        public IIndicatorResult Calculate(IReadOnlyList<CoreCandleData> candles)
-        {
-            var values = new List<decimal?>(candles.Count);
-            foreach (CoreCandleData candle in candles) values.Add(candle.Close);
-            Values = values;
-            return IndicatorResult.Success(values);
-        }
-
-        public IIndicatorResult CalculateSeries(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
-            => IndicatorResult.Success(series);
-
-        public Task<IIndicatorResult> CalculateAsync(IReadOnlyList<CoreCandleData> candles, IExecutionContext context)
-            => Task.FromResult(Calculate(candles));
-
-        public CoreIndicatorSettings GetDefaultSettings() => new();
-    }
-
-    private sealed class FakeIndicatorFactory : IIndicatorFactory
-    {
-        public ICoreIndicator? Create(IndicatorType type, CoreIndicatorParameterBase? parameters = null) => new CloseValueIndicator();
-        public bool IsRegistered(IndicatorType type) => true;
-        public IEnumerable<IndicatorType> GetRegisteredTypes() => new[] { IndicatorType.SMA };
-    }
-
     private static BacktestConfiguration MakeConfig(PricePathConflictMode pricePathConflictMode = PricePathConflictMode.Conservative) => new()
     {
         InitialCapital = 1000m,
@@ -77,7 +44,7 @@ public class ConditionBasedBacktestStrategyTests
     private static BacktestConditionSide CloseSide(TimeFrame? frame = null, string outputName = IndicatorResult.MainSeriesName, PriceType? priceSource = null) => new()
     {
         IndicatorType = IndicatorType.SMA,
-        Parameters = null,
+        Parameters = new CoreSmaParameter { Period = 1 },
         Frame = frame,
         OutputName = outputName,
         PriceSource = priceSource,
@@ -146,7 +113,7 @@ public class ConditionBasedBacktestStrategyTests
         };
         var strategy = new ConditionBasedBacktestStrategy(new[] { entryOnly, exitOnly });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);
         BacktestTrade trade = Assert.Single(result.Trades);
@@ -181,7 +148,7 @@ public class ConditionBasedBacktestStrategyTests
         };
         var strategy = new ConditionBasedBacktestStrategy(new[] { bothRole });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);
         BacktestTrade trade = Assert.Single(result.Trades);
@@ -233,7 +200,7 @@ public class ConditionBasedBacktestStrategyTests
         };
         var strategy = new ConditionBasedBacktestStrategy(new[] { reversalLong, reversalShort });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);
         BacktestTrade closedLongTrade = Assert.Single(result.Trades); // the Long round-trip the reversal closed
@@ -289,7 +256,7 @@ public class ConditionBasedBacktestStrategyTests
             new[] { LongEntryAbove10() },
             new BacktestRiskManagementSettings { StopLossPercent = 0.05m });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);
         BacktestTrade trade = Assert.Single(result.Trades);
@@ -317,7 +284,7 @@ public class ConditionBasedBacktestStrategyTests
             new[] { LongEntryAbove10() },
             new BacktestRiskManagementSettings { TakeProfitPercent = 0.10m });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);
         BacktestTrade trade = Assert.Single(result.Trades);
@@ -344,7 +311,7 @@ public class ConditionBasedBacktestStrategyTests
             new[] { LongEntryAbove10() },
             new BacktestRiskManagementSettings { StopLossPercent = 0.05m, TakeProfitPercent = 0.10m });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         BacktestTrade trade = Assert.Single(result.Trades);
         Assert.Equal(95m, trade.ExitPrice);
@@ -371,7 +338,7 @@ public class ConditionBasedBacktestStrategyTests
 
         var config = MakeConfig(PricePathConflictMode.CanonicalOHLC);
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, config, strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, config, strategy);
 
         BacktestTrade trade = Assert.Single(result.Trades);
         Assert.Equal(110m, trade.ExitPrice);
@@ -398,7 +365,7 @@ public class ConditionBasedBacktestStrategyTests
 
         var config = MakeConfig(PricePathConflictMode.Conservative);
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, config, strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, config, strategy);
 
         BacktestTrade trade = Assert.Single(result.Trades);
         Assert.Equal(95m, trade.ExitPrice);
@@ -431,7 +398,7 @@ public class ConditionBasedBacktestStrategyTests
             new[] { LongEntryAbove10() },
             new BacktestRiskManagementSettings { StopLossPercent = 0.05m });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         BacktestTrade trade = Assert.Single(result.Trades);
         Assert.Equal(90m, trade.ExitPrice); // gap-corrected, not the literal 95 threshold
@@ -456,7 +423,7 @@ public class ConditionBasedBacktestStrategyTests
             new[] { ShortEntryAbove10() },
             new BacktestRiskManagementSettings { StopLossPercent = 0.05m });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         BacktestTrade trade = Assert.Single(result.Trades);
         Assert.Equal(TradeSide.Short, trade.Side);
@@ -484,8 +451,8 @@ public class ConditionBasedBacktestStrategyTests
         var strategyWithoutParam = new ConditionBasedBacktestStrategy(new[] { LongEntryAbove10() });
         var strategyWithAllNullSettings = new ConditionBasedBacktestStrategy(new[] { LongEntryAbove10() }, new BacktestRiskManagementSettings());
 
-        BacktestResult resultA = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategyWithoutParam);
-        BacktestResult resultB = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategyWithAllNullSettings);
+        BacktestResult resultA = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategyWithoutParam);
+        BacktestResult resultB = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategyWithAllNullSettings);
 
         Assert.Empty(resultA.Trades); // never closed - proves the wide bar3 breach had zero effect
         Assert.Empty(resultB.Trades);
@@ -523,7 +490,7 @@ public class ConditionBasedBacktestStrategyTests
         };
         var strategy = new ConditionBasedBacktestStrategy(new[] { entryOnly });
 
-        BacktestResult result = new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        BacktestResult result = new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);
         BacktestFill fill = Assert.Single(result.Fills);
@@ -664,8 +631,7 @@ public class ConditionBasedBacktestStrategyTests
     [Fact]
     public void PriceHighGreaterThanPriceLow_EntersImmediately_ThroughTheRealEngineAndRealIndicatorFactory()
     {
-        // Uses the REAL IndicatorFactory (not this file's Close-only FakeIndicatorFactory) so
-        // CorePriceIndicator actually computes distinct High/Low series - proving PriceSource is genuinely
+        // CorePriceIndicator computes distinct High/Low series, proving PriceSource is genuinely
         // applied to the created indicator instance, not just plumbed through data structures. High > Low
         // is true for every non-doji bar, so a correct implementation must enter on the very first bar.
         ImmutableArray<CandleData> bars = ImmutableArray.Create(
@@ -1000,7 +966,7 @@ public class ConditionBasedBacktestStrategyTests
         var input = new BacktestInput(bars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion, DailyStart, DailyStart.AddDays(2), 0, 0);
         var config = MakeConfig();
 
-        var engine = new BacktestEngine(new FakeIndicatorFactory());
+        var engine = new BacktestEngine(IndicatorFactory.Default);
         BacktestResult result = engine.Run(input, config, strategy);
 
         Assert.Equal(RunStatus.Completed, result.Status);

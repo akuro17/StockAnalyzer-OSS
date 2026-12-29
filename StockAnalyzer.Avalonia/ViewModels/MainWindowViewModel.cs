@@ -1212,8 +1212,10 @@ public partial class MainWindowViewModel : ViewModelBase,
                         int index = ChartViewModel.Indicators.IndexOf(existing);
                         if (index >= 0)
                         {
-                            message.Value.MathematicalVersion = Math.Max(existing.MathematicalVersion + 1, existing.MathematicalVersion + message.Value.MathematicalVersion);
-                            ChartViewModel.Indicators[index] = message.Value;
+                            // Other windows receive the same payload. Only mutate this chart's own copy.
+                            var applied = message.Value.Snapshot();
+                            applied.MathematicalVersion = Math.Max(existing.MathematicalVersion + 1, existing.MathematicalVersion + applied.MathematicalVersion);
+                            ChartViewModel.Indicators[index] = applied;
                             ChartViewModel.FinishDynamicPeriodApply(pendingPeriodApply);
                         }
                     }

@@ -1083,6 +1083,7 @@ public static partial class DslFunctionMetadataCatalog
         AddV12Entries(Add);
         AddV13Entries(Add);
         AddV14Entries(Add);
+        AddV15Entries(Add);
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }

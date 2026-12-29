@@ -47,9 +47,7 @@ public class MarketStructureCondition : IScreeningCondition
     {
         if (candles == null || candles.Count < 10) return false;
 
-        var latest = MarketStructureDetector.DetectLatest(candles, _zigzagThreshold);
-        if (latest == null) return false;
-
-        return latest.Type == _targetType;
+        var shifts = MarketStructureDetector.DetectCausal(candles, _zigzagThreshold);
+        return shifts.Count > 0 && shifts[^1].Type == _targetType;
     }
 }

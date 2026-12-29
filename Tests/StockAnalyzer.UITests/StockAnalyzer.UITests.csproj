@@ -31,6 +31,14 @@
     <ProjectReference Include="..\..\StockAnalyzer.Avalonia\StockAnalyzer.Avalonia.csproj" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(EnableAI2T10DesktopEvidence)' == 'true'">
+    <DefineConstants>$(DefineConstants);AI2_T10_DESKTOP_EVIDENCE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableAI2T10DesktopEvidence)' == 'true'">
+    <Compile Include="..\E2E\E2ETestBase.cs" Link="T10\E2ETestBase.cs" />
+    <Compile Include="..\StockAnalyzer.Core.Tests\TestHelpers\ParquetFixtureBuilder.cs" Link="T10\ParquetFixtureBuilder.cs" />
+  </ItemGroup>
+
   <Target Name="PreBuild" BeforeTargets="PreBuildEvent">
     <Exec Command="powershell -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\GenerateMenuMap.ps1&quot;" />
   </Target>

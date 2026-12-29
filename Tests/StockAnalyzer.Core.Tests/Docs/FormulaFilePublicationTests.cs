@@ -35,11 +35,18 @@ public sealed class FormulaFilePublicationTests
 
         Assert.True(offenders.Count == 0, "These published sources name the development path of the formula file outside a rewritten link: " + string.Join(", ", offenders));
     }
+}
 
-    [Fact]
+public sealed class FormulaFilePrivateReleaseTests
+{
+    private static readonly Lazy<string> RepositoryRoot = new(TestRepositoryRoot.Find);
+
+    [PrerequisiteFact]
     public void TheFormulaFile_IsPublishedAtTheDocsTopLevel_UnderItsOwnName()
     {
-        string helper = File.ReadAllText(Path.Combine(RepositoryRoot.Value, ".agent", "skills", "_shared", "oss_doc_publication.ps1"));
+        string helperPath = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(
+            ".agent", "skills", "_shared", "oss_doc_publication.ps1");
+        string helper = File.ReadAllText(helperPath);
 
         Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(RepositoryRoot.Value, "docs", "SKILL", "formula_code_reference_policy.md")), "The development file must stay at docs/SKILL/.");

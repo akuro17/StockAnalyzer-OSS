@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
@@ -213,5 +214,26 @@ public sealed class GetSymbolCoverageToolTests : IDisposable
         Assert.True(McpTestSupport.IsError(response));
         Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
         Assert.Equal("symbols[1]", McpTestSupport.Structured(response).GetProperty("param").GetString());
+    }
+
+    [Fact]
+    public async Task QuarantinedSymbolRemainsInspectableThroughCoverageTool()
+    {
+        StockAnalyzer.Core.Tests.TestHelpers.ParquetFixtureBuilder.SeedDailyOhlcvBars(
+            _fixture.DailyDirectory,
+            "MSFT",
+            (new DateTime(2026, 1, 5), 100.0m, 105.0m, 95.0m, -1.0m, 1000L));
+        using (var db = new DuckDBConnectionManager())
+        {
+            var store = new OhlcQuarantineStore(db, Microsoft.Extensions.Options.Options.Create(_fixture.Settings));
+            await store.ReconcileSymbolAsync("MSFT");
+        }
+
+        var dispatcher = await StartAsync();
+        using JsonDocument response = (await McpTestSupport.CallAsync(dispatcher, "sa_get_symbol_coverage", """{"symbols":["MSFT"]}"""))!;
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        JsonElement item = McpTestSupport.Structured(response).GetProperty("results")[0];
+        Assert.True(item.GetProperty("found").GetBoolean());
+        Assert.Equal(1, item.GetProperty("timeFrames")[0].GetProperty("invalidBarCount").GetInt32());
     }
 }

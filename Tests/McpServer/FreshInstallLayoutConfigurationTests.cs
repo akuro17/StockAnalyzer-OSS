@@ -63,15 +63,6 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
     }
 
     [Fact]
-    public void OssExportScript_ScrubsLocalTickersWithoutSeedingTickersJson()
-    {
-        string script = File.ReadAllText(Path.Combine(RepoRoot.Value, ".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1"));
-        Assert.Contains("tickers.example.json", script, StringComparison.Ordinal);
-        Assert.Contains("Remove-Item -Path $TickersJsonPath -Force", script, StringComparison.Ordinal);
-        Assert.DoesNotContain("Copy-Item -Path $TickersExamplePath -Destination $TickersJsonPath", script, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RepoSeedTarget_OnlyCopiesMissingSourceAppSettings()
     {
         XElement seed = FindTarget("EnsureFreshInstallRepoSeedFiles");
@@ -279,5 +270,19 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
 
         Assert.False(File.Exists(tickersPath));
         Assert.Equal(seededSnapshot, ReadOnlyDataTreeFixture.SnapshotOf(_tempRoot));
+    }
+}
+
+public sealed class FreshInstallLayoutPrivateReleaseTests
+{
+    [PrerequisiteFact]
+    public void OssExportScript_ScrubsLocalTickersWithoutSeedingTickersJson()
+    {
+        string scriptPath = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(
+            ".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+        string script = File.ReadAllText(scriptPath);
+        Assert.Contains("tickers.example.json", script, StringComparison.Ordinal);
+        Assert.Contains("Remove-Item -Path $TickersJsonPath -Force", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Copy-Item -Path $TickersExamplePath -Destination $TickersJsonPath", script, StringComparison.Ordinal);
     }
 }

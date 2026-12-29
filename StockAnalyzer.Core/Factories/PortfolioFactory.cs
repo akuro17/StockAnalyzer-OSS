@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Watchlist;
@@ -67,12 +68,15 @@ public static class PortfolioFactory
                       a.FullName.StartsWith("StockAnalyzer.Avalonia.Tests", StringComparison.OrdinalIgnoreCase)));
     }
 
+    private static decimal ResolveInitialCash(decimal? initialCash) =>
+        initialCash ?? (IsTestEnvironment() ? 100000m : 0m);
+
     public static async Task<Portfolio> CreateFromProfileAsync(
         WatchlistProfile profile,
         IMarketDataProvider marketDataProvider,
         decimal? initialCash = null)
     {
-        decimal actualCash = initialCash ?? (IsTestEnvironment() ? 100000m : 0m);
+        decimal actualCash = ResolveInitialCash(initialCash);
         if (profile == null) throw new ArgumentNullException(nameof(profile));
         if (marketDataProvider == null) throw new ArgumentNullException(nameof(marketDataProvider));
 
@@ -89,7 +93,7 @@ public static class PortfolioFactory
         IMarketDataProvider marketDataProvider,
         decimal? initialCash = null)
     {
-        decimal actualCash = initialCash ?? (IsTestEnvironment() ? 100000m : 0m);
+        decimal actualCash = ResolveInitialCash(initialCash);
         if (profiles == null) return Empty;
         if (marketDataProvider == null) throw new ArgumentNullException(nameof(marketDataProvider));
 
@@ -120,19 +124,58 @@ public static class PortfolioFactory
             // Fallback: Keep empty dictionary and price falls back to 0
         }
 
+        return BuildPositions(actualCash, GroupItems(profileList), prices, requirePrices: false, default);
+    }
+
+    /// <summary>Values the complete selection, or fails without returning a partial portfolio.</summary>
+    public static async Task<Portfolio> CreateFromProfilesStrictAsync(
+        IEnumerable<WatchlistProfile> profiles, IMarketDataProvider marketDataProvider,
+        decimal? initialCash = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (profiles == null) return Empty;
+        ArgumentNullException.ThrowIfNull(marketDataProvider);
+        var selected = profiles.Where(p => p != null).ToList();
+        if (selected.Count == 0) return Empty;
+
+        var groups = GroupItems(selected).ToList();
+        var required = groups.Select(g => g.Key).Where(RequiresProfilePrice).ToArray();
+        IReadOnlyDictionary<string, decimal> prices = ImmutableDictionary<string, decimal>.Empty;
+        if (required.Length != 0)
+        {
+            prices = await marketDataProvider.GetLatestPricesAsync(required).WaitAsync(cancellationToken)
+                ?? throw new InvalidOperationException("Required portfolio prices are unavailable.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return BuildPositions(ResolveInitialCash(initialCash), groups, prices, requirePrices: true, cancellationToken);
+    }
+
+    private static bool RequiresProfilePrice(string ticker) => !MockPositionData.ContainsKey(ticker);
+
+    internal static bool HasRequiredProfilePrices(Portfolio strictPortfolio, IReadOnlyDictionary<string, decimal>? prices)
+    {
+        foreach (var position in strictPortfolio.Positions)
+        {
+            if (RequiresProfilePrice(position.Key) && (prices == null || !prices.TryGetValue(position.Key, out _)))
+                return false;
+        }
+        return true;
+    }
+
+    private static IEnumerable<IGrouping<string, WatchlistItem>> GroupItems(IEnumerable<WatchlistProfile> profiles) =>
+        profiles.SelectMany(p => p.Items ?? Enumerable.Empty<WatchlistItem>())
+            .Where(i => !string.IsNullOrWhiteSpace(i.Ticker))
+            .GroupBy(i => i.Ticker.ToUpperInvariant());
+
+    private static Portfolio BuildPositions(decimal actualCash, IEnumerable<IGrouping<string, WatchlistItem>> groupedItems,
+        IReadOnlyDictionary<string, decimal> prices, bool requirePrices, CancellationToken cancellationToken)
+    {
         var positionsDict = new Dictionary<string, Position>();
         decimal totalInvested = 0m;
 
-        // Group items across all profiles to calculate total quantities and weighted averages
-        var allItems = profileList
-            .SelectMany(p => p.Items ?? Enumerable.Empty<WatchlistItem>())
-            .Where(i => !string.IsNullOrWhiteSpace(i.Ticker))
-            .ToList();
-
-        var groupedItems = allItems.GroupBy(i => i.Ticker.ToUpperInvariant());
-
         foreach (var group in groupedItems)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var ticker = group.Key;
             decimal totalQty = 0m;
             decimal totalCostBasis = 0m;
@@ -153,6 +196,10 @@ public static class PortfolioFactory
                     {
                         cost = price;
                     }
+                    else if (requirePrices)
+                    {
+                        throw new InvalidOperationException("A required portfolio price is missing.");
+                    }
                 }
 
                 totalQty += qty;
@@ -167,6 +214,7 @@ public static class PortfolioFactory
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         decimal cashBalance = actualCash - totalInvested;
         if (cashBalance < 0)
         {

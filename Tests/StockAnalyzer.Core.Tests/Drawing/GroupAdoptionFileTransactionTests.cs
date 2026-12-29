@@ -11,6 +11,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Drawing;
 
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class GroupAdoptionFileTransactionTests
 {
     private const string Prefix="SA-GROUP-TXTEST-";

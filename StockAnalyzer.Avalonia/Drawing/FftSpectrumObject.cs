@@ -15,7 +15,7 @@ namespace StockAnalyzer.Avalonia.Drawing;
 /// A 2-point range drawing tool that performs FFT spectral analysis on candles within
 /// the selected time range and displays a frequency/period power bar graph within the bounding box.
 /// </summary>
-public class FftSpectrumObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class FftSpectrumObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

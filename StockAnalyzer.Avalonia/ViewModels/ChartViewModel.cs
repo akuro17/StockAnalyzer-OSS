@@ -47,6 +47,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private CancellationTokenSource? _relLineSearchCts;
     private readonly Microsoft.Extensions.Logging.ILogger<ChartViewModel>? _logger;
     private readonly IDataService _dataService;
+    private readonly Core.Services.IOhlcQuarantineStore? _quarantineStore;
     private readonly ITimeFrameManager? _timeFrameManager;
     private readonly IChartStrategyFactory? _strategyFactory; // Injected Factory
     private readonly IStockAnalyzerSettings? _settings; // Added settings
@@ -1047,6 +1048,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         ResetAllPanelYScales();
         LastCrosshairAnchor = null;
         if (!_applyingRlReplay) ClearRlPresentation();
+        HasOhlcWarning = false;
+        OhlcWarningText = string.Empty;
         if (string.IsNullOrEmpty(value)) return;
         _predictionRequestId++;
         CurrentPrediction = null;
@@ -1201,6 +1204,19 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
     [ObservableProperty]
     private bool _hasIndicatorSoftWarning;
+
+    [ObservableProperty]
+    private string _ohlcWarningText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasOhlcWarning;
+
+    [RelayCommand]
+    private void DismissOhlcWarning()
+    {
+        OhlcWarningText = string.Empty;
+        HasOhlcWarning = false;
+    }
 
     [RelayCommand]
     private void CancelIndicatorCalculation()
@@ -4017,8 +4033,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
 
 
-    public ChartViewModel(IDataService dataService, IDialogService dialogService, IChartStrategyFactory strategyFactory, IStockAnalyzerSettings settings, ITimeFrameManager timeFrameManager, Core.Services.MarketStructureService marketStructureService, Core.Theme.IThemeManager themeManager, Core.Services.IChartSettingsManager chartSettingsManager, Core.Services.IDispatcherService dispatcherService, Core.Services.IPredictionService? predictionService, Core.Services.Analysis.IAnalysisPipelineService analysisPipelineService, Core.Services.IMarketDataProvider? marketDataProvider = null, Core.Services.IPythonService? pythonService = null, Core.Services.IComparisonDataAligner? comparisonDataAligner = null, IMessenger? messenger = null, Services.Drawing.IChartDrawingRepository? drawingRepository = null, Microsoft.Extensions.Logging.ILogger<ChartViewModel>? logger = null, ISpiralAnalysisDataSource? spiralAnalysisDataSource = null, ISeasonalityChartDataSource? seasonalityChartDataSource = null, Services.Drawing.DrawingDocumentSessionStore? sessionStore = null, Core.Services.IModelAnalysisService? modelAnalysisService = null, Core.Services.IPredictionLogService? predictionLog = null, TimeProvider? timeProvider = null, Services.IMonitoringWorkOwner? monitoringWork = null, Services.IAttestedMonitoringRefresher? attestedMonitoring = null, Core.Services.IAttentionService? attentionService = null, Core.Services.IEnsembleAttentionService? ensembleAttentionService = null, Core.Services.IEnsembleSettingsManager? ensembleSettings = null, Core.Models.Indicators.IIndicatorFactory? indicatorFactory = null, Lazy<Services.IUniverseSuggestionProvider>? universeSuggestionProvider = null, Core.Services.IPerformanceProfileService? performanceProfileService = null)
+    public ChartViewModel(IDataService dataService, IDialogService dialogService, IChartStrategyFactory strategyFactory, IStockAnalyzerSettings settings, ITimeFrameManager timeFrameManager, Core.Services.MarketStructureService marketStructureService, Core.Theme.IThemeManager themeManager, Core.Services.IChartSettingsManager chartSettingsManager, Core.Services.IDispatcherService dispatcherService, Core.Services.IPredictionService? predictionService, Core.Services.Analysis.IAnalysisPipelineService analysisPipelineService, Core.Services.IMarketDataProvider? marketDataProvider = null, Core.Services.IPythonService? pythonService = null, Core.Services.IComparisonDataAligner? comparisonDataAligner = null, IMessenger? messenger = null, Services.Drawing.IChartDrawingRepository? drawingRepository = null, Microsoft.Extensions.Logging.ILogger<ChartViewModel>? logger = null, ISpiralAnalysisDataSource? spiralAnalysisDataSource = null, ISeasonalityChartDataSource? seasonalityChartDataSource = null, Services.Drawing.DrawingDocumentSessionStore? sessionStore = null, Core.Services.IModelAnalysisService? modelAnalysisService = null, Core.Services.IPredictionLogService? predictionLog = null, TimeProvider? timeProvider = null, Services.IMonitoringWorkOwner? monitoringWork = null, Services.IAttestedMonitoringRefresher? attestedMonitoring = null, Core.Services.IAttentionService? attentionService = null, Core.Services.IEnsembleAttentionService? ensembleAttentionService = null, Core.Services.IEnsembleSettingsManager? ensembleSettings = null, Core.Models.Indicators.IIndicatorFactory? indicatorFactory = null, Lazy<Services.IUniverseSuggestionProvider>? universeSuggestionProvider = null, Core.Services.IPerformanceProfileService? performanceProfileService = null, Core.Services.IOhlcQuarantineStore? quarantineStore = null)
     {
+        _quarantineStore = quarantineStore;
         ObjectManager.ReserveAdoptionHost=ReserveDrawingAdoption;
         ObjectManager.ReserveGroupHost=key=>ReserveDrawingAdoption(key,true);
         ObjectManager.ReportGroupRefusal=message=>{_ = dialogService.ShowAlertAsync(Services.LocalizationManager.Instance["Objects_AI_Title"],message);};
@@ -4577,7 +4594,16 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
 
             // No symbol (empty Chart:DefaultSymbol on first launch, before the user enters one):
             // there is nothing to fetch, and drawings/cache are keyed by symbol, so skip the whole load.
-            if (string.IsNullOrWhiteSpace(Symbol)) return;
+            if (string.IsNullOrWhiteSpace(Symbol))
+            {
+                _dispatcherService.Post(static vm =>
+                {
+                    if (vm._isDisposed || !string.IsNullOrWhiteSpace(vm.Symbol)) return;
+                    vm.HasOhlcWarning = false;
+                    vm.OhlcWarningText = string.Empty;
+                }, this);
+                return;
+            }
 
             IsLoading = true;
 
@@ -4720,6 +4746,38 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 newCandles[i] = new CoreCandleData(c.Time, c.Open, c.High, c.Low, c.Close, (long)c.Volume);
             }
 
+            string? ohlcWarning = null;
+            if (_quarantineStore is not null)
+            {
+                try
+                {
+                    Core.Services.OhlcQuarantineStatus qStatus = await _quarantineStore.EvaluateSymbolAsync(sourceSymbol, token).ConfigureAwait(false);
+                    if (qStatus.IsQuarantined && qStatus.Entry is { } entry)
+                    {
+                        string qTemplate = Services.LocalizationManager.Instance["Chart_OhlcQuarantineWarning_Format"]
+                            ?? "OHLCV warning ({0}): {1} invalid bar(s), {2} non-monotonic timestamp(s) (first: {3}). Re-fetch data before evaluation.";
+                        ohlcWarning = string.Format(System.Globalization.CultureInfo.CurrentCulture, qTemplate,
+                            entry.Symbol, entry.InvalidBarCount, entry.NonMonotonicBarCount, entry.FirstInvalidDate ?? "-");
+                    }
+                }
+                catch (Core.Services.QuarantineManifestCorruptException ex)
+                {
+                    ohlcWarning = ex.Message;
+                }
+            }
+
+            if (ohlcWarning is null && data.Count > 0)
+            {
+                CandleInvariant.CandleSeriesDiagnostics diag = CandleInvariant.DiagnoseSeries(sourceSymbol, data);
+                if (diag.HasIssues)
+                {
+                    string wTemplate = Services.LocalizationManager.Instance["Chart_OhlcQuarantineWarning_Format"]
+                        ?? "OHLCV warning ({0}): {1} invalid bar(s), {2} non-monotonic timestamp(s) (first: {3}). Re-fetch data before evaluation.";
+                    ohlcWarning = string.Format(System.Globalization.CultureInfo.CurrentCulture, wTemplate,
+                        sourceSymbol, diag.InvalidBarCount, diag.NonMonotonicBarCount, diag.FirstInvalidTimestamp?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "-");
+                }
+            }
+
             // The rendered/scrollable range always stays exactly MaxCandleCount bars (never shows
             // extra candles); any surplus leading bars (fewer than requested if the data source has
             // less history, e.g. a recent IPO) are kept only for indicator warm-up input.
@@ -4733,11 +4791,14 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             var predictionSymbol = sourceSymbol;
             var predictionTimeframe = sourceTimeframe;
             dispatcher.Post<(ChartViewModel vm, CoreCandleData[] candles, CoreCandleData[]? extendedCandles, int extraLookback,
-                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, DateTime? cutoff, CancellationToken token)>(static (state) =>
+                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, DateTime? cutoff, string? ohlcWarning, CancellationToken token)>(static (state) =>
             {
-                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, cutoff, loadToken) = state;
+                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, cutoff, ohlcWarningText, loadToken) = state;
                 if (vm._isDisposed || loadToken.IsCancellationRequested || vm.Symbol != symbol
                     || vm.SelectedTimeFrame != timeframe) return;
+
+                vm.OhlcWarningText = ohlcWarningText ?? string.Empty;
+                vm.HasOhlcWarning = !string.IsNullOrEmpty(ohlcWarningText);
 
                 // Clear stale indicators immediately to prevent ghosting, and BEFORE the candles are published: the change notification of Candles rebuilds the snapshot, and the
                 // future offset of the chart is derived from the length of the indicator series against the candle count, which is meaningless for the results of the previous symbol.
@@ -4797,7 +4858,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     vm.CalculateComparisonDataAsync();
                 }
             }, (this, renderedCandles, extendedCandlesForCalc, actualExtraLookback,
-                 predictionSymbol, predictionTimeframe, tf, sourceProvider, batch?.LastSourceDailyTimestamp, token));
+                 predictionSymbol, predictionTimeframe, tf, sourceProvider, batch?.LastSourceDailyTimestamp, ohlcWarning, token));
         }
         catch (OperationCanceledException)
         {
@@ -4806,6 +4867,13 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Failed to load data for symbol {Symbol}", Symbol);
+            _dispatcherService?.Post(static state =>
+            {
+                var (vm, loadToken) = state;
+                if (vm._isDisposed || loadToken.IsCancellationRequested) return;
+                vm.HasOhlcWarning = false;
+                vm.OhlcWarningText = string.Empty;
+            }, (this, token));
         }
         finally
         {

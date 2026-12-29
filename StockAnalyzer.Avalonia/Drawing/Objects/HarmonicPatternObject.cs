@@ -17,7 +17,7 @@ namespace StockAnalyzer.Avalonia.Drawing.Objects;
 /// Represents a user-drawn region on the chart to scan for harmonic patterns.
 /// Stores the start/end bounds and the cached detection results.
 /// </summary>
-public class HarmonicPatternObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class HarmonicPatternObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

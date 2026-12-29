@@ -1230,17 +1230,32 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
 
         try
         {
-            await _userDefaultService.SaveUserDefaultAsync(userDefault);
+            if (_userDefaultService is IndicatorUserDefaultService store)
+            {
+                if (!await store.SaveIfKnownAsync(userDefault)) return;
+            }
+            else await _userDefaultService.SaveUserDefaultAsync(userDefault);
         }
         catch (InvalidOperationException ex) when (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex))
         {
             NotifyUserDefaultConflict(ex);
             return;
         }
+        catch (Exception ex)
+        {
+            NotifyUserDefaultFailure(ex);
+            return;
+        }
         _userDefaultSettingsCache[item.Type] = userDefault;
 
         var msg = LocalizationManager.Instance["Msg_SavedAsDefault"] ?? "saved as default setting";
         ToastService.ShowNotification($"{userDefault.DisplayName} {msg}");
+    }
+
+    private void NotifyUserDefaultFailure(Exception error)
+    {
+        _logger.LogError(error, "Could not change indicator defaults.");
+        ToastService.ShowNotification(LocalizationManager.Instance["Msg_IndicatorDefaultOperationFailed"]);
     }
 
     private void NotifyUserDefaultConflict(InvalidOperationException error)
@@ -1450,11 +1465,20 @@ public partial class IndicatorSettingsDialogViewModel : ViewModelBase, IRecipien
             var editor = SelectedLibraryIndicatorSettings;
             try
             {
-                await _userDefaultService.ResetToSystemDefaultAsync(item.Type);
+                if (_userDefaultService is IndicatorUserDefaultService store)
+                {
+                    if (!await store.ResetIfPresentAsync(item.Type)) return;
+                }
+                else await _userDefaultService.ResetToSystemDefaultAsync(item.Type);
             }
             catch (InvalidOperationException ex) when (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex))
             {
                 NotifyUserDefaultConflict(ex);
+                return;
+            }
+            catch (Exception ex)
+            {
+                NotifyUserDefaultFailure(ex);
                 return;
             }
             _userDefaultSettingsCache.Remove(item.Type);

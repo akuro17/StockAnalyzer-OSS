@@ -36,6 +36,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     private readonly string? _tickerListPath;
     private readonly ResiliencePipeline _resiliencePipeline;
     private readonly Search.IMetadataSearchSnapshotInvalidator? _metadataSearchSnapshotInvalidator;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     // Low-allocation cache for ticker metadata (Sector/Industry) with TTL
     private readonly ConcurrentDictionary<string, (TickerMetadata Meta, DateTime Timestamp)> _metadataCache = new(StringComparer.OrdinalIgnoreCase);
@@ -290,12 +291,14 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         IOptions<MarketDataSettings> settings,
         ILogger<ParquetMarketDataProvider>? logger = null,
         Common.IDataStorageState? dataStorageState = null,
-        Search.IMetadataSearchSnapshotInvalidator? metadataSearchSnapshotInvalidator = null)
+        Search.IMetadataSearchSnapshotInvalidator? metadataSearchSnapshotInvalidator = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _dbManager = dbManager;
         _pythonService = pythonService;
         _logger = logger ?? NullLogger<ParquetMarketDataProvider>.Instance;
         _metadataSearchSnapshotInvalidator = metadataSearchSnapshotInvalidator;
+        _quarantineStore = quarantineStore;
 
         // Fail-Fast: Validate settings immediately
         settings.Value.Validate();
@@ -748,9 +751,10 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         var cutoff = cutoffDate.Date;
         var tempPath = filePath + ".tmp";
 
+        int deletedRows;
         using (await _dbManager.AcquireLockAsync("DeleteTickerDataFromDate"))
         {
-            return await _resiliencePipeline.ExecuteAsync(async ct =>
+            deletedRows = await _resiliencePipeline.ExecuteAsync(async ct =>
             {
                 var connection = _dbManager.GetConnection();
                 if (connection is not DbConnection dbConnection)
@@ -808,6 +812,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 return deletedCount;
             }, CancellationToken.None);
         }
+
+        if (deletedRows > 0 && _quarantineStore is not null)
+        {
+            await _quarantineStore.ReconcileSymbolAsync(symbol, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return deletedRows;
     }
 
     public async Task<int> DeleteLatestTickerDataAsync(string symbol, int count)

@@ -127,6 +127,12 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
             _computedStart = t1 < t2 ? t1 : t2;
             _computedEnd = t1 < t2 ? t2 : t1;
 
+            if (TryRecalculateSpecialRange(candles, _computedStart, _computedEnd, maxExecutionOps, out bool ready))
+            {
+                _isComputed = ready;
+                return;
+            }
+
             if (DrawingRangeBars.TryFind(candles, _computedStart, _computedEnd, out int first, out int last))
             {
                 ComputeRange(candles, first, last, maxExecutionOps);
@@ -140,12 +146,27 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
         }
     }
 
+    /// <summary>Optional in-assembly range policy, before the legacy binary search. Caller holds SyncRoot.</summary>
+    private protected virtual bool TryRecalculateSpecialRange(IReadOnlyList<CoreCandleData> candles, DateTime start,
+        DateTime end, int? maxExecutionOps, out bool ready)
+    {
+        ready = false;
+        return false;
+    }
+
     /// <summary>Calculates and caches the result for the bars <paramref name="firstIndex"/> .. <paramref name="lastIndex"/> (inside <see cref="SyncRoot"/>). Not called for a range without a bar.</summary>
     protected abstract void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex);
 
     /// <summary>Optional budget-aware range computation; defaults to <see cref="ComputeRange(IReadOnlyList{CoreCandleData}, int, int)"/>.</summary>
     protected virtual void ComputeRange(IReadOnlyList<CoreCandleData> candles, int firstIndex, int lastIndex, int? maxExecutionOps)
         => ComputeRange(candles, firstIndex, lastIndex);
+
+    /// <summary>Invalidates a computed result after a subclass parameter changes. Caller holds <see cref="SyncRoot"/>.</summary>
+    protected void InvalidateComputedResult()
+    {
+        _isComputed = false;
+        ClearResult();
+    }
 
     /// <summary>Drops the cached result (inside <see cref="SyncRoot"/>).</summary>
     protected abstract void ClearResult();
@@ -160,6 +181,9 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
     protected virtual void DisposeNativeResources()
     {
     }
+
+    /// <summary>When false, suppresses the base translucent band fill between the two vertical boundary guides.</summary>
+    protected virtual bool DrawRangeBandFill => true;
 
     /// <summary>True when the screen point hits the drawn result (beside the two range edges, which the base always tests). No native object is created.</summary>
     protected virtual bool HitTestResult(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance) => false;
@@ -187,8 +211,11 @@ public abstract class RangeAnalysisObjectBase : IChartObject, IDisposable, IDraw
             SKRect clip = canvas.LocalClipBounds;
             SKColor color = SkiaColor;
 
-            _bandPaint.Color = color.WithAlpha(RangeBandAlpha);
-            canvas.DrawRect(new SKRect(left, clip.Top, right, clip.Bottom), _bandPaint);
+            if (DrawRangeBandFill)
+            {
+                _bandPaint.Color = color.WithAlpha(RangeBandAlpha);
+                canvas.DrawRect(new SKRect(left, clip.Top, right, clip.Bottom), _bandPaint);
+            }
 
             _edgePaint.Color = color.WithAlpha(EdgeAlpha);
             _edgePaint.StrokeWidth = (float)Thickness;

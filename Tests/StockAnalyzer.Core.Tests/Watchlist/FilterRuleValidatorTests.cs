@@ -156,12 +156,15 @@ public sealed class FilterRuleValidatorTests
     }
 
     [Fact]
-    public void AnUnknownOperatorIsSilentInTheEvaluator_WhichIsWhyTheValidatorExists()
+    public void AnUnknownOrEmptyOperatorFailsClosedInTheEvaluator()
     {
-        // The evaluator never fails on a bad operator: numeric -> no match, text -> "contains", tag -> "contains tag".
-        Assert.Equal("FFF", Vector("Close", "BOGUS", "50", "100", "150"));
-        Assert.Equal(TextVectors["Contains"], Vector("Sector", "BOGUS", "Tech", "Technology", "Energy"));
-        Assert.Equal(TagVectors["Contains"], Vector("Tag", "BOGUS", "AI", "AI, Cloud", "Oil"));
+        // The evaluator fails closed on unknown, empty, and whitespace operators across numeric, text, and tag fields.
+        foreach (string badOp in new[] { "BOGUS", "", "   " })
+        {
+            Assert.Equal("FFF", Vector("Close", badOp, "50", "100", "150"));
+            Assert.Equal("FFF", Vector("Sector", badOp, "Tech", "Technology", "Energy"));
+            Assert.Equal("FFF", Vector("Tag", badOp, "AI", "AI, Cloud", "Oil"));
+        }
     }
 
     // ---- field kind -------------------------------------------------------------------------------------------------------------------------

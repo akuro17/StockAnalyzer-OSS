@@ -12,7 +12,7 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.Drawing.Objects;
 
-public class SsaAnomalyHighlightObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class SsaAnomalyHighlightObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

@@ -9,12 +9,14 @@ namespace StockAnalyzer.Avalonia.Drawing.Renderers;
 
 public class KalmanFilterProjectionRenderer
 {
-    private static readonly SKPathEffect BoundaryDashEffect = SKPathEffect.CreateDash(new float[] { 3, 3 }, 0);
-    private static readonly SKPathEffect ProjectedPathDashEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0);
+    [ThreadStatic] private static ScopedRenderScratch? t_scratch;
 
     public void Render(SKCanvas canvas, IChartObject obj, ICoordinateTransform transform, bool isSelected)
     {
         if (obj is not KalmanFilterProjectionObject kalmanObj || kalmanObj.Points.Count < 2) return;
+
+        using var scratchLease = ScopedRenderScratch.Rent(canvas, ref t_scratch);
+        var scratch = scratchLease.Value;
 
         var p1 = transform.ChartToScreen(kalmanObj.Points[0]);
         var p2 = transform.ChartToScreen(kalmanObj.Points[1]);
@@ -29,25 +31,21 @@ public class KalmanFilterProjectionRenderer
 
         // 1. Draw Selection Range Background Band
         var bandRect = new SKRect(left, clip.Top, right, clip.Bottom);
-        using (var bgPaint = new SKPaint
         {
-            Color = kalmanObj.SkiaFillColor.WithAlpha((byte)(255 * kalmanObj.FillOpacity / 100.0)),
-            Style = SKPaintStyle.Fill,
-            IsAntialias = true
-        })
-        {
+            var bgPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Fill);
+            bgPaint.Color = kalmanObj.SkiaFillColor.WithAlpha((byte)(255 * kalmanObj.FillOpacity / 100.0));
+            bgPaint.Style = SKPaintStyle.Fill;
+            bgPaint.IsAntialias = true;
             canvas.DrawRect(bandRect, bgPaint);
         }
 
         // 2. Draw Vertical Lines at Start (x1) and End (x2)
-        using (var linePaint = new SKPaint
         {
-            Color = isSelected ? activeColor : activeColor.WithAlpha(180),
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = isSelected ? (float)kalmanObj.Thickness + 1 : (float)kalmanObj.Thickness,
-            IsAntialias = false
-        })
-        {
+            var linePaint = scratch.Paint(ScopedRenderScratch.PaintRole.Stroke);
+            linePaint.Color = isSelected ? activeColor : activeColor.WithAlpha(180);
+            linePaint.Style = SKPaintStyle.Stroke;
+            linePaint.StrokeWidth = isSelected ? (float)kalmanObj.Thickness + 1 : (float)kalmanObj.Thickness;
+            linePaint.IsAntialias = false;
             canvas.DrawLine(x1, clip.Top, x1, clip.Bottom, linePaint);
             canvas.DrawLine(x2, clip.Top, x2, clip.Bottom, linePaint);
         }
@@ -66,7 +64,7 @@ public class KalmanFilterProjectionRenderer
             kalmanObj.LowerBandPath != null && kalmanObj.LowerBandPath.Count > 1)
         {
             // Filled fan area
-            using var bandPath = new SKPath();
+            var bandPath = scratch.Path(ScopedRenderScratch.PathRole.Band);
             var firstUpper = kalmanObj.UpperBandPath[0];
             var startScreen = transform.ChartToScreen(new ChartPoint(new DateTime((long)firstUpper.X), (decimal)firstUpper.Y));
             bandPath.MoveTo((float)startScreen.X, (float)startScreen.Y);
@@ -86,27 +84,23 @@ public class KalmanFilterProjectionRenderer
             }
             bandPath.Close();
 
-            using (var bandFillPaint = new SKPaint
             {
-                Color = kalmanObj.SkiaFillColor.WithAlpha((byte)(255 * kalmanObj.FillOpacity / 100.0)),
-                Style = SKPaintStyle.Fill,
-                IsAntialias = true
-            })
-            {
+                var bandFillPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Fill);
+                bandFillPaint.Color = kalmanObj.SkiaFillColor.WithAlpha((byte)(255 * kalmanObj.FillOpacity / 100.0));
+                bandFillPaint.Style = SKPaintStyle.Fill;
+                bandFillPaint.IsAntialias = true;
                 canvas.DrawPath(bandPath, bandFillPaint);
             }
 
             // Upper & Lower boundary dashed lines
-            using var boundaryPaint = new SKPaint
-            {
-                Color = activeColor.WithAlpha(160),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = (float)Math.Max(1.0, kalmanObj.Thickness * 0.75),
-                IsAntialias = true,
-                PathEffect = BoundaryDashEffect
-            };
+            var boundaryPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Dash);
+            boundaryPaint.Color = activeColor.WithAlpha(160);
+            boundaryPaint.Style = SKPaintStyle.Stroke;
+            boundaryPaint.StrokeWidth = (float)Math.Max(1.0, kalmanObj.Thickness * 0.75);
+            boundaryPaint.IsAntialias = true;
+            boundaryPaint.PathEffect = scratch.Dash(3f);
 
-            using var upperPath = new SKPath();
+            var upperPath = scratch.Path(ScopedRenderScratch.PathRole.Upper);
             upperPath.MoveTo((float)startScreen.X, (float)startScreen.Y);
             for (int i = 1; i < kalmanObj.UpperBandPath.Count; i++)
             {
@@ -118,7 +112,7 @@ public class KalmanFilterProjectionRenderer
 
             var firstLower = kalmanObj.LowerBandPath[0];
             var lowerStartScreen = transform.ChartToScreen(new ChartPoint(new DateTime((long)firstLower.X), (decimal)firstLower.Y));
-            using var lowerPath = new SKPath();
+            var lowerPath = scratch.Path(ScopedRenderScratch.PathRole.Lower);
             lowerPath.MoveTo((float)lowerStartScreen.X, (float)lowerStartScreen.Y);
             for (int i = 1; i < kalmanObj.LowerBandPath.Count; i++)
             {
@@ -132,16 +126,14 @@ public class KalmanFilterProjectionRenderer
         // 5. Draw Projected Path
         if (kalmanObj.ProjectedPath != null && kalmanObj.ProjectedPath.Count > 1)
         {
-            using var pathPaint = new SKPaint
-            {
-                Color = kalmanObj.SkiaColor,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = isSelected ? (float)kalmanObj.Thickness + 1.5f : (float)kalmanObj.Thickness + 0.5f,
-                IsAntialias = true,
-                PathEffect = ProjectedPathDashEffect
-            };
+            var pathPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Accent);
+            pathPaint.Color = kalmanObj.SkiaColor;
+            pathPaint.Style = SKPaintStyle.Stroke;
+            pathPaint.StrokeWidth = isSelected ? (float)kalmanObj.Thickness + 1.5f : (float)kalmanObj.Thickness + 0.5f;
+            pathPaint.IsAntialias = true;
+            pathPaint.PathEffect = scratch.Dash(5f);
 
-            using var path = new SKPath();
+            var path = scratch.Path(ScopedRenderScratch.PathRole.Projected);
             var firstVal = kalmanObj.ProjectedPath[0];
             var startScreen = transform.ChartToScreen(new ChartPoint(new DateTime((long)firstVal.X), (decimal)firstVal.Y));
             path.MoveTo((float)startScreen.X, (float)startScreen.Y);

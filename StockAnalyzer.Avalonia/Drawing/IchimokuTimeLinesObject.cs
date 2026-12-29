@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Avalonia.Drawing.Renderers;
 using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Core.Drawing.Values;
 using StockAnalyzer.Core.Models;
@@ -20,6 +21,8 @@ namespace StockAnalyzer.Avalonia.Drawing;
 /// </summary>
 public class IchimokuTimeLinesObject : IChartObject, IDrawingCalculatedValuesProvider
 {
+    [ThreadStatic] private static ScopedRenderScratch? t_scratch;
+
     // Canonical sequence derived by composite formulas:
     // Basic: 9 (Section 1), 17 (Section 2: 9+9-1), 26 (Period 1: 17+9)
     // Composite: 33 (17+17-1), 42 (26+17-1), 51 (26+26-1), 65 (33+33-1), 76 (26*3-2: Cycle 1 / Jun),
@@ -102,24 +105,23 @@ public class IchimokuTimeLinesObject : IChartObject, IDrawingCalculatedValuesPro
     {
         if (canvas == null || transform == null || Points.Count < 1) return;
 
+        using var scratchLease = ScopedRenderScratch.Rent(canvas, ref t_scratch);
+        var scratch = scratchLease.Value;
+
         var p1 = Points[0];
         var bounds = canvas.LocalClipBounds;
 
-        using var paint = new SKPaint
-        {
-            Color = SkiaColor,
-            StrokeWidth = (float)Thickness,
-            IsAntialias = true,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0),
-            Style = SKPaintStyle.Stroke
-        };
+        var paint = scratch.Paint(ScopedRenderScratch.PaintRole.Dash);
+        paint.Color = SkiaColor;
+        paint.StrokeWidth = (float)Thickness;
+        paint.IsAntialias = true;
+        paint.PathEffect = scratch.Dash(5f);
+        paint.Style = SKPaintStyle.Stroke;
 
-        using var textPaint = new SKPaint
-        {
-            Color = SkiaColor,
-            IsAntialias = true,
-            TextSize = DrawingThemeContext.DrawingFontSize
-        };
+        var textPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Text);
+        textPaint.Color = SkiaColor;
+        textPaint.IsAntialias = true;
+        textPaint.TextSize = DrawingThemeContext.DrawingFontSize;
 
         // Origin Bar (Day 1: inclusive start, offset = 0)
         float startX = (float)DrawingMath.GetScreenXFromOffsetDays(p1, 0, transform);

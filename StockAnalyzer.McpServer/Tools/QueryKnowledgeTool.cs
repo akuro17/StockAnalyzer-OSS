@@ -27,6 +27,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
     public const string ToolName = "sa_query_knowledge";
     private const string ResolveUnregisteredSymbolsArgument = "resolveUnregisteredSymbols";
     private const string DetailsArgument = "includeReachedEntityDetails";
+    private const string EntityDetailsArgument = "includeEntityRegistrationDetails";
     private const int DefaultLimit = 20;
     private const int MaxLimit = 100;
     private const int McpMaxHops = 3;
@@ -86,6 +87,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         .Integer(McpResultHandleStore.ResultLimitArgument, "Handle limit.", minimum: 1, maximum: _limits.MaxFilterEvaluationSymbols)
         .Boolean(ResolveUnregisteredSymbolsArgument, string.Empty)
         .Boolean(DetailsArgument, string.Empty)
+        .Boolean(EntityDetailsArgument, string.Empty)
         .String("symbol", "Symbol.")
         .String("entityId", "Entity ID.")
         .StringArray("relationTypes", "Rel types.", minItems: 1)
@@ -111,6 +113,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         JsonNode schema = JsonNode.Parse(inputSchema)!;
         schema["properties"]![ResolveUnregisteredSymbolsArgument]!.AsObject().Remove("description");
         schema["properties"]![DetailsArgument]!.AsObject().Remove("description");
+        schema["properties"]![EntityDetailsArgument]!.AsObject().Remove("description");
         return schema.ToJsonString();
     }
 
@@ -146,6 +149,15 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             showDetails = opt.GetBoolean();
             if (showDetails && mode != "relations")
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "Reached entity details require relations mode.", DetailsArgument);
+        }
+        bool showEntityDetails = false;
+        if (ToolArgs.HasNonNullProperty(arguments, EntityDetailsArgument, out var entityOpt))
+        {
+            if (entityOpt.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a boolean.", EntityDetailsArgument);
+            showEntityDetails = entityOpt.GetBoolean();
+            if (showEntityDetails && mode != "entities")
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Entity registration details require entities mode.", EntityDetailsArgument);
         }
         bool resolveUnregisteredSymbols = ToolArgs.Boolean(arguments, ResolveUnregisteredSymbolsArgument) ?? false;
         if (resolveUnregisteredSymbols && (mode != "relations"
@@ -199,7 +211,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
         if (mode == "entities")
         {
-            return await HandleEntitiesAsync(arguments, offset, limit, storeResult, cancellationToken).ConfigureAwait(false);
+            return await HandleEntitiesAsync(arguments, offset, limit, storeResult, showEntityDetails, cancellationToken).ConfigureAwait(false);
         }
 
         return await HandleRelationsAsync(arguments, offset, limit, asOf, layerScope, storeResult, inputHandle,
@@ -341,8 +353,13 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         int offset,
         int limit,
         bool storeResult,
+        bool showEntityDetails,
         CancellationToken cancellationToken)
     {
+        HashSet<string>? liveRegistered = showEntityDetails
+            ? await ReadRegisteredSymbolsAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+
         KnowledgeSnapshot snap = await _snapshotProvider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         if (snap.EntitiesStatus is KnowledgeStoreStatus.Corrupt or KnowledgeStoreStatus.UnsupportedVersion)
         {
@@ -364,8 +381,25 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             filtered.Add(e);
         }
 
+        int unregisteredEntityCount = 0;
+        int unresolvedEntityCount = 0;
+        if (showEntityDetails)
+        {
+            foreach (EntityDictionaryEntry e in filtered)
+            {
+                if (!TryCanonicalRegisteredShape(e.CanonicalSymbol, out string resolved))
+                {
+                    unresolvedEntityCount++;
+                }
+                else if (!liveRegistered!.Contains(resolved))
+                {
+                    unregisteredEntityCount++;
+                }
+            }
+        }
+
         McpResultHandleStore.PreparedPublication? pending = storeResult
-            ? await PrepareRegisteredSymbolsAsync(filtered.Where(e => e.IsRegistered).Select(e => e.CanonicalSymbol), cancellationToken).ConfigureAwait(false)
+            ? await PrepareRegisteredSymbolsAsync(filtered.Where(e => e.IsRegistered).Select(e => e.CanonicalSymbol), cancellationToken, liveRegistered).ConfigureAwait(false)
             : null;
         string? resultId = pending?.Entry.ResultId;
 
@@ -381,6 +415,11 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             writer.WriteNumber("limit", limit);
             writer.WriteNumber("returnedCount", page.Count);
             writer.WriteBoolean("hasMore", (long)offset + page.Count < filtered.Count);
+            if (showEntityDetails)
+            {
+                writer.WriteNumber("unregisteredEntityCount", unregisteredEntityCount);
+                writer.WriteNumber("unresolvedEntityCount", unresolvedEntityCount);
+            }
             if (resultId is not null) writer.WriteString(McpResultHandleStore.ResultIdKey, resultId);
 
             writer.WriteStartArray("items");
@@ -392,6 +431,15 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
                 writer.WriteString("canonicalName", item.CanonicalName);
                 writer.WriteBoolean("isRegistered", item.IsRegistered);
                 writer.WriteNumber("mentionCount", item.MentionCount);
+                if (showEntityDetails)
+                {
+                    string? resolved = TryCanonicalRegisteredShape(item.CanonicalSymbol, out string key) ? key : null;
+                    writer.WriteString("resolvedSymbol", resolved);
+                    writer.WriteBoolean("dictionaryIsRegistered", item.IsRegistered);
+                    if (resolved is not null) writer.WriteBoolean("isLiveRegistered", liveRegistered!.Contains(resolved));
+                    else writer.WriteNull("isLiveRegistered");
+                    writer.WriteString("unresolvedReason", resolved is null ? "no_valid_canonical_symbol" : null);
+                }
                 writer.WriteEndObject();
             }
 
@@ -743,10 +791,13 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
         }
     }
 
-    private async Task<McpResultHandleStore.PreparedPublication> PrepareRegisteredSymbolsAsync(IEnumerable<string?> candidates, CancellationToken cancellationToken)
+    private async Task<McpResultHandleStore.PreparedPublication> PrepareRegisteredSymbolsAsync(
+        IEnumerable<string?> candidates,
+        CancellationToken cancellationToken,
+        HashSet<string>? preloadedRegistered = null)
     {
         var symbols = new SortedSet<string>(StringComparer.Ordinal);
-        HashSet<string>? registered = null;
+        HashSet<string>? registered = preloadedRegistered;
         foreach (string? candidate in candidates)
         {
             if (TryCanonicalRegisteredShape(candidate, out string canonical))

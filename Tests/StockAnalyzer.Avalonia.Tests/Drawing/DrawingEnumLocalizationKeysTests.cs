@@ -114,15 +114,33 @@ public sealed class DrawingEnumLocalizationKeysTests
             .Concat(Enum.GetValues<DistributionDisplayStyle>().Select(m => $"Enum_{nameof(DistributionDisplayStyle)}_{m}"))
             .Concat(Enum.GetValues<DistributionBinningRule>().Select(m => $"Enum_{nameof(DistributionBinningRule)}_{m}"))
             .Concat(Enum.GetValues<ReferenceDistributionType>().Select(m => $"Enum_{nameof(ReferenceDistributionType)}_{m}"))
+            .Concat(Enum.GetValues<DistributionReferenceLineMode>().Select(m => $"Enum_{nameof(DistributionReferenceLineMode)}_{m}"))
+            .Concat(Enum.GetValues<StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement>().Select(m => $"Enum_{nameof(StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement)}_{m}"))
             .Concat(new[]
             {
                 "DrawTool_DistributionRange",
                 "Setting_Dist_HorizontalRequiresPrice",
+                "Category_General",
+                "Category_Specific",
+                "Category_Dist_PlotAndColors",
+                "Category_Dist_CardMetrics",
+                "Param_Dist_Section_MetricsAppearance",
+                "Param_Regime_Section_MetricsAppearance",
+                "Param_StatsPlacement",
+                "Param_StatsFontColor",
+                "Param_StatsBackgroundColor",
+                "Param_StatsColor_ResetDefault",
+                "Help_Dist_ReferenceLine",
+                "Help_Stats_Placement",
+                "Help_Stats_Colors",
+                "Help_Dist_MetricsDisplay",
                 "Param_DataMode",
                 "Param_DisplayStyle",
                 "Param_BinningRule",
                 "Param_FixedBinCount",
                 "Param_ReferenceDistribution",
+                "Param_ReferenceLineMode",
+                "StatsAdvanced",
                 "Param_OverrideStudentTDegreesOfFreedom",
                 "Param_StudentTDegreesOfFreedom",
                 "Param_GevShapeParameter",

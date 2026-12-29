@@ -17,18 +17,12 @@ public sealed class FormulaLinkRewriteTests
 {
     private const string PublishedLinkTarget = "](formula_code_reference_policy.md#x";
 
-    private static readonly Lazy<string> RepositoryRoot = new(TestRepositoryRoot.Find);
-
-    [Fact]
+    [PrerequisiteFact]
     public void ConvertOssDocText_RewritesTheFormulaLinksPerDestination_AndKeepsTheOtherRules()
     {
-        string? pwsh = FindPowerShell();
-        if (pwsh is null)
-        {
-            return; // xunit 2.5 has no dynamic skip: without pwsh there is nothing to run.
-        }
+        string helper = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(".agent", "skills", "_shared", "oss_doc_publication.ps1");
+        string pwsh = TestPrerequisites.EnsureExecutableOnPathOrSkip("pwsh", "PowerShell 7");
 
-        string helper = Path.Combine(RepositoryRoot.Value, ".agent", "skills", "_shared", "oss_doc_publication.ps1");
         string scriptDirectory = Path.Combine(Path.GetTempPath(), "sa_formula_publication_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scriptDirectory);
         try
@@ -91,20 +85,5 @@ public sealed class FormulaLinkRewriteTests
         {
             Directory.Delete(scriptDirectory, recursive: true);
         }
-    }
-
-    private static string? FindPowerShell()
-    {
-        string executable = OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh";
-        foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            string candidate = Path.Combine(directory.Trim('"'), executable);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
     }
 }

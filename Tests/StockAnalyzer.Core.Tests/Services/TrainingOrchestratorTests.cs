@@ -1089,6 +1089,7 @@ namespace StockAnalyzer.Core.Tests.Services
 {
     /// <summary>Fast rejection boundaries: no interpreter or training framework can be started by these fixtures.</summary>
     [Collection("ChildProcess")]
+    [Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
     public sealed class TrainingOrchestratorTestsFast
     {
         private static TrainingJobConfig Config() => new()

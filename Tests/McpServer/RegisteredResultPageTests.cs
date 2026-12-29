@@ -60,7 +60,7 @@ public sealed class RegisteredResultPageTests(ITestOutputHelper output)
             JsonElement toolsElement = doc.RootElement.GetProperty("result").GetProperty("tools");
             McpTestSupport.AssertDirectCatalogWithinBudget(wire, toolsElement, mode);
             Assert.All(rows, row => Assert.All(row.GetProperty("description").GetString()!, ch => Assert.True(ch < 128)));
-            Assert.Equal(new[] { "sa_get_candles", "sa_get_capabilities", "sa_get_pair_screening_results", "sa_list_tickers" },
+            Assert.Equal(new[] { "sa_get_candles", "sa_get_capabilities", "sa_get_pair_screening_results", "sa_list_tickers", "sa_project_price_path" },
                 rows.Where(row => row.TryGetProperty("outputSchema", out _))
                     .Select(row => row.GetProperty("name").GetString()));
         }

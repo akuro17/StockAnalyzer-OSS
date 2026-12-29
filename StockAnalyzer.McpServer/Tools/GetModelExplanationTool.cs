@@ -158,6 +158,11 @@ internal sealed class GetModelExplanationTool : IMcpTool
             return (null, ReasonTimeframeMismatch);
         }
 
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            await concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        }
+
         IReadOnlyList<CandleData> candles = asOf.HasValue
             ? await _gateway.GetCandlesUpToAsync(symbol, modelFrame.Frame, asOf.Value, MinimumCandlesForRegime, cancellationToken).ConfigureAwait(false)
             : await _gateway.GetCandlesAsync(symbol, modelFrame.Frame, MinimumCandlesForRegime, cancellationToken).ConfigureAwait(false);

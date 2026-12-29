@@ -18,7 +18,7 @@ namespace StockAnalyzer.Avalonia.Drawing.Objects;
 /// Represents a drawn Geometric Pattern (channel, flag, pennant, etc.).
 /// Holds the detected formations and renders them on the chart using the coordinate transform.
 /// </summary>
-public class GeometricPatternObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IMainVisibleStartTrackable
+public class GeometricPatternObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IMainVisibleStartTrackable, IIndependentStrokeAlpha
 {
     /// <summary>Maximum number of individual "Formation #rank" rows listed in the Data Window.</summary>
     public const int MaxListedFormations = 5;

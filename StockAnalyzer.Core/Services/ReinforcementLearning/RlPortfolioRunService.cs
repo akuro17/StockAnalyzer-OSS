@@ -79,10 +79,11 @@ public sealed class RlPortfolioService : IRlPortfolioService
     private readonly string? _dataRoot;
     private readonly RlLocalSourceFolders? _sourceFolders;
     private readonly TrainingResourceLimits _limits;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     /// <summary>Validates the settings against the frozen resource limits at construction: a hard-limit violation stops the application start instead of a later run.</summary>
     /// <param name="sourceFolders">The folders the panel is read from (preflight, start suggestion, capture); null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
-    public RlPortfolioService(RlPortfolioSettings settings, TrainingJobGate? gate = null, string? dataRoot = null, RlLocalSourceFolders? sourceFolders = null)
+    public RlPortfolioService(RlPortfolioSettings settings, TrainingJobGate? gate = null, string? dataRoot = null, RlLocalSourceFolders? sourceFolders = null, IOhlcQuarantineStore? quarantineStore = null)
     {
         _sourceFolders = sourceFolders;
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -90,6 +91,7 @@ public sealed class RlPortfolioService : IRlPortfolioService
         Warnings = RlPortfolioSettingsValidator.Validate(settings, _limits);
         _gate = gate ?? new TrainingJobGate();
         _dataRoot = dataRoot;
+        _quarantineStore = quarantineStore;
     }
 
     public RlPortfolioSettings Settings { get; }
@@ -105,10 +107,13 @@ public sealed class RlPortfolioService : IRlPortfolioService
         bool holdoutRequested, RlPanelEvaluationMode mode, RlPanelPartitionPlan? plan, CancellationToken cancellationToken)
         => PreflightAsync(symbols, start, endExclusive, holdoutRequested, mode, plan, null, cancellationToken);
 
-    public Task<PanelPreflight> PreflightAsync(System.Collections.Generic.IReadOnlyList<string> symbols, DateOnly start, DateOnly endExclusive,
+    public async Task<PanelPreflight> PreflightAsync(System.Collections.Generic.IReadOnlyList<string> symbols, DateOnly start, DateOnly endExclusive,
         bool holdoutRequested, RlPanelEvaluationMode mode, RlPanelPartitionPlan? plan, int? holdoutPercent, CancellationToken cancellationToken)
-        => RlPanelPreflightEvaluator.EvaluateAsync(symbols, start, endExclusive, holdoutRequested, mode, Settings.WithRunOverrides(holdoutPercent, null), _limits,
-            cancellationToken, ResolvePlan(mode, plan), _sourceFolders);
+    {
+        await EnsureSymbolsNotQuarantinedAsync(symbols, cancellationToken).ConfigureAwait(false);
+        return await RlPanelPreflightEvaluator.EvaluateAsync(symbols, start, endExclusive, holdoutRequested, mode, Settings.WithRunOverrides(holdoutPercent, null), _limits,
+            cancellationToken, ResolvePlan(mode, plan), _sourceFolders).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// The single owner of the partition plan of a run: the plan of the request, else the plan of the settings, for the short-history evaluation only.
@@ -132,7 +137,10 @@ public sealed class RlPortfolioService : IRlPortfolioService
 
     public async Task<RlStartSuggestion?> SuggestStartAsync(System.Collections.Generic.IReadOnlyList<string> symbols, DateOnly endExclusive,
         RlPanelEvaluationMode mode, RlPanelPartitionPlan? plan, CancellationToken cancellationToken)
-        => await RlPanelPeriodAdvisor.SuggestAsync(symbols, endExclusive, mode, _limits, cancellationToken, ResolvePlan(mode, plan), _sourceFolders).ConfigureAwait(false);
+    {
+        await EnsureSymbolsNotQuarantinedAsync(symbols, cancellationToken).ConfigureAwait(false);
+        return await RlPanelPeriodAdvisor.SuggestAsync(symbols, endExclusive, mode, _limits, cancellationToken, ResolvePlan(mode, plan), _sourceFolders).ConfigureAwait(false);
+    }
 
     public async Task<RlPortfolioTrainingResult> RunAsync(RlPortfolioRunRequest request, IProgress<RlTrainingProgress>? progress,
         CancellationToken cancellationToken)
@@ -140,6 +148,10 @@ public sealed class RlPortfolioService : IRlPortfolioService
         ArgumentNullException.ThrowIfNull(request);
         if (!Enum.IsDefined(request.StorageMode))
             throw new ArgumentOutOfRangeException(nameof(request), "Invalid storage mode.");
+        if (request.PanelId is null)
+        {
+            await EnsureSymbolsNotQuarantinedAsync(request.Symbols, cancellationToken).ConfigureAwait(false);
+        }
         var plan = ResolvePlan(request.Mode, request.Plan);
         var settings = Settings.WithRunOverrides(request.HoldoutPercent, request.MaxWeightPercent);
         _ = RlPortfolioSettingsValidator.Validate(settings, _limits);
@@ -164,6 +176,18 @@ public sealed class RlPortfolioService : IRlPortfolioService
             // The runner rejected the base before any run folder existed, so the panel captured above for this very attempt is an orphan; the runner never deletes a panel it was handed.
             _ = outputStore.TryRemoveCapturedPanel(panelDirectory);
             throw;
+        }
+    }
+
+    private async Task EnsureSymbolsNotQuarantinedAsync(System.Collections.Generic.IReadOnlyList<string>? symbols, CancellationToken cancellationToken)
+    {
+        if (_quarantineStore is null || symbols is null) return;
+        foreach (string symbol in symbols)
+        {
+            if (!string.IsNullOrWhiteSpace(symbol))
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 }

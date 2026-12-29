@@ -39,6 +39,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
     private readonly int _crossTickerMaxGapBars;
     private readonly IPairTradingService? _pairTradingService;
     private readonly IMetadataSearchSnapshotProvider _metadataSearchSnapshotProvider;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public ReadOnlyStockAnalyzerGateway(
         IReadOnlyMarketDataSource marketData,
@@ -58,7 +59,8 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         TimeProvider? timeProvider = null,
         Microsoft.Extensions.Options.IOptions<Models.Settings.CrossTickerAlignmentSettings>? crossTickerAlignment = null,
         IPairTradingService? pairTradingService = null,
-        IMetadataSearchSnapshotProvider? metadataSearchSnapshotProvider = null)
+        IMetadataSearchSnapshotProvider? metadataSearchSnapshotProvider = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _crossTickerMaxGapBars = Models.Settings.CrossTickerAlignmentSettings.Resolve(crossTickerAlignment);
         _marketData = marketData ?? throw new ArgumentNullException(nameof(marketData));
@@ -78,6 +80,43 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         _timeProvider = timeProvider;
         _pairTradingService = pairTradingService;
         _metadataSearchSnapshotProvider = metadataSearchSnapshotProvider ?? new EmptyMetadataSearchSnapshotProvider();
+        _quarantineStore = quarantineStore;
+    }
+
+    internal Task<OhlcQuarantineStatus> EvaluateQuarantineAsync(string symbol, CancellationToken cancellationToken = default)
+        => _quarantineStore is not null
+            ? _quarantineStore.EvaluateSymbolAsync(symbol, cancellationToken)
+            : Task.FromResult(new OhlcQuarantineStatus(false, null, false));
+
+    internal async Task ThrowIfQuarantinedAsync(string symbol, CancellationToken cancellationToken = default)
+    {
+        if (_quarantineStore is null || string.IsNullOrWhiteSpace(symbol))
+        {
+            return;
+        }
+
+        if (SyntheticSymbolParser.TryParse(symbol, out SyntheticSymbolExpression expr))
+        {
+            if (!SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(symbol))
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(expr.LeftSymbol, cancellationToken).ConfigureAwait(false);
+                await _quarantineStore.ThrowIfQuarantinedAsync(expr.RightSymbol, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            (SymbolClassification classification, _) = await ResolveClassificationAsync(symbol, cancellationToken).ConfigureAwait(false);
+            if (classification.IsSynthetic && classification.ParsedExpression is { } parsed)
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(parsed.LeftSymbol, cancellationToken).ConfigureAwait(false);
+                await _quarantineStore.ThrowIfQuarantinedAsync(parsed.RightSymbol, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            await _quarantineStore.ThrowIfQuarantinedAsync(classification.CanonicalSymbol, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
     }
 
     public Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken cancellationToken = default)
@@ -363,7 +402,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
             if (candles.Count > 0)
             {
-                timeFrames.Add(BuildTimeFrameCoverage(tf, candles));
+                timeFrames.Add(BuildTimeFrameCoverage(canonical, tf, candles));
             }
         }
 
@@ -406,7 +445,7 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
 
             if (candles.Count > 0)
             {
-                synthTimeFrames.Add(BuildTimeFrameCoverage(tf, candles));
+                synthTimeFrames.Add(BuildTimeFrameCoverage(canonical, tf, candles));
             }
         }
 
@@ -424,30 +463,17 @@ public sealed class ReadOnlyStockAnalyzerGateway : IReadOnlyStockAnalyzerGateway
         };
     }
 
-    private static TimeFrameCoverage BuildTimeFrameCoverage(TimeFrame timeFrame, IReadOnlyList<CandleData> candles)
+    private static TimeFrameCoverage BuildTimeFrameCoverage(string symbol, TimeFrame timeFrame, IReadOnlyList<CandleData> candles)
     {
-        int invalidCount = 0;
-        DateTime? firstInvalid = null;
-        for (int i = 0; i < candles.Count; i++)
-        {
-            CandleData bar = candles[i];
-            if (!CandleInvariant.IsValidBar(bar))
-            {
-                if (firstInvalid is null || bar.Timestamp < firstInvalid.Value)
-                {
-                    firstInvalid = bar.Timestamp;
-                }
-
-                invalidCount++;
-            }
-        }
+        CandleInvariant.CandleSeriesDiagnostics diagnostics = CandleInvariant.DiagnoseSeries(symbol, candles);
+        DateTime? firstInvalid = diagnostics.InvalidBarCount > 0 ? diagnostics.FirstInvalidTimestamp : null;
 
         return new TimeFrameCoverage(
             timeFrame,
             candles.Count,
             candles[0].Timestamp,
             candles[^1].Timestamp,
-            invalidCount,
+            diagnostics.InvalidBarCount,
             firstInvalid);
     }
 

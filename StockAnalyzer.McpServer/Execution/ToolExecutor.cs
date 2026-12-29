@@ -760,6 +760,20 @@ internal sealed class ToolExecutor : IDisposable
                 message,
                 hint: "Retry in a moment."), effectiveFormat, effectiveMaxTokens);
         }
+        catch (StockAnalyzer.Core.Services.OhlcQuarantinedSymbolException error)
+        {
+            return Fail(outcome, new ToolException(
+                ToolErrorCodes.DataUnavailable,
+                error.Message,
+                hint: "Call sa_get_symbol_coverage to inspect invalidBarCount and firstInvalidBarDate, then re-fetch the symbol's historical data."), effectiveFormat, effectiveMaxTokens);
+        }
+        catch (StockAnalyzer.Core.Services.QuarantineManifestCorruptException error)
+        {
+            return Fail(outcome, new ToolException(
+                ToolErrorCodes.DataUnavailable,
+                error.Message,
+                hint: "Inspect or repair Data/Quarantine/ohlc_quarantine.json (fail-closed protection)."), effectiveFormat, effectiveMaxTokens);
+        }
         catch (ResourceBudgetExceededException error)
         {
             string message = string.IsNullOrWhiteSpace(error.Message)

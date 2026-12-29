@@ -45,14 +45,17 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
     private readonly RlPortfolioSettings _settings;
     private readonly RlLocalSourceFolders? _folders;
     private readonly RlEnvironmentProbe _environment;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     /// <param name="folders">The market-data folders the panel is read from; null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
     /// <param name="resolveInterpreter">Locates the trainer script and its interpreter; only a test replaces <see cref="RlWorkerProcess.ResolveInterpreter"/>.</param>
     public EphemeralPortfolioRlRunner(RlPortfolioSettings? settings = null, RlLocalSourceFolders? folders = null,
-        Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null)
+        Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _settings = settings ?? new RlPortfolioSettings();
         _folders = folders;
+        _quarantineStore = quarantineStore;
         _environment = new RlEnvironmentProbe(() =>
         {
             var (_, pythonRoot, python) = (resolveInterpreter ?? RlWorkerProcess.ResolveInterpreter)(RlPortfolioTrainingRunner.TrainerScript);
@@ -73,7 +76,7 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
         RlPanelEvaluationMode mode,
         CancellationToken cancellationToken)
     {
-        var service = new RlPortfolioService(_settings, sourceFolders: _folders);
+        var service = new RlPortfolioService(_settings, sourceFolders: _folders, quarantineStore: _quarantineStore);
         return service.PreflightAsync(symbols, start, endExclusive, holdoutRequested, mode, cancellationToken);
     }
 
@@ -83,7 +86,7 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
         RlPanelEvaluationMode mode,
         CancellationToken cancellationToken)
     {
-        var service = new RlPortfolioService(_settings, sourceFolders: _folders);
+        var service = new RlPortfolioService(_settings, sourceFolders: _folders, quarantineStore: _quarantineStore);
         return service.SuggestStartAsync(symbols, endExclusive, mode, cancellationToken);
     }
 
@@ -97,7 +100,8 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
             _settings,
             new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)),
             dataRoot: jobDirectory,
-            sourceFolders: _folders);
+            sourceFolders: _folders,
+            quarantineStore: _quarantineStore);
         return await service.RunAsync(request, progress, cancellationToken).ConfigureAwait(false);
     }
 }

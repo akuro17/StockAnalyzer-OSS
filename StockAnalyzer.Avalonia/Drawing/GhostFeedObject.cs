@@ -8,7 +8,7 @@ using System.Linq;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
-public class GhostFeedObject : IChartObject
+public class GhostFeedObject : IChartObject, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

@@ -228,11 +228,7 @@ public class AxisHoldScaleControlTests
         rig.Render();
     }
 
-    private static bool IsHoldActive(ChartBaseControl chart)
-    {
-        Assert.Equal(chart.IsAxisHoldActive, !string.IsNullOrEmpty(chart.AxisHoldHint));
-        return chart.IsAxisHoldActive;
-    }
+    private static bool IsHoldActive(ChartBaseControl chart) => chart.IsAxisHoldActive;
 
     private static bool IsHoldActive(ChartRig rig) => IsHoldActive(rig.Chart);
 
@@ -635,7 +631,7 @@ public class AxisHoldHintHostTests : IDisposable
                 e.Focus();
                 w.KeyPressQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.Alt);
                 w.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
-                Assert.Equal(string.Empty, chart.AxisHoldHint);
+                Assert.False(chart.IsAxisHoldActive);
                 w.KeyReleaseQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt);
                 w.KeyReleaseQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.None);
             }
@@ -644,9 +640,9 @@ public class AxisHoldHintHostTests : IDisposable
             Assert.True(chart.Focus());
             first.KeyPressQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.Alt);
             first.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
-            Assert.NotEmpty(chart.AxisHoldHint);
+            Assert.True(chart.IsAxisHoldActive);
             root.Children.Remove(chart); Pump();
-            Assert.Empty(chart.AxisHoldHint);
+            Assert.False(chart.IsAxisHoldActive);
         }
         finally { other.Close(); first.Close(); Pump(); }
     }
@@ -672,21 +668,18 @@ public class AxisHoldHintHostTests : IDisposable
             var chart = host.FindControl<ChartBaseControl>("ChartControl")!;
             chart.ViewModel = vm;
             window.Width = 1160; window.Height = 760; window.Show(); Pump(); Pump();
-            var overlay = host.FindControl<ContentControl>("AxisHoldHintOverlay")!;
+            Assert.Null(host.FindControl<ContentControl>("AxisHoldHintOverlay"));
             var toggle = host.GetVisualDescendants().OfType<global::Avalonia.Controls.Primitives.ToggleButton>()
                 .Single(c => global::Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "Chart_AutoFitToggleButton");
             var tip = Assert.IsType<string>(ToolTip.GetTip(toggle));
             Assert.Equal(loc.Get("PriceScale_AutoFitTooltip"), tip);
             foreach (var digit in new[] { "Alt+1", "Alt+2", "Alt+3" }) Assert.Contains(digit, tip);
-            Assert.False(overlay.IsVisible);
-            Assert.False(overlay.IsHitTestVisible);
-            Assert.False(overlay.Focusable);
             var oldBounds = chart.Bounds;
             var oldPlot = chart.CurrentLayout!.Value.ChartArea;
             Assert.True(oldPlot.Width > 0);
             Assert.True(chart.Focus());
             window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Control); Pump();
-            Assert.False(overlay.IsVisible);
+            Assert.False(chart.IsAxisHoldActive);
             // Setting Symbol would start an asynchronous load in the design-time MockDataService. Keep the
             // default symbol so the explicit OHLC input is the only source throughout this pixel comparison.
             var beforeSnapshot = chart.DataCoordinator.CurrentSnapshot;
@@ -699,18 +692,16 @@ public class AxisHoldHintHostTests : IDisposable
             var pngBefore = Export(chart);
             window.KeyPressQwertySettled(PhysicalKey.AltLeft, RawInputModifiers.Alt);
             window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump();
-            var label = overlay.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "AxisHoldHintText");
-            void Check(string key)
+            void Check(AxisHoldScaleMode expectedMode)
             {
-                Assert.True(overlay.IsVisible);
-                Assert.Equal(loc.Get(key), label.Text);
+                Assert.True(chart.IsAxisHoldActive);
+                Assert.Null(host.FindControl<ContentControl>("AxisHoldHintOverlay"));
+                Assert.Same(chart.CursorForAxisHoldMode(expectedMode), chart.Cursor);
                 Assert.True(chart.IsFocused);
                 Assert.Equal(oldBounds, chart.Bounds);
                 Assert.Equal(oldPlot, chart.CurrentLayout!.Value.ChartArea);
-                Assert.Equal(global::Avalonia.Media.TextWrapping.Wrap, label.TextWrapping);
-                Assert.True(label.Bounds.Width <= overlay.Bounds.Width);
             }
-            Check("AxisHold_HintX");
+            Check(AxisHoldScaleMode.X);
             var duringSnapshot = chart.DataCoordinator.CurrentSnapshot;
             _out.WriteLine($"armed: index={duringSnapshot.StartIndex}, count={duringSnapshot.VisibleCandleCount}, min={duringSnapshot.MinPrice}, max={duringSnapshot.MaxPrice}");
             Assert.Equal(beforeSnapshot.StartIndex, duringSnapshot.StartIndex);
@@ -728,21 +719,20 @@ public class AxisHoldHintHostTests : IDisposable
             for (int i = 0; i < oldPixels.Length; i++) if (oldPixels[i] != newPixels[i]) { if (delta++ == 0) firstDiff = i; }
             Assert.True(delta == 0, $"Pixel differences={delta}; first index={firstDiff}, width={first.Width}.");
             Assert.True(first.Pixels.Any(p => p != first.GetPixel(0, 0)));
-            window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintX");
-            window.KeyPressQwertySettled(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
-            loc.Initialize(lang == "ja" ? "en" : "ja"); Pump(); Check("AxisHold_HintY");
-            window.KeyPressQwertySettled(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
-            // Real chart pointer goes through the visible overlay; no delta changes the view in this display-only test.
+            window.KeyPressQwertySettled(PhysicalKey.Digit1, RawInputModifiers.Alt); Pump(); Check(AxisHoldScaleMode.X);
+            window.KeyPressQwertySettled(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check(AxisHoldScaleMode.Y);
+            loc.Initialize(lang == "ja" ? "en" : "ja"); Pump(); Check(AxisHoldScaleMode.Y);
+            window.KeyPressQwertySettled(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump(); Check(AxisHoldScaleMode.XY);
             var pos = chart.TranslatePoint(new Point(oldPlot.Center.X, oldPlot.Center.Y), window)!.Value;
-            window.MouseDownSettled(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
-            window.MouseUpSettled(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintXY");
+            window.MouseDownSettled(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check(AxisHoldScaleMode.XY);
+            window.MouseUpSettled(pos, MouseButton.Left, RawInputModifiers.Alt); Pump(); Check(AxisHoldScaleMode.XY);
             window.KeyReleaseQwertySettled(PhysicalKey.Digit3, RawInputModifiers.Alt); Pump();
-            Assert.False(overlay.IsVisible);
-            window.KeyPressQwertySettled(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check("AxisHold_HintY");
+            Assert.False(chart.IsAxisHoldActive);
+            window.KeyPressQwertySettled(PhysicalKey.Digit2, RawInputModifiers.Alt); Pump(); Check(AxisHoldScaleMode.Y);
             vm.PriceScale = PriceScaleType.Log; Pump();
-            Assert.False(overlay.IsVisible);
+            Assert.False(chart.IsAxisHoldActive);
             chart.OnAxisHoldWindowDeactivated(window, EventArgs.Empty);
-            Assert.False(overlay.IsVisible);
+            Assert.False(chart.IsAxisHoldActive);
             _out.WriteLine($"host={host.GetType().Name} initialLocale={lang}; tip={tip}; states=Idle,X,X-repeat,Y,Y-locale-switch,XY,Dragging,Armed,Idle,Y,invalid-context/Idle; chartBounds={oldBounds}; raster={first.Width}x{first.Height}; decodedByteDifferences=0; pngMetadataClock=2026-12-22T01:02:03Z");
         }
         finally { window?.Close(); Pump(); loc.Initialize(previous); }

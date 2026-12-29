@@ -39,7 +39,7 @@ public sealed class EvaluateExpressionsIndicatorTests
 
         Assert.False(McpTestSupport.IsError(response));
         JsonElement root = McpTestSupport.Structured(response);
-        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(15, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(4, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 
@@ -133,7 +133,7 @@ public sealed class EvaluateExpressionsIndicatorTests
 
         Assert.False(McpTestSupport.IsError(response));
         JsonElement root = McpTestSupport.Structured(response);
-        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(15, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 
@@ -195,7 +195,7 @@ public sealed class EvaluateExpressionsIndicatorTests
 
         Assert.False(McpTestSupport.IsError(response));
         JsonElement root = McpTestSupport.Structured(response);
-        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(15, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(1, root.GetProperty("errorCount").GetInt32());
 

@@ -1887,41 +1887,156 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
         finally { window.Close(); }
     }
 
+    // Retain the original regression ID. Under approved layout A, the complete reason/labels
+    // sit above, not to the left of, the operation bar; neither can intersect its buttons.
     [AvaloniaFact]
     public async Task TheFooterKeepsTheFourStateLabelsInsideTheWindowLeftOfTheButtons_AndTheBlockingReasonStaysVisible_AtEveryWidth()
     {
         foreach (string language in new[] { "en", "ja" })
-        foreach (double width in new[] { StockAnalyzer.Avalonia.Common.RlUiLayout.WindowWidth, StockAnalyzer.Avalonia.Common.RlUiLayout.MinimumWidth })
+        foreach (int width in new[] { (int)RlUiLayout.MinimumWidth, (int)RlUiLayout.WindowWidth })
+            await VerifyFooterLayout(language, width, 16);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("en", 600, 16)]
+    [InlineData("en", 600, 24)]
+    [InlineData("en", 900, 16)]
+    [InlineData("en", 900, 24)]
+    [InlineData("ja", 600, 16)]
+    [InlineData("ja", 600, 24)]
+    [InlineData("ja", 900, 16)]
+    [InlineData("ja", 900, 24)]
+    public Task TheFooterKeepsTheFourStateLabelsAndBlockingReasonAboveTheActions(string language, int width, int font)
+        => VerifyFooterLayout(language, width, font);
+
+    [AvaloniaTheory]
+    [InlineData("en")]
+    [InlineData("ja")]
+    public Task TheFooterWrapsTheRealInfeasiblePeriodReasonWithoutHidingLabelsOrBody(string language)
+        => VerifyFooterLayout(language, (int)RlUiLayout.MinimumWidth, 24, requireWrappedReason: true);
+
+    private static async Task VerifyFooterLayout(string language, int width, int font, bool requireWrappedReason = false)
+    {
+        string previousLanguage = LocalizationManager.Instance.CurrentLanguage;
+        LocalizationManager.Instance.Initialize(language);
+        try
         {
-            var (window, vm, _, _) = await Shown(store => { store.Groups.Add(new AllTickersNode("All")); return Task.CompletedTask; }, language: language, transfer: new FakeTransfer());
+            var (window, vm, service, _) = await Shown(store => { store.Groups.Add(new AllTickersNode("All")); return Task.CompletedTask; }, language, new FakeTransfer());
             try
             {
-                window.Width = width;
-                vm.RunKind = PortfolioRunKind.FineTune; vm.SmokeOnly = true; vm.UseShortHistory = true; vm.SymbolHoldout = false;      // the most labels at once
-                Pump(); Pump();
-                string where = $"{language}, width {width}";
-                Assert.Equal(4, vm.ModeBadges.Count);
-                Assert.True(vm.HasStartBlocker, where + ": a blocking reason is shown together with the labels");
-                var badges = Find<ItemsControl>(window, PrlUiConstants.ModeBadges);
+                window.Width = width; window.Height = RlUiLayout.MinimumHeight;
+                foreach (var key in new[] { "BaseFontSize", "DetailFontSize", "HelperFontSize" }) window.Resources[key] = (double)font;
+                var locale = new JsonLocalization(language);
+                var details = window.FindControl<Grid>("FooterDetails")!;
+                var actions = window.FindControl<Border>("FooterActions")!;
+                var body = ((Grid)details.Parent!.Parent!).Children.OfType<ScrollViewer>().Single();
                 var reason = Find<TextBlock>(window, PrlUiConstants.StartBlocker);
+                var badges = Find<ItemsControl>(window, PrlUiConstants.ModeBadges);
                 var start = Find<Button>(window, PrlUiConstants.Start);
-                Assert.True(badges.IsEffectivelyVisible && reason.IsEffectivelyVisible);
-                double right = Origin(badges, window).X + badges.Bounds.Width;
-                Assert.True(right <= window.Bounds.Width + LayoutTolerance, $"{where}: the labels end at {right}, inside the window");
-                Assert.True(right <= Origin(start, window).X + LayoutTolerance, $"{where}: the labels end at {right}, left of the Start button at {Origin(start, window).X}");
-                Assert.True(Origin(start, window).X + start.Bounds.Width <= window.Bounds.Width + LayoutTolerance, $"{where}: the buttons stay inside the window");
-                FooterLayoutAssert.ReasonIsShownInFull(reason, where);
-                var footer = Find<Control>(window, PrlUiConstants.Start).GetVisualAncestors().OfType<Border>().First(x => Grid.GetRow(x) == 3);
-                foreach (var label in badges.GetVisualDescendants().OfType<Border>().Where(x => x.Child is TextBlock))
+                var cancel = Find<Button>(window, PrlUiConstants.Cancel);
+                var status = Find<TextBlock>(window, PrlUiConstants.Status);
+                var strip = window.GetVisualDescendants().OfType<StockAnalyzer.Avalonia.Views.Controls.RunStatusStrip>().Single();
+                double Bottom(Visual v) => Top(v, window) + v.Bounds.Height;
+                double Right(Visual v) => Origin(v, window).X + v.Bounds.Width;
+                void Inside(Control child, Control parent)
                 {
-                    var origin = Origin(label, window);
-                    Assert.True(origin.X + label.Bounds.Width <= right + LayoutTolerance, $"{where}: every label is fully inside the label area");
-                    Assert.True(Origin(label, footer).Y + label.Bounds.Height <= footer.Bounds.Height + LayoutTolerance, $"{where}: every label is inside the footer height");
+                    var p = Origin(child, parent);
+                    Assert.True(child.IsEffectivelyVisible && child.Bounds.Width > 0 && child.Bounds.Height > 0 &&
+                        p.X >= -LayoutTolerance && p.Y >= -LayoutTolerance && p.X + child.Bounds.Width <= parent.Bounds.Width + LayoutTolerance &&
+                        p.Y + child.Bounds.Height <= parent.Bounds.Height + LayoutTolerance, $"{child}: {p}, {child.Bounds.Size} inside {parent.Bounds.Size}");
                 }
-                Assert.True(Origin(reason, footer).Y + reason.Bounds.Height <= footer.Bounds.Height + LayoutTolerance, $"{where}: the reason is inside the footer height");
+                vm.SmokeOnly = true; vm.UseShortHistory = true; vm.SymbolHoldout = false;
+                string infeasibleReason = string.Format(CultureInfo.InvariantCulture, locale.GetString("Prl.Blocker.Infeasible"), locale.GetString("Prl.Start.Recalculate"));
+                if (requireWrappedReason)
+                {
+                    service.Preflight = (_, s, e, _, _, _) => Task.FromResult(Pre(false, s, e, Ready(4)));
+                    vm.StartDate = "2026-01-05"; vm.EndDateExclusive = "2026-01-06";
+                    All(vm).IsSelected = true;
+                }
+                foreach (var kind in new[] { PortfolioRunKind.FineTune, PortfolioRunKind.EvaluateBase })
+                foreach (bool busy in requireWrappedReason ? new[] { false } : new[] { false, true })
+                {
+                    vm.RunKind = kind; vm.IsBusy = busy;
+                    if (requireWrappedReason)
+                        await Until(() => vm.PreflightState == RlDialogLoadState.Loaded && vm.BlockerText == infeasibleReason, "the infeasible preflight");
+                    vm.Status = busy ? "Dependencies" : "Ready"; // A long real progress state, rather than the shorter idle caption.
+                    Pump(); Pump(); window.UpdateLayout();
+                    Assert.Equal((double)width, window.Bounds.Width);
+                    Assert.Equal(RlUiLayout.MinimumHeight, window.Bounds.Height);
+                    Assert.Equal(actions.Bounds.Width, details.Bounds.Width);
+                    Assert.Equal(PrlUiLayout.FooterHeight, actions.Bounds.Height);
+                    Assert.Equal(default(Thickness), start.Margin);
+                    Assert.Equal(default(Thickness), cancel.Margin);
+                    Assert.InRange(Top(actions, window) - Bottom(details), -LayoutTolerance, LayoutTolerance);
+                    Assert.True(body.Viewport.Height > PrlUiLayout.ControlHeight && body.Extent.Height > body.Viewport.Height);
+                    Assert.True(Bottom(body) <= Top(strip, window) + LayoutTolerance && Bottom(strip) <= Top(details, window) + LayoutTolerance);
+                    Inside(details, window); Inside(actions, window); Inside(badges, details); Inside(status, actions); Inside(start, actions);
+                    var runs = status.Inlines!.OfType<global::Avalonia.Controls.Documents.Run>().ToArray();
+                    Assert.Equal(locale.GetString("Rl.Ui.Field.Status"), runs[0].Text);
+                    Assert.Equal(vm.StatusDisplay, runs[^1].Text);
+                    Assert.Equal(vm.StatusDisplay, global::Avalonia.Automation.AutomationProperties.GetName(status));
+                    Assert.Equal(locale.GetString("Prl.Start"), start.Content);
+                    Assert.Equal(locale.GetString("Rl.Cancel"), cancel.Content);
+                    Assert.Equal((double)font, status.FontSize); Assert.Equal((double)font, reason.FontSize);
+                    var statusProbe = new TextBlock { FontSize = status.FontSize, FontFamily = status.FontFamily, TextWrapping = status.TextWrapping };
+                    foreach (var run in runs) statusProbe.Inlines!.Add(new global::Avalonia.Controls.Documents.Run(run.Text!) { FontWeight = run.FontWeight });
+                    statusProbe.Measure(new Size(status.Bounds.Width, double.PositiveInfinity));
+                    Assert.True(statusProbe.DesiredSize.Height <= status.Bounds.Height + LayoutTolerance,
+                        $"{vm.StatusDisplay} at width {status.Bounds.Width}: needs {statusProbe.DesiredSize.Height}, has {status.Bounds.Height}");
+                    Assert.True(Right(status) <= Origin(start, window).X + LayoutTolerance);
+                    Assert.Equal(!busy, reason.IsEffectivelyVisible); Assert.Equal(busy, cancel.IsEffectivelyVisible);
+                    Assert.False(start.IsEffectivelyEnabled); Assert.Equal(busy, cancel.IsEffectivelyEnabled);
+                    double reasonNaturalHeight = 0, reasonSingleLineHeight = 0;
+                    if (busy)
+                    {
+                        Inside(cancel, actions);
+                        Assert.True(Right(start) <= Origin(cancel, window).X + LayoutTolerance);
+                    }
+                    else
+                    {
+                        Inside(reason, details); Assert.Equal(vm.StartBlockerDisplay, reason.Text);
+                        Assert.Equal(global::Avalonia.Media.TextTrimming.None, reason.TextTrimming);
+                        var reasonProbe = new TextBlock
+                        {
+                            Text = reason.Text, FontSize = reason.FontSize, FontFamily = reason.FontFamily,
+                            FontWeight = reason.FontWeight, FontStyle = reason.FontStyle, FontStretch = reason.FontStretch,
+                            TextWrapping = reason.TextWrapping
+                        };
+                        reasonProbe.Measure(Size.Infinity);
+                        reasonSingleLineHeight = reasonProbe.DesiredSize.Height;
+                        reasonProbe.Measure(new Size(reason.Bounds.Width, double.PositiveInfinity));
+                        reasonNaturalHeight = reasonProbe.DesiredSize.Height;
+                        Assert.True(reasonNaturalHeight <= reason.Bounds.Height + LayoutTolerance,
+                            $"{language}: reason needs {reasonProbe.DesiredSize.Height}, has {reason.Bounds.Height}");
+                        if (requireWrappedReason)
+                        {
+                            Assert.Equal(infeasibleReason, reason.Text);
+                            Assert.True(reasonNaturalHeight >= 2 * reasonSingleLineHeight - LayoutTolerance);
+                        }
+                        else
+                            FooterLayoutAssert.ReasonIsShownInFull(reason, language);
+                        Assert.True(Bottom(reason) <= Top(badges, window) + LayoutTolerance);
+                    }
+                    var labels = badges.GetVisualDescendants().OfType<Border>().Where(b => b.Child is TextBlock).ToArray();
+                    Assert.Equal(4, labels.Length);
+                    Assert.Equal(vm.ModeBadges, labels.Select(b => ((TextBlock)b.Child!).Text));
+                    foreach (var label in labels)
+                    {
+                        var glyph = (TextBlock)label.Child!;
+                        Inside(label, badges); Inside(glyph, label); Assert.Equal((double)font, glyph.FontSize);
+                        FooterLayoutAssert.ReasonIsShownInFull(glyph, language);
+                        Assert.True(glyph.TextLayout.Height <= glyph.Bounds.Height + LayoutTolerance);
+                    }
+                    double footerTop = Top(details, window);
+                    body.ScrollToEnd(); Pump();
+                    Assert.True(body.Offset.Y > 0);
+                    Assert.Equal(footerTop, Top(details, window));
+                    body.ScrollToHome();
+                }
             }
-            finally { window.Close(); }
+            finally { window.Close(); vm.Dispose(); }
         }
+        finally { LocalizationManager.Instance.Initialize(previousLanguage); }
     }
 
     [AvaloniaFact]
@@ -2153,7 +2268,7 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task TheFooterHoldsTheReasonAndTheModeLabelsNextToTheStatus()
+    public async Task TheFooterShowsTheGateReasonAndOptionalLabelsAboveTheStatus()
     {
         var (window, vm, _, _) = await Shown(store => { store.Groups.Add(new AllTickersNode("All")); return Task.CompletedTask; });
         try
@@ -2165,9 +2280,8 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
             var badges = Find<ItemsControl>(window, PrlUiConstants.ModeBadges);
             Assert.True(reason.IsEffectivelyVisible);
             Assert.Equal("Select a source and enter a period.", reason.Text);
-            var footer = reason.GetVisualAncestors().OfType<Border>().First(b => Grid.GetRow(b) == 3);
-            Assert.Contains(start, footer.GetVisualDescendants());
-            Assert.True(Origin(status, window).X < Origin(reason, window).X && Origin(reason, window).X < Origin(start, window).X);
+            Assert.True(Top(reason, window) + reason.Bounds.Height <= Top(status, window) + LayoutTolerance);
+            Assert.True(Origin(status, window).X < Origin(start, window).X);
             Assert.False(badges.IsEffectivelyVisible);
             Find<CheckBox>(window, PrlUiConstants.Smoke).IsChecked = true;
             Pump();
@@ -2178,6 +2292,10 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
             await Until(() => vm.CanStart, "the gate");
             Pump();
             Assert.False(reason.IsEffectivelyVisible);
+            Find<CheckBox>(window, PrlUiConstants.Smoke).IsChecked = false; Pump();
+            Assert.False(badges.IsEffectivelyVisible);
+            Assert.Equal(0d, window.FindControl<Grid>("FooterDetails")!.Bounds.Height);
+            Assert.True(start.IsEffectivelyEnabled);
         }
         finally { window.Close(); }
     }
@@ -2556,12 +2674,12 @@ public sealed class PortfolioRlDialogViewModelTests : IDisposable
             var root = window.GetVisualDescendants().OfType<Grid>().First(g => g.RowDefinitions.Count == 4);
             Assert.Equal(PrlUiLayout.HeaderHeight, root.RowDefinitions[0].Height.Value);
             Assert.True(root.RowDefinitions[2].Height.IsAuto);
-            Assert.Equal(PrlUiLayout.FooterHeight, root.RowDefinitions[3].Height.Value);
+            Assert.True(root.RowDefinitions[3].Height.IsAuto);
             var body = root.Children.OfType<ScrollViewer>().Single();
             Assert.False(body.AllowAutoHide);
             Assert.Equal(ScrollBarVisibility.Auto, body.VerticalScrollBarVisibility);
             Assert.Equal(PrlUiLayout.HeaderHeight, root.Children.OfType<Border>().First(b => Grid.GetRow(b) == 0).Bounds.Height);
-            Assert.Equal(PrlUiLayout.FooterHeight, root.Children.OfType<Border>().First(b => Grid.GetRow(b) == 3).Bounds.Height);
+            Assert.Equal(PrlUiLayout.FooterHeight, window.FindControl<Border>("FooterActions")!.Bounds.Height);
             var start = Find<Button>(window, PrlUiConstants.Start); var cancel = Find<Button>(window, PrlUiConstants.Cancel);
             Assert.False(cancel.IsVisible);                                  // nothing runs
             vm.IsBusy = true; Pump();

@@ -14,6 +14,7 @@ public partial class BulkTagEditWindow : Window
     public BulkTagEditWindow()
     {
         InitializeComponent();
+        SubWindowKeys.BindEscape(this, Cancel);
     }
 
     private void InitializeComponent()
@@ -35,7 +36,9 @@ public partial class BulkTagEditWindow : Window
         }
     }
 
-    public void OnCancelClick(object? sender, RoutedEventArgs e)
+    public void OnCancelClick(object? sender, RoutedEventArgs e) => Cancel();
+
+    private void Cancel()
     {
         Tag = null;
         Close();

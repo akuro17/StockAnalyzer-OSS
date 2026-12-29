@@ -123,4 +123,17 @@ public sealed class FilterOperatorCatalogTests
     {
         Assert.Same(FilterOperatorCatalog.AcceptedSpellingsFor(kind), FilterRuleValidator.OperatorsFor(kind));
     }
+
+    [Fact]
+    public void IsAcceptedOperator_RejectsNullEmptyAndCrossKindSpellings()
+    {
+        Assert.False(FilterOperatorCatalog.IsAcceptedOperator(null, FilterFieldKind.Text));
+        Assert.False(FilterOperatorCatalog.IsAcceptedOperator(string.Empty, FilterFieldKind.Tag));
+        Assert.False(FilterOperatorCatalog.IsAcceptedOperator("   ", FilterFieldKind.Numeric));
+        Assert.False(FilterOperatorCatalog.IsAcceptedOperator("BOGUS", FilterFieldKind.Text));
+        Assert.False(FilterOperatorCatalog.IsAcceptedOperator("ContainsTag", FilterFieldKind.Text));
+        Assert.False(FilterOperatorCatalog.IsAcceptedOperator("Contains", FilterFieldKind.Numeric));
+        Assert.True(FilterOperatorCatalog.IsAcceptedOperator("  ContainsTag ", FilterFieldKind.Tag));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FilterOperatorCatalog.IsAcceptedOperator("==", (FilterFieldKind)999));
+    }
 }

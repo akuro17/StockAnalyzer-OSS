@@ -58,14 +58,14 @@ def read_line(pipe, cursor):
     """
     while True:
         newline_index = cursor.find(b'\n')
+        if newline_index > MAX_LINE_BYTES or (newline_index < 0 and len(cursor) > MAX_LINE_BYTES):
+            raise IOError(f"Frame exceeded maximum line limit ({MAX_LINE_BYTES} bytes)")
         if newline_index >= 0:
             line = bytes(cursor[:newline_index])
             del cursor[:newline_index + 1]
             if line.endswith(b'\r'):
                 line = line[:-1]
             return line
-        if len(cursor) >= MAX_LINE_BYTES:
-            raise IOError(f"Frame exceeded maximum line limit ({MAX_LINE_BYTES} bytes)")
         chunk = pipe.read(PIPE_READ_CHUNK_SIZE)
         if not chunk:
             if cursor:
@@ -90,14 +90,14 @@ def read_line_uds(conn, cursor):
     """Read one LF-terminated frame from a Unix domain socket using chunk buffering."""
     while True:
         newline_index = cursor.find(b'\n')
+        if newline_index > MAX_LINE_BYTES or (newline_index < 0 and len(cursor) > MAX_LINE_BYTES):
+            raise IOError(f"Frame exceeded maximum line limit ({MAX_LINE_BYTES} bytes)")
         if newline_index >= 0:
             line = bytes(cursor[:newline_index])
             del cursor[:newline_index + 1]
             if line.endswith(b'\r'):
                 line = line[:-1]
             return line
-        if len(cursor) >= MAX_LINE_BYTES:
-            raise IOError(f"Frame exceeded maximum line limit ({MAX_LINE_BYTES} bytes)")
         try:
             chunk = conn.recv(PIPE_READ_CHUNK_SIZE)
         except Exception as e:

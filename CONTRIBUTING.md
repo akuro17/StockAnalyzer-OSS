@@ -129,6 +129,14 @@ Key architecture principles and development standards:
 
 ---
 
+## Documentation Site Build and Publication
+
+- `.github/workflows/pages.yml` builds and validates the MkDocs documentation site (`stockanalyzer-oss-docs-site` artifact, 7-day retention) on pushes to `main` and `workflow_dispatch` for `akuro17/StockAnalyzer-OSS`.
+- This workflow is **artifact-only** and does not auto-deploy to GitHub Pages.
+- **External publication guard**: When manually or externally publishing the `stockanalyzer-oss-docs-site` artifact to `https://akuro17.github.io/`, do not overwrite or delete existing subpaths hosted on the user site (such as `I-ant-I-Investigates/`).
+
+---
+
 ## License
 
 All contributions are subject to the **MIT License**. By submitting a pull request, you agree to release your contribution under the project's MIT License.

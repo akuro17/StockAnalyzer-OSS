@@ -33,6 +33,115 @@ public sealed class CalculateDrawingValuesToolTests : IDisposable
     private readonly List<McpServerRuntime> _runtimes = new();
     private readonly List<decimal> _closes = Enumerable.Range(0, Days).Select(i => 100m + Math.Round((decimal)Math.Sin(i / 5.0) * 10m, 2)).ToList();
 
+    [Fact]
+    public async Task ExtendedRange_UsesCausalPerEvaluationAnchorsAndNoExtensionWithoutOptIn()
+    {
+        var d = await StartAsync();
+        string dates = $",\"evaluationDates\":[\"{DateText(29)}\",\"{DateText(90)}\"]";
+        foreach (string mode in new[] {"RangeEndpoints","RangeExtremes","AutoPivots"})
+        {
+            string arg = mode=="AutoPivots" ? $"\"anchorMode\":\"{mode}\",\"pivotLeftStrength\":1,\"pivotRightStrength\":1" : $"\"anchorMode\":\"{mode}\"";
+            string evaluatedDates = mode=="AutoPivots" ? $",\"evaluationDates\":[\"{DateText(68)}\",\"{DateText(90)}\"]" : dates;
+            using var r = await CallAsync(d,"DistributionRange",arg,evaluatedDates+",\"showExtendedStatistics\":true,\"trimFraction\":0.2,\"tailConfidence\":0.975");
+            var root = Result(r); Assert.False(root.TryGetProperty("controlPoints",out _));
+            var evals=root.GetProperty("evaluations");
+            foreach (var e in evals.EnumerateArray())
+            {
+                string cutoff=e.GetProperty("date").GetString()!;
+                foreach(var point in e.GetProperty("controlPoints").EnumerateArray()) Assert.True(string.CompareOrdinal(point.GetProperty("date").GetString(), cutoff)<=0);
+                using var single=await CallAsync(d,"DistributionRange",arg,$",\"endDate\":\"{cutoff}\",\"showExtendedStatistics\":true,\"trimFraction\":0.2,\"tailConfidence\":0.975");
+                var expected=Result(single).GetProperty("evaluations")[0];
+                Assert.Equal(expected.GetProperty("controlPoints").GetRawText(),e.GetProperty("controlPoints").GetRawText());
+                Assert.Equal(expected.GetProperty("values").GetRawText(),e.GetProperty("values").GetRawText());
+                Assert.False(e.GetProperty("truncation").GetProperty("isTruncated").GetBoolean());
+            }
+        }
+        using var legacy=await CallAsync(d,"DistributionRange","\"anchorMode\":\"RangeEndpoints\"");
+        using var tuning=await CallAsync(d,"DistributionRange","\"anchorMode\":\"RangeEndpoints\"",
+            ",\"trimFraction\":0.20,\"tailConfidence\":0.975,\"distributionOverlayFlags\":[],\"showExtendedStatistics\":false");
+        Assert.Equal(Result(legacy).GetRawText(),Result(tuning).GetRawText());
+        foreach (var invalid in new[] { "\"trimFraction\":null", "\"tailConfidence\":0.49", "\"distributionDataMode\":\"1\"", "\"distributionReferenceDistribution\":\"beta\"", "\"distributionOverlayFlags\":[\"CdfCurve\",\"CdfCurve\"]" })
+        {
+            using var bad = await CallAsync(d,"DistributionRange","\"anchorMode\":\"RangeEndpoints\"",","+invalid);
+            Assert.Equal("INVALID_ARGUMENT", Error(bad).Code);
+        }
+    }
+
+    [Theory]
+    [InlineData("W1", "2024-03-04", "2024-03-06")]
+    [InlineData("MN1", "2024-03-01", "2024-03-15")]
+    public async Task Followup3_ExtendedHistoricalPeriodMatchesDailyFirstCutoff(string frame, string label, string inside)
+    {
+        var dispatcher = await StartAsync();
+        foreach (var (tool, option) in new[] {
+            ("DistributionRange", ",\"showExtendedStatistics\":true"),
+            ("RangeRegimeDiagnosticCard", ",\"regimeCardSections\":[\"RiskAndJumps\"]") })
+        foreach (bool complete in new[] { false, true })
+        {
+            string settings = option + ",\"completeBarsOnly\":" + (complete ? "true" : "false");
+            using var outer = await CallFrameAsync(dispatcher, frame, tool, TwoBarAnchor,
+                settings + $",\"evaluationDates\":[\"{inside}\",\"{label}\"]");
+            var rows = Result(outer).GetProperty("evaluations");
+            int i = 0;
+            foreach (string date in new[] { inside, label })
+            {
+                using var asOf = await CallFrameAsync(dispatcher, frame, tool, TwoBarAnchor,
+                    settings + $",\"endDate\":\"{date}\",\"evaluationDates\":[\"{date}\"]");
+                var actual = rows[i++];
+                var expected = Result(asOf).GetProperty("evaluations")[0];
+                Assert.Equal(expected.GetRawText(), actual.GetRawText());
+                Assert.Equal(!complete && date == label, actual.GetProperty("hasBar").GetBoolean());
+                if (!complete && date == label)
+                    Assert.Equal(_closes[(DateTime.ParseExact(label, "yyyy-MM-dd", CultureInfo.InvariantCulture) - FirstDay).Days], actual.GetProperty("currentPrice").GetDecimal());
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("W1", "2024-02-26", "2024-03-04", "2024-03-10")]
+    [InlineData("MN1", "2024-02-01", "2024-03-01", "2024-03-31")]
+    public async Task Followup3_InferredPeriodPriceRequiresProofAtEarliestEvaluation(string frame, string prior, string current, string completed)
+    {
+        var dispatcher = await StartAsync();
+        string points = $"\"anchorMode\":\"Explicit\",\"points\":[{{\"date\":\"{prior}\",\"price\":100}},{{\"date\":\"{current}\",\"priceField\":\"Close\"}}]";
+        foreach (var (tool, setting) in new[] {
+            ("DistributionRange", ",\"showExtendedStatistics\":true"),
+            ("RangeRegimeDiagnosticCard", ",\"regimeCardSections\":[\"RiskAndJumps\"]") })
+        {
+            using var unknown = await CallFrameAsync(dispatcher, frame, tool, points, setting + $",\"evaluationDates\":[\"{completed}\",\"{current}\"]");
+            Assert.Equal(("INVALID_ARGUMENT", "points"), Error(unknown));
+            Assert.Contains("price", McpTestSupport.Structured(unknown).ToString(), StringComparison.OrdinalIgnoreCase);
+            using var known = await CallFrameAsync(dispatcher, frame, tool, points, setting + $",\"evaluationDates\":[\"{completed}\"]");
+            using var legacy = await CallFrameAsync(dispatcher, frame, tool, points);
+            Assert.Equal(Result(legacy).GetProperty("controlPoints").GetRawText(), Result(known).GetProperty("controlPoints").GetRawText());
+        }
+    }
+
+    [Fact]
+    public async Task ExtendedVirtualRangeRejectsAnUnrepresentableLegacyPrefix()
+    {
+        const decimal x = 7e27m;
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory,Symbol,[-x,-x,x,x]);
+        var d=await StartAsync();
+        using var response=await CallAsync(d,"DistributionRange","\"anchorMode\":\"RangeEndpoints\"",
+            ",\"distributionDataMode\":\"Price\",\"distributionReferenceDistribution\":\"None\",\"showExtendedStatistics\":true");
+        Assert.Equal("INVALID_ARGUMENT",Error(response).Code);
+    }
+
+
+    [Theory]
+    [InlineData(DateTimeKind.Unspecified)] [InlineData(DateTimeKind.Local)] [InlineData(DateTimeKind.Utc)]
+    public void TruncationTimestampsAreRoundTripCandleTimesWithoutChangingKind(DateTimeKind kind)
+    {
+        var first=DateTime.SpecifyKind(FirstDay.AddHours(9),kind);var last=first.AddDays(1);
+        var positive=new[]{new CoreCandleData(first,1,1,1,1,1000),new CoreCandleData(last,2,2,2,2,1000)};
+        var w=StatisticalRangeWindow.Resolve(positive,last,first);
+        string data=ToolJson.Build(writer=>{writer.WriteStartObject();CalculateDrawingValuesTool.WriteTruncation(writer,w);writer.WriteEndObject();});
+        using var json=JsonDocument.Parse(data);var node=json.RootElement.GetProperty("truncation");
+        Assert.Equal(first.ToString("O",CultureInfo.InvariantCulture),node.GetProperty("effectiveStartTime").GetString());
+        Assert.Equal(last.ToString("O",CultureInfo.InvariantCulture),node.GetProperty("effectiveEndTime").GetString());
+    }
+
     public CalculateDrawingValuesToolTests()
     {
         ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory, Symbol, _closes);
@@ -82,6 +191,30 @@ public sealed class CalculateDrawingValuesToolTests : IDisposable
     }
 
     private static string DateText(int dayIndex) => FirstDay.AddDays(dayIndex).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    [Theory]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"regimeCardSections\":null")]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"regimeCardSections\":[\"RISK\"]")]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"regimeCardSections\":[\"4\"]")]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"regimeCardSections\":[\"Autocorrelation\",\"Autocorrelation\"]")]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"pAdjustMethod\":\"Bonferroni\"")]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"pAdjustMethod\":\"2\"")]
+    [InlineData("RangeRegimeDiagnosticCard", ",\"regimeCardPeriodsPerYear\":0")]
+    [InlineData("TrendLine", ",\"regimeCardSections\":[]")]
+    [InlineData("DistributionRange", ",\"pAdjustMethod\":\"Holm\"")]
+    public async Task NewCardArgumentErrorsAreScoped(string tool,string extra)
+    {
+        var d=await StartAsync();using var response=await CallAsync(d,tool,"\"anchorMode\":\"RangeEndpoints\"",extra);
+        Assert.Equal(ToolErrorCodes.InvalidArgument,Error(response).Code);
+    }
+
+    [Fact]
+    public async Task CardAnnualAndMethodAloneDoNotActivateNewRows()
+    {
+        var d=await StartAsync();using var response=await CallAsync(d,"RangeRegimeDiagnosticCard","\"anchorMode\":\"RangeEndpoints\"",",\"regimeCardSections\":[],\"pAdjustMethod\":\"BenjaminiYekutieli\",\"regimeCardPeriodsPerYear\":365");
+        var e=Result(response).GetProperty("evaluations")[0];Assert.False(e.TryGetProperty("truncation",out _));Assert.Equal(10,e.GetProperty("values").GetArrayLength());
+        Assert.Equal(365m,e.GetProperty("values")[0].GetProperty("value").GetDecimal());
+    }
 
     // ---- (a) parity with the GUI objects ----
 

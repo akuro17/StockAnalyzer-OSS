@@ -204,28 +204,77 @@ public static class DslStatisticsMath
     /// </summary>
     public static MathResult<decimal> LogSumExp(ReadOnlySpan<decimal> values)
     {
+        DslExecutionBudget unused = default;
+        return LogSumExpCore<LegacyLogSumExp>(values, ref unused);
+    }
+
+    internal static MathResult<decimal> LogSumExp(scoped ReadOnlySpan<decimal> values, ref DslExecutionBudget budget)
+        => LogSumExpCore<CancellableLogSumExp>(values, ref budget);
+
+    private interface ILogSumExpMode
+    {
+        static abstract bool Cancellable { get; }
+    }
+
+    private readonly struct LegacyLogSumExp : ILogSumExpMode
+    {
+        public static bool Cancellable => false;
+    }
+
+    private readonly struct CancellableLogSumExp : ILogSumExpMode
+    {
+        public static bool Cancellable => true;
+    }
+
+    // The legacy specialization executes each full reduction as a single block.
+    // Poll only the new path at block boundaries, never inside the arithmetic loops.
+    private const int LogSumExpPollInterval = 128;
+
+    private static MathResult<decimal> LogSumExpCore<TMode>(scoped ReadOnlySpan<decimal> values, ref DslExecutionBudget budget)
+        where TMode : struct, ILogSumExpMode
+    {
+        if (TMode.Cancellable)
+            budget.ThrowIfCancellationRequested();
+
         if (values.Length < 2)
         {
             return MathResult<decimal>.Fail(MathErrorCode.DomainError);
         }
 
         decimal maxVal = values[0];
-        for (int i = 1; i < values.Length; i++)
+        for (int start = 1; start < values.Length;)
         {
-            if (values[i] > maxVal)
+            if (TMode.Cancellable) // Inner computation poll.
+                budget.ThrowIfCancellationRequested();
+            int end = TMode.Cancellable ? Math.Min(start + LogSumExpPollInterval, values.Length) : values.Length;
+            for (int i = start; i < end; i++)
             {
-                maxVal = values[i];
+                if (values[i] > maxVal)
+                {
+                    maxVal = values[i];
+                }
             }
+            start = end;
         }
 
         double dMax = (double)maxVal;
         double sumExp = 0.0;
-        for (int i = 0; i < values.Length; i++)
+        for (int start = 0; start < values.Length;)
         {
-            sumExp += Math.Exp((double)values[i] - dMax);
+            if (TMode.Cancellable) // Inner computation poll.
+                budget.ThrowIfCancellationRequested();
+            int end = TMode.Cancellable ? Math.Min(start + LogSumExpPollInterval, values.Length) : values.Length;
+            for (int i = start; i < end; i++)
+            {
+                sumExp += Math.Exp((double)values[i] - dMax);
+            }
+            start = end;
         }
 
-        return DslElementaryMath.NarrowDouble(dMax + Math.Log(sumExp));
+        MathResult<decimal> result = DslElementaryMath.NarrowDouble(dMax + Math.Log(sumExp));
+        if (TMode.Cancellable)
+            budget.ThrowIfCancellationRequested();
+        return result;
     }
 
     /// <summary>

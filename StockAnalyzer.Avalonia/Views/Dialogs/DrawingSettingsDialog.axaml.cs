@@ -28,6 +28,10 @@ public partial class DrawingSettingsDialog : Window
     private readonly StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? _layerService;
     private StockAnalyzer.Core.Models.Drawing.DrawingEditToken? _activeToken;
     private bool _isBusyOrUnavailable;
+    private bool _resetPending;
+    private bool _restoredDuringCommit;
+    internal bool RetryAfterRestore { get; private set; }
+    internal Action? RedrawPreview { get; init; }
     private DrawingObjectSettingsViewModel? _viewModel;
     private string _toolDisplayName = "Drawing Settings";
 
@@ -68,7 +72,10 @@ public partial class DrawingSettingsDialog : Window
         }
         UpdateMainVisibleStartUiState();
     }
-    private InformationOpacityEditor? _informationOpacity;
+    private StrokeOpacityEditor? _strokeOpacity;
+    private bool _usesGenericAlpha;
+
+
 
     public DrawingSettingsDialog() : this(null!, null, null, null) { }
 
@@ -88,6 +95,7 @@ public partial class DrawingSettingsDialog : Window
         DrawingViewportEligibilityContext? eligibilityContext = null)
     {
         InitializeComponent();
+        SubWindowKeys.BindEscape(this, Cancel);
         Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
         _drawing = drawing;
         _onApply = onApply;
@@ -96,6 +104,8 @@ public partial class DrawingSettingsDialog : Window
         _transformResolver = transformResolver;
         _layerService = layerService;
         _eligibilityContext = eligibilityContext;
+        BeginSettingsEdit();
+        if (RetryAfterRestore) return;
         _layerRevision = layerService?.Revision;
         _originalPanel = drawing?.PanelIndex ?? -1;
         _periodAtOpen = (_drawing as IPeriodSnappedRange)?.Period ?? -1;
@@ -105,19 +115,6 @@ public partial class DrawingSettingsDialog : Window
         _mainVisibleStartOffsetAtOpen = (_drawing as IMainVisibleStartTrackable)?.MainVisibleStartBarOffset ?? 0;
         _mainVisibleStartEndTargetAtOpen = (_drawing as IMainVisibleStartFrameTool)?.MainVisibleStartEndTarget
             ?? StockAnalyzer.Core.Drawing.MainVisibleStartEndTarget.StartBoundary;
-
-        if (_coordinator != null)
-        {
-            var begin = _coordinator.BeginEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.SettingsApply);
-            if (begin.IsSuccess)
-            {
-                _activeToken = begin.Token;
-            }
-            else
-            {
-                _isBusyOrUnavailable = true;
-            }
-        }
 
         string displayName = "Drawing Settings";
         if (_drawing != null)
@@ -191,6 +188,7 @@ public partial class DrawingSettingsDialog : Window
             var opacitySpin = this.FindControl<NumericUpDown>("GenericOpacitySpin");
             var alphaProp = _drawing.GetType().GetProperty("Alpha", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
             bool supportsOpacity = alphaProp != null || _drawing is RelativeGeometricRenderer;
+            _usesGenericAlpha = supportsOpacity && _drawing is not InformationObject;
             if (opacityPanel != null)
             {
                 opacityPanel.IsVisible = supportsOpacity;
@@ -201,16 +199,11 @@ public partial class DrawingSettingsDialog : Window
                 {
                     this.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible = false;
                     this.FindControl<TextBlock>("InformationOpacityLabel")!.IsVisible = true;
-                    _informationOpacity = new InformationOpacityEditor(info, opacitySpin, colorPicker);
-                }
-                else if (alphaProp != null)
-                {
-                    var rawAlpha = Convert.ToDouble(alphaProp.GetValue(_drawing));
-                    opacitySpin.Value = (decimal)Math.Clamp(Math.Round(rawAlpha / 2.55), 1.0, 100.0);
+                    _strokeOpacity = new InformationOpacityEditor(info, opacitySpin, colorPicker);
                 }
                 else
                 {
-                    opacitySpin.Value = (decimal)Math.Clamp(Math.Round((double)_drawing.Color.A / 2.55), 1.0, 100.0);
+                    LoadGenericOpacity(opacitySpin, _drawing, alphaProp);
                 }
             }
 
@@ -301,6 +294,20 @@ public partial class DrawingSettingsDialog : Window
             {
                 dynamicSettingsView.IsVisible = false;
             }
+            if (_panelDefinition.SpecificSubCategories is { Count: > 1 } subCategories
+                && this.FindControl<ListBox>("CategoryListBox") is { } subCategoryList)
+            {
+                for (int i = 1; i < subCategories.Count; i++)
+                {
+                    var sub = subCategories[i];
+                    subCategoryList.Items.Add(new ListBoxItem
+                    {
+                        Name = $"SpecificSubCategoryItem_{i}",
+                        Content = LocalizationManager.Instance[sub.TitleKey],
+                        Padding = new global::Avalonia.Thickness(24, 8, 12, 8)
+                    });
+                }
+            }
         }
         else
         {
@@ -313,6 +320,19 @@ public partial class DrawingSettingsDialog : Window
 
             if (genericColorPanel != null) genericColorPanel.IsVisible = true;
             if (thicknessPanel != null) thicknessPanel.IsVisible = true;
+        }
+
+        // Panel activation can override the initial General Color visibility.
+        if (_drawing != null && !_usesGenericAlpha && _strokeOpacity == null && _drawing is not InformationObject
+            && (_panelDefinition?.SupportsStrokeColor ?? true) && genericColorPanel?.IsVisible == true
+            && (_panelDefinition?.SupportsStrokeOpacity ?? true) && _drawing is not IIndependentStrokeAlpha
+            && this.FindControl<ColorPicker>("ColorPickerControl") is { IsEnabled: true } picker)
+        {
+            this.FindControl<StackPanel>("GenericOpacityPanel")!.IsVisible = true;
+            this.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible = false;
+            this.FindControl<TextBlock>("InformationOpacityLabel")!.IsVisible = true;
+            _strokeOpacity = new GeneralStrokeOpacityEditor(_drawing,
+                this.FindControl<NumericUpDown>("GenericOpacitySpin")!, picker);
         }
 
         _toolDisplayName = displayName;
@@ -366,6 +386,18 @@ public partial class DrawingSettingsDialog : Window
         bool isGeneral = (selectedIndex == 0);
         generalSection.IsVisible = isGeneral;
         specificSection.IsVisible = !isGeneral;
+
+        if (_panelDefinition?.SpecificSubCategories is { Count: > 0 } subCats)
+        {
+            int activeSubIdx = isGeneral ? 0 : Math.Clamp(selectedIndex - 1, 0, subCats.Count - 1);
+            for (int i = 0; i < subCats.Count; i++)
+            {
+                if (this.FindControl<Control>(subCats[i].PanelControlName) is { } subPanel)
+                {
+                    subPanel.IsVisible = !isGeneral && i == activeSubIdx;
+                }
+            }
+        }
 
         if (headerTitleText != null)
         {
@@ -436,6 +468,8 @@ public partial class DrawingSettingsDialog : Window
     private bool ApplyCurrentSettingsToModel()
     {
         if (_drawing == null) return false;
+        int percent = 0;
+        if (_strokeOpacity != null && !_strokeOpacity.TryRead(out percent)) return false;
         var pinCheck = this.FindControl<CheckBox>("PinToChartCheck");
         var mainCheck = this.FindControl<CheckBox>("MainVisibleStartCheck");
         var offsetSpin = this.FindControl<NumericUpDown>("MainVisibleStartOffsetSpin");
@@ -537,13 +571,13 @@ public partial class DrawingSettingsDialog : Window
                 DrawingPlacementPolicy.DisableMainVisibleStart(_drawing, manager: null, candles: _candles);
             }
         }
-        if (_informationOpacity != null && !_informationOpacity.TryApply()) return false;
+        _strokeOpacity?.Apply(percent);
 
         // Apply generic color & opacity
         var colorPicker = this.FindControl<ColorPicker>("ColorPickerControl");
         var opacitySpin = this.FindControl<NumericUpDown>("GenericOpacitySpin");
         byte? appliedAlpha = null;
-        if (_informationOpacity == null && opacitySpin?.Value != null)
+        if (_usesGenericAlpha && opacitySpin?.Value != null)
         {
             double pct = (double)opacitySpin.Value;
             appliedAlpha = (byte)Math.Clamp((int)Math.Round(pct * 2.55), 1, 255);
@@ -562,7 +596,7 @@ public partial class DrawingSettingsDialog : Window
             }
         }
 
-        if (_informationOpacity == null && colorPicker != null && (_panelDefinition?.SupportsStrokeColor ?? true))
+        if (_strokeOpacity == null && colorPicker != null && (_panelDefinition?.SupportsStrokeColor ?? true))
         {
             var col = colorPicker.Color;
             if (appliedAlpha.HasValue)
@@ -640,8 +674,110 @@ public partial class DrawingSettingsDialog : Window
             }
         }
 
-        if (_informationOpacity == null && !changePin && !changeMainOrParams) _viewModel?.TakeSnapshot();
+
         return true;
+    }
+
+    private static void LoadGenericOpacity(NumericUpDown spin, IChartObject drawing, System.Reflection.PropertyInfo? alpha)
+    {
+        var raw = alpha == null ? drawing.Color.A : Convert.ToDouble(alpha.GetValue(drawing));
+        spin.Value = (decimal)Math.Clamp(Math.Round(raw / 2.55), 1.0, 100.0);
+    }
+
+    private void ReloadColorControls()
+    {
+        if (_drawing == null) return;
+        if (_strokeOpacity != null)
+        {
+            _strokeOpacity.Accept();
+        }
+        else
+        {
+            if (this.FindControl<ColorPicker>("ColorPickerControl") is { } picker) picker.Color = _drawing.Color;
+            if (_usesGenericAlpha && this.FindControl<NumericUpDown>("GenericOpacitySpin") is { } spin)
+                LoadGenericOpacity(spin, _drawing, _drawing.GetType().GetProperty("Alpha",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance));
+        }
+
+        _panelDefinition?.Populate(this, _drawing);
+    }
+
+    private void DisableEditing()
+    {
+        _isBusyOrUnavailable = true;
+        this.FindControl<Button>("ResetButton")!.IsEnabled = false;
+        this.FindControl<Button>("ApplyButton")!.IsEnabled = false;
+    }
+
+    private void BeginSettingsEdit()
+    {
+        if (_coordinator == null) return;
+        try
+        {
+            var begin = _drawing != null && !DrawingToolPresetService.IsPrototype(_drawing)
+                && _coordinator is StockAnalyzer.Avalonia.Services.Drawing.IDrawingSettingsEditGuard guard
+                ? guard.BeginSettingsEdit(_drawing)
+                : _coordinator.BeginEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.SettingsApply);
+            if (begin.Status == DrawingCommandStatus.NotFound)
+            {
+                RetryAfterRestore = true;
+                _drawing = null;
+            }
+            if (begin.IsSuccess)
+            {
+                _activeToken = begin.Token;
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Drawing settings edit unavailable: {ex}");
+        }
+        DisableEditing();
+    }
+
+    private bool CommitSettings(bool retry)
+    {
+        if (_coordinator == null) return true;
+        if (_activeToken is not { } token) return false;
+        _activeToken = null;
+        void Restored(object? sender, EventArgs args) => _restoredDuringCommit = true;
+        _coordinator.SnapshotRestored += Restored;
+        try
+        {
+            var result = _coordinator.Commit(token);
+            if (_restoredDuringCommit)
+            {
+                // Materialization retired the model and every panel bound to it.
+                RetryAfterRestore = retry;
+                _resetPending = false;
+                DisableEditing();
+                return false;
+            }
+            return result.IsSuccess || result.Status == DrawingCommandStatus.NoChange;
+        }
+        catch
+        {
+            DisableEditing();
+            throw;
+        }
+        finally
+        {
+            _coordinator.SnapshotRestored -= Restored;
+        }
+    }
+
+    private void RestoreSettings()
+    {
+        if (_restoredDuringCommit) return;
+        RestoreFailedPin();
+        RestoreFailedMainVisibleStart();
+        _viewModel?.Rollback();
+        if (_resetPending)
+        {
+            _resetPending = false;
+            RedrawPreview?.Invoke();
+        }
     }
 
     private void OnOkClick(object sender, RoutedEventArgs e)
@@ -666,34 +802,28 @@ public partial class DrawingSettingsDialog : Window
         try
         {
             if (!ApplyCurrentSettingsToModel()) return;
-            if (_coordinator != null && _activeToken.HasValue)
+            if (!CommitSettings(retry: false))
             {
-                var commitResult = _coordinator.Commit(_activeToken.Value);
-                _activeToken = null;
-                if (!commitResult.IsSuccess && commitResult.Status != DrawingCommandStatus.NoChange)
-                {
-                    RestoreFailedPin();
-                    RestoreFailedMainVisibleStart();
-                    _viewModel?.Rollback();
-                    Close((DrawingSettingsResult?)DrawingSettingsResult.None);
-                    return;
-                }
+                RestoreSettings();
+                Close((DrawingSettingsResult?)DrawingSettingsResult.None);
+                return;
             }
+            _resetPending = false;
             Close((DrawingSettingsResult?)DrawingSettingsResult.Changed);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"DrawingSettingsDialog commit error: {ex.Message}");
-            RestoreFailedPin();
-            RestoreFailedMainVisibleStart();
-            _viewModel?.Rollback();
+            RestoreSettings();
             Close((DrawingSettingsResult?)DrawingSettingsResult.None);
         }
     }
 
-    private void OnCancelClick(object sender, RoutedEventArgs e)
+    private void OnCancelClick(object sender, RoutedEventArgs e) => Cancel();
+
+    private void Cancel()
     {
-        _viewModel?.Rollback();
+        if (!_isBusyOrUnavailable || _resetPending) RestoreSettings();
         if (_coordinator != null && _activeToken.HasValue)
         {
             _coordinator.Cancel(_activeToken.Value);
@@ -710,6 +840,7 @@ public partial class DrawingSettingsDialog : Window
             return;
         }
 
+        if (_resetPending) RestoreSettings();
         if (_coordinator != null && _activeToken.HasValue)
         {
             _coordinator.Cancel(_activeToken.Value);
@@ -718,10 +849,12 @@ public partial class DrawingSettingsDialog : Window
         Close((DrawingSettingsResult?)DrawingSettingsResult.Deleted);
     }
 
-    private void OnResetClick(object sender, RoutedEventArgs e)
+    private void OnResetClick(object sender, RoutedEventArgs e) =>
+        PreviewReset(DrawingThemeContext.GetConfiguredDrawingColor());
+
+    internal void PreviewReset(Color defaultColor)
     {
-        DrawingThemeContext.ResetDefaultColor();
-        var defaultColor = DrawingThemeContext.DefaultColor;
+        if (_drawing == null || _isBusyOrUnavailable || (_coordinator != null && !_activeToken.HasValue)) return;
 
         var colorPicker = this.FindControl<ColorPicker>("ColorPickerControl");
         if (colorPicker != null)
@@ -735,7 +868,7 @@ public partial class DrawingSettingsDialog : Window
             thicknessSpin.Value = (decimal)DrawingThemeContext.DefaultStrokeThickness;
         }
 
-        var strokeProp = _drawing?.GetType().GetProperty("StrokeStyle", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        var strokeProp = _drawing.GetType().GetProperty("StrokeStyle", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
         var strokeStyleCombo = this.FindControl<ComboBox>("StrokeStyleCombo");
         if (strokeStyleCombo != null)
         {
@@ -743,42 +876,36 @@ public partial class DrawingSettingsDialog : Window
         }
 
         var opacitySpin = this.FindControl<NumericUpDown>("GenericOpacitySpin");
-        var alphaProp = _drawing?.GetType().GetProperty("Alpha", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        var alphaProp = _drawing.GetType().GetProperty("Alpha", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
 
-        if (_drawing != null)
+        _resetPending = true;
+        if (_strokeOpacity == null && _drawing.Color != defaultColor) _drawing.Color = defaultColor;
+        _drawing.Thickness = DrawingThemeContext.DefaultStrokeThickness;
+        if (strokeProp != null && strokeProp.CanWrite)
         {
-            _drawing.Color = defaultColor;
-            _drawing.Thickness = DrawingThemeContext.DefaultStrokeThickness;
-            if (strokeProp != null && strokeProp.CanWrite)
-            {
-                strokeProp.SetValue(_drawing, DrawingStrokeStyle.Solid);
-            }
+            strokeProp.SetValue(_drawing, DrawingStrokeStyle.Solid);
+        }
 
-            if (_informationOpacity != null)
-            {
-                _informationOpacity.Reset(defaultColor);
-            }
-            else if (alphaProp != null && alphaProp.CanWrite)
-            {
-                if (alphaProp.PropertyType == typeof(byte)) alphaProp.SetValue(_drawing, (byte)100);
-                else if (alphaProp.PropertyType == typeof(int)) alphaProp.SetValue(_drawing, 100);
+        if (_strokeOpacity != null)
+        {
+            _strokeOpacity.Reset(defaultColor);
+        }
+        else if (alphaProp != null && alphaProp.CanWrite)
+        {
+            if (alphaProp.PropertyType == typeof(byte)) alphaProp.SetValue(_drawing, (byte)100);
+            else if (alphaProp.PropertyType == typeof(int)) alphaProp.SetValue(_drawing, 100);
 
-                if (opacitySpin != null)
-                {
-                    opacitySpin.Value = (decimal)Math.Clamp(Math.Round(100.0 / 2.55), 1.0, 100.0);
-                }
-            }
-            else if (opacitySpin != null)
+            if (opacitySpin != null)
             {
-                opacitySpin.Value = 100m;
+                opacitySpin.Value = (decimal)Math.Clamp(Math.Round(100.0 / 2.55), 1.0, 100.0);
             }
-
-            _onApply?.Invoke(_drawing);
         }
         else if (opacitySpin != null)
         {
             opacitySpin.Value = 100m;
         }
+
+        RedrawPreview?.Invoke();
     }
 
     /// <summary>
@@ -793,31 +920,22 @@ public partial class DrawingSettingsDialog : Window
         try
         {
             if (!ApplyCurrentSettingsToModel()) return;
-            if (_coordinator != null && _activeToken.HasValue)
+            if (!CommitSettings(retry: true))
             {
-                var commitResult = _coordinator.Commit(_activeToken.Value);
-                if (!commitResult.IsSuccess && commitResult.Status != DrawingCommandStatus.NoChange)
+                if (_restoredDuringCommit)
                 {
-                    RestoreFailedPin();
-                    RestoreFailedMainVisibleStart();
-                    _viewModel?.Rollback();
-                    var retryBegin = _coordinator.BeginEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.SettingsApply);
-                    _activeToken = retryBegin.IsSuccess ? retryBegin.Token : null;
-                    if (!_activeToken.HasValue)
-                    {
-                        _isBusyOrUnavailable = true;
-                    }
+                    Close((DrawingSettingsResult?)DrawingSettingsResult.None);
                     return;
                 }
-                var begin = _coordinator.BeginEdit(StockAnalyzer.Core.Models.Drawing.DrawingOperationKind.SettingsApply);
-                _activeToken = begin.IsSuccess ? begin.Token : null;
-                if (!_activeToken.HasValue)
-                {
-                    _isBusyOrUnavailable = true;
-                }
+                RestoreSettings();
+                ReloadColorControls();
+                BeginSettingsEdit();
+                if (RetryAfterRestore) Close((DrawingSettingsResult?)DrawingSettingsResult.None);
+                return;
             }
+            _resetPending = false;
             _layerRevision = _layerService?.Revision;
-            if (_restorePin != null || _restoreMainVisibleStart != null || _informationOpacity != null)
+            if (_restorePin != null || _restoreMainVisibleStart != null || _strokeOpacity != null)
             {
                 _restorePin = null;
                 _restoreMainVisibleStart = null;
@@ -835,42 +953,58 @@ public partial class DrawingSettingsDialog : Window
                 {
                     _mainVisibleStartAtOpen = false;
                 }
-                _informationOpacity?.Accept();
-                _viewModel?.TakeSnapshot();
+                _strokeOpacity?.Accept();
+            }
+            _viewModel?.TakeSnapshot();
+            // The accepted target may be replaced when the next transaction refreshes the tab.
+            try
+            {
+                _onApply?.Invoke(_drawing);
+            }
+            finally
+            {
+                BeginSettingsEdit();
+            }
+            if (RetryAfterRestore)
+            {
+                Close((DrawingSettingsResult?)DrawingSettingsResult.None);
+                return;
             }
             UpdateMainVisibleStartUiState();
-            _onApply?.Invoke(_drawing);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"DrawingSettingsDialog apply error: {ex.Message}");
-            RestoreFailedPin();
-            RestoreFailedMainVisibleStart();
-            _viewModel?.Rollback();
+            if (_restoredDuringCommit || RetryAfterRestore)
+            {
+                _resetPending = false;
+                Close((DrawingSettingsResult?)DrawingSettingsResult.None);
+                return;
+            }
+            RestoreSettings();
+            ReloadColorControls();
         }
     }
 
-    private sealed class InformationOpacityEditor
+    private abstract class StrokeOpacityEditor
     {
-        private readonly InformationObject _info;
+        protected const int FullPercent = 100;
         private readonly NumericUpDown _spin;
-        private readonly ColorPicker _picker;
-        private Color _stroke;
-        private int _border;
-        private decimal _display;
-        private bool _edited;
+        protected readonly ColorPicker _picker;
+        protected Color _stroke;
+        protected decimal _display;
+        protected bool _edited;
         private string? _invalidText;
+        private TextBox? _textEditor;
 
-        public InformationOpacityEditor(InformationObject info, NumericUpDown spin, ColorPicker picker)
+        protected StrokeOpacityEditor(NumericUpDown spin, ColorPicker picker)
         {
-            _info = info;
             _spin = spin;
             _picker = picker;
             picker.IsAlphaEnabled = false;
             picker.IsAlphaVisible = false;
             spin.Minimum = 0;
             spin.Increment = 1;
-            Accept();
 
             // ValueChanged alone cannot distinguish retyping a rounded zero from a no-op.
             spin.AddHandler(InputElement.TextInputEvent, (_, e) =>
@@ -881,6 +1015,7 @@ public partial class DrawingSettingsDialog : Window
             spin.TemplateApplied += (_, args) =>
             {
                 if (args.NameScope.Find<TextBox>("PART_TextBox") is not { } editor) return;
+                _textEditor = editor;
                 editor.PastingFromClipboard += (_, _) => MarkEdited();
                 editor.CuttingToClipboard += (_, _) => MarkEdited();
                 editor.AddHandler(InputElement.KeyDownEvent, (_, e) =>
@@ -901,43 +1036,117 @@ public partial class DrawingSettingsDialog : Window
 
         private static bool TryPercent(string? text, out int value) =>
             int.TryParse(text, NumberStyles.Integer, CultureInfo.CurrentCulture, out value)
-            && value is >= 0 and <= 100;
+            && value is >= 0 and <= FullPercent;
 
         private void RememberInvalid(string? text)
         {
             if (!TryPercent(text, out _)) _invalidText = text ?? string.Empty;
         }
 
-        public void Accept()
+        public abstract void Accept();
+        public abstract void Reset(Color theme);
+        public abstract void Apply(int percent);
+
+        protected void Display(decimal alpha)
         {
-            _stroke = _info.Color;
-            _border = _info.BorderOpacity;
-            var alpha = Math.Round(_stroke.A * _border / 100m, MidpointRounding.ToEven);
-            _display = Math.Round(alpha * 100m / byte.MaxValue, MidpointRounding.ToEven);
+            _display = Math.Round(alpha * FullPercent / byte.MaxValue, MidpointRounding.ToEven);
             _spin.Value = _display;
             _edited = false;
             _invalidText = null;
         }
 
-        public void Reset(Color theme)
+        protected void ResetInput()
         {
             MarkEdited();
-            _info.Color = Color.FromRgb(theme.R, theme.G, theme.B);
-            _info.BorderOpacity = 100;
-            _spin.Value = 100;
-            _spin.Text = "100";
+            _spin.Value = FullPercent;
+            _spin.Text = FullPercent.ToString(CultureInfo.CurrentCulture);
         }
 
-        public bool TryApply()
+        public bool TryRead(out int percent)
         {
-            if (_invalidText != null || !TryPercent(_spin.Text, out int percent)
+            percent = 0;
+            if (_invalidText != null || !TryPercent(_spin.Text, out percent)
                 || _spin.Value is not decimal value || value != percent)
             {
-                if (_invalidText != null) _spin.Text = _invalidText;
-                _spin.Focus();
+                // Focusing the spin can normalize Text. Restore the rejected input last.
+                if (_textEditor != null) _textEditor.Focus();
+                else _spin.Focus();
+                if (_invalidText != null)
+                {
+                    _spin.Text = _invalidText;
+                    if (_textEditor != null) _textEditor.Text = _invalidText;
+                }
                 return false;
             }
+            return true;
+        }
+    }
 
+    private sealed class GeneralStrokeOpacityEditor : StrokeOpacityEditor
+    {
+        private readonly IChartObject _drawing;
+
+        public GeneralStrokeOpacityEditor(IChartObject drawing, NumericUpDown spin, ColorPicker picker)
+            : base(spin, picker)
+        {
+            _drawing = drawing;
+            Accept();
+        }
+
+        public override void Accept()
+        {
+            _stroke = _drawing.Color;
+            _picker.Color = _stroke;
+            Display(_stroke.A);
+        }
+
+        public override void Reset(Color theme)
+        {
+            var opaque = Color.FromRgb(theme.R, theme.G, theme.B);
+            if (_drawing.Color != opaque) _drawing.Color = opaque;
+            ResetInput();
+        }
+
+        public override void Apply(int percent)
+        {
+            var rgb = _picker.Color;
+            byte alpha = _edited || percent != _display
+                ? (byte)Math.Round((decimal)byte.MaxValue * percent / FullPercent, MidpointRounding.ToEven)
+                : _stroke.A;
+            var color = Color.FromArgb(alpha, rgb.R, rgb.G, rgb.B);
+            if (_drawing.Color != color) _drawing.Color = color;
+        }
+    }
+
+    private sealed class InformationOpacityEditor : StrokeOpacityEditor
+    {
+        private readonly InformationObject _info;
+        private int _border;
+
+        public InformationOpacityEditor(InformationObject info, NumericUpDown spin, ColorPicker picker)
+            : base(spin, picker)
+        {
+            _info = info;
+            Accept();
+        }
+
+        public override void Accept()
+        {
+            _stroke = _info.Color;
+            _picker.Color = _stroke;
+            _border = _info.BorderOpacity;
+            Display(Math.Round((decimal)_stroke.A * _border / FullPercent, MidpointRounding.ToEven));
+        }
+
+        public override void Reset(Color theme)
+        {
+            _info.Color = Color.FromRgb(theme.R, theme.G, theme.B);
+            _info.BorderOpacity = FullPercent;
+            ResetInput();
+        }
+
+        public override void Apply(int percent)
+        {
             var rgb = _picker.Color;
             var color = Color.FromArgb(_stroke.A, rgb.R, rgb.G, rgb.B);
             if (_edited || percent != _display)
@@ -956,7 +1165,6 @@ public partial class DrawingSettingsDialog : Window
                 _info.Color = color;
                 _info.BorderOpacity = _border;
             }
-            return true;
         }
     }
 
@@ -1062,6 +1270,7 @@ public partial class DrawingSettingsDialog : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (_resetPending) RestoreSettings();
         if (_coordinator != null && _activeToken.HasValue)
         {
             _coordinator.Cancel(_activeToken.Value);

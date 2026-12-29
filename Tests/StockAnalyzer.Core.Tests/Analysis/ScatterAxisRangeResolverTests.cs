@@ -94,8 +94,7 @@ public class ScatterAxisRangeResolverTests
     [Fact]
     public void TheOutputsOutsideTheirRange_GetAnAutomaticAxis()
     {
-        // 12 + JarqueBera.JBStatistic + LjungBoxQ.QStatistic + GranvilleBuySignal.RuleCode + GranvilleSellSignal.RuleCode (discrete rule codes [0,4] / [-4,0] outside fixed [0,1.2]).
-        Assert.Equal(16, ScatterAxisRangeResolver.OutputsOutsideTheirRange.Count);
+        Assert.Equal(21, ScatterAxisRangeResolver.OutputsOutsideTheirRange.Count);
         foreach ((IndicatorType type, string output) in ScatterAxisRangeResolver.OutputsOutsideTheirRange)
         {
             var metric = ScatterMetricTestKit.Indicator(type, 0, output);
@@ -263,7 +262,7 @@ public class ScatterAxisRangeResolverTests
         }
 
         Audit("daily 600 bars", DailyAuditSeries(), null);
-        Audit("weekly (aggregated 12,000 days)", WeeklyAuditSeries(), new HashSet<IndicatorType> { IndicatorType.IFFTInstantaneousPhase });
+        Audit("weekly (aggregated 12,000 days)", WeeklyAuditSeries(), new HashSet<IndicatorType> { IndicatorType.IFFTInstantaneousPhase, IndicatorType.OrderedStructureEvidence });
         Audit("flat 600 bars with a step up at bar 500", StepAuditSeries(), new HashSet<IndicatorType> { IndicatorType.SSAAnomaly });
 
         string[] unfounded = table.Except(firstSeen.Keys, StringComparer.Ordinal).ToArray();

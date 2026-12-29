@@ -22,6 +22,8 @@
         WindowStartupLocation="CenterOwner">
   <Window.Resources>
     <conv:EnumToLocalizedDisplayNameConverter x:Key="EnumToLocalizedDisplayNameConverter" />
+    <!-- The footer action group, not the individual buttons, owns horizontal spacing. -->
+    <Thickness x:Key="FooterActionMargin">0</Thickness>
   </Window.Resources>
   <Window.Styles>
     <!-- Calendar picker button icon (the default glyph reads as a number); one resource file shared by this window. -->
@@ -118,7 +120,7 @@
         <RowDefinition Height="{x:Static ui:PrlUiLayout.HeaderRow}" />
         <RowDefinition Height="{x:Static ui:PrlUiLayout.BodyRow}" />
         <RowDefinition Height="{x:Static ui:PrlUiLayout.RunStatusRow}" />
-        <RowDefinition Height="{x:Static ui:PrlUiLayout.FooterRow}" />
+        <RowDefinition Height="Auto" />
       </Grid.RowDefinitions>
 
       <!-- Header (SA_UI_SUBWINDOW_STANDARD 1.1) -->
@@ -523,44 +525,48 @@
                                Message="{Binding Message}"
                                MessageAutomationId="{x:Static ui:PrlUiConstants.Message}" />
 
-      <!-- Footer (SA_UI_SUBWINDOW_STANDARD 1.1): status on the left, Start then Cancel on the right -->
-      <Border Grid.Row="3" Background="{DynamicResource Brush.Background.Tertiary}" BorderBrush="{DynamicResource Brush.Border.Primary}"
-              BorderThickness="{x:Static ui:PrlUiLayout.FooterBorder}" Padding="{x:Static ui:PrlUiLayout.BarPadding}">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="{x:Static ui:RlUiLayout.FieldGap}">
-            <TextBlock Classes="label" Text="{l:Localize Rl.Ui.Field.Status}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="0" />
-            <TextBlock Classes="value" Text="{Binding StatusDisplay}" FontWeight="SemiBold" VerticalAlignment="Center"
-                       AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Status}" />
-          </StackPanel>
-
-          <!-- Next to the status: the one reason Start is disabled (blocking reasons only) above the state labels of the options that change what the result means.
-               Two rows in a cell of the star column, so neither can push the other (or the buttons) out of the window: the reason keeps the cell width, the labels wrap. -->
-          <Grid Grid.Column="1" RowDefinitions="Auto,Auto" Margin="{x:Static ui:RunModeBadgeLayout.FooterMargin}" VerticalAlignment="Center">
-            <TextBlock Classes="diagnostic warning" Text="{Binding StartBlockerDisplay}" IsVisible="{Binding HasStartBlocker}"
-                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                       AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.StartBlocker}" />
-            <ItemsControl Grid.Row="1" ItemsSource="{Binding ModeBadges}" IsVisible="{Binding HasModeBadges}" VerticalAlignment="Center"
-                          AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.ModeBadges}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" ItemSpacing="{x:Static ui:RunModeBadgeLayout.Spacing}" LineSpacing="{x:Static ui:RunModeBadgeLayout.LineSpacing}" /></ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="x:String">
-                  <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="{x:Static ui:RunModeBadgeLayout.Corner}" Padding="{x:Static ui:RunModeBadgeLayout.Padding}">
-                    <TextBlock Classes="diagnostic" Text="{Binding}" VerticalAlignment="Center" />
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </Grid>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="{x:Static ui:PrlUiLayout.ButtonSpacing}">
-            <Button Classes="action" Content="{l:Localize Prl.Start}" Command="{Binding StartCommand}" Theme="{DynamicResource PrimaryButtonStyle}" FontWeight="Bold"
-                    MinWidth="{x:Static ui:PrlUiLayout.ButtonMinimumWidth}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Start}" />
-            <Button Classes="action" Content="{l:Localize Rl.Cancel}" Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}"
-                    MinWidth="{x:Static ui:PrlUiLayout.ButtonMinimumWidth}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Cancel}" />
-          </StackPanel>
+      <!-- Portfolio information grows independently of the standard fixed-height action bar. -->
+      <Grid Grid.Row="3" Background="{DynamicResource Brush.Background.Tertiary}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="{x:Static ui:PrlUiLayout.FooterRow}" />
+        </Grid.RowDefinitions>
+        <Grid x:Name="FooterDetails" RowDefinitions="Auto,Auto">
+          <TextBlock Classes="diagnostic warning" Text="{Binding StartBlockerDisplay}" IsVisible="{Binding HasStartBlocker}"
+                     TextWrapping="Wrap" Margin="{x:Static ui:PrlUiLayout.BarPadding}"
+                     AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.StartBlocker}" />
+          <ItemsControl Grid.Row="1" ItemsSource="{Binding ModeBadges}" IsVisible="{Binding HasModeBadges}"
+                        Margin="{x:Static ui:PrlUiLayout.BarPadding}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.ModeBadges}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" ItemSpacing="{x:Static ui:RunModeBadgeLayout.Spacing}" LineSpacing="{x:Static ui:RunModeBadgeLayout.LineSpacing}" /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <Border Background="{DynamicResource Brush.Background.Secondary}" CornerRadius="{x:Static ui:RunModeBadgeLayout.Corner}" Padding="{x:Static ui:RunModeBadgeLayout.Padding}">
+                  <TextBlock Classes="diagnostic" Text="{Binding}" VerticalAlignment="Center" />
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
         </Grid>
-      </Border>
+
+        <Border x:Name="FooterActions" Grid.Row="1" BorderBrush="{DynamicResource Brush.Border.Primary}"
+                BorderThickness="{x:Static ui:PrlUiLayout.FooterBorder}" Padding="{x:Static ui:RunModeBadgeLayout.FooterMargin}">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="value" VerticalAlignment="Center" AutomationProperties.Name="{Binding StatusDisplay}"
+                       AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Status}">
+              <Run Text="{l:Localize Rl.Ui.Field.Status}" Foreground="{DynamicResource Brush.Text.Secondary}" /><Run Text="&#32;" /><Run Text="{Binding StatusDisplay}" FontWeight="SemiBold" />
+            </TextBlock>
+            <!-- The group owns the action gap; do not add a second gap from the theme on each button. -->
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="{x:Static ui:PrlUiLayout.ButtonSpacing}">
+              <Button Classes="action" Margin="{StaticResource FooterActionMargin}" Content="{l:Localize Prl.Start}" Command="{Binding StartCommand}" Theme="{DynamicResource PrimaryButtonStyle}" FontWeight="Bold"
+                      MinWidth="{x:Static ui:PrlUiLayout.ButtonMinimumWidth}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Start}" />
+              <Button Classes="action" Margin="{StaticResource FooterActionMargin}" Content="{l:Localize Rl.Cancel}" Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}"
+                      MinWidth="{x:Static ui:PrlUiLayout.ButtonMinimumWidth}" AutomationProperties.AutomationId="{x:Static ui:PrlUiConstants.Cancel}" />
+            </StackPanel>
+          </Grid>
+        </Border>
+      </Grid>
     </Grid>
   </Border>
 </Window>

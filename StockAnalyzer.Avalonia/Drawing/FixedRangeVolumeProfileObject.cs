@@ -13,7 +13,7 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
-public class FixedRangeVolumeProfileObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool
+public class FixedRangeVolumeProfileObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, StockAnalyzer.Avalonia.Drawing.IMainVisibleStartFrameTool, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

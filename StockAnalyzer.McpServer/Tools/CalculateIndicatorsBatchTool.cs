@@ -262,6 +262,10 @@ internal sealed class CalculateIndicatorsBatchTool : IMcpTool
         {
             return new Item(requestedSymbol, null, warnings, error.Code, _sanitizer.Sanitize(error.Message));
         }
+        catch (OhlcQuarantinedSymbolException error)
+        {
+            return new Item(requestedSymbol, null, warnings, ToolErrorCodes.DataUnavailable, _sanitizer.Sanitize(error.Message));
+        }
     }
 
     private async Task<IReadOnlyList<CandleData>> LoadOwnFrameComparisonCachedAsync(

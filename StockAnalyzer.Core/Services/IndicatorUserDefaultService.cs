@@ -26,7 +26,6 @@ public class IndicatorUserDefaultService : IIndicatorUserDefaultService, IDispos
     private const string DefaultsFileName = "user_indicator_defaults.json";
     private readonly ILogger<IndicatorUserDefaultService> _logger;
     private readonly JsonSerializerOptions _jsonOptions;
-    private readonly SemaphoreSlim _semaphore = new(1, 1);
     private bool _isDisposed;
 
     public IndicatorUserDefaultService() : this(null)
@@ -47,177 +46,167 @@ public class IndicatorUserDefaultService : IIndicatorUserDefaultService, IDispos
         };
     }
 
-    private string GetFilePath() => PathDiscovery.ResolveIndicatorDefaultsPath(DefaultsFileName);
+    private static string GetFilePath() =>
+        Path.GetFullPath(PathDiscovery.ResolveIndicatorDefaultsPathWithoutCreating(DefaultsFileName));
+
+    // File.Exists also returns false for unreadable paths. Only the open can prove absence.
+    private static FileStream? OpenSnapshot(string path)
+    {
+        try { return AtomicJsonFile.OpenForRead(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    private static Dictionary<IndicatorType, CoreIndicatorSettings> ToDefaults(List<CoreIndicatorSettings>? list)
+    {
+        var result = new Dictionary<IndicatorType, CoreIndicatorSettings>();
+        if (list == null) return result;
+        foreach (var item in list)
+        {
+            if (item == null) throw new JsonException("An indicator default cannot be null.");
+            if (item.TypeEnum is not { } type) continue;
+            DefaultCoreIndicatorSettings.AutoHeal(item);
+            IndicatorTimeframePolicy.ForceSameAsChart(item);
+            result[type] = item;
+        }
+        return result;
+    }
 
     /// <inheritdoc />
     public async Task<Dictionary<IndicatorType, CoreIndicatorSettings>> LoadUserDefaultsAsync()
     {
-        var filePath = GetFilePath();
-        if (!File.Exists(filePath))
-        {
-            return new Dictionary<IndicatorType, CoreIndicatorSettings>();
-        }
-
-        await _semaphore.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-            var list = await JsonSerializer.DeserializeAsync<List<CoreIndicatorSettings>>(stream, _jsonOptions).ConfigureAwait(false);
-            if (list == null) return new Dictionary<IndicatorType, CoreIndicatorSettings>();
-
-            var result = new Dictionary<IndicatorType, CoreIndicatorSettings>();
-            foreach (var item in list)
-            {
-                if (item.TypeEnum.HasValue)
-                {
-                    DefaultCoreIndicatorSettings.AutoHeal(item);
-                    IndicatorTimeframePolicy.ForceSameAsChart(item); // a file written before this rule may carry one
-                    result[item.TypeEnum.Value] = item;
-                }
-            }
-            return result;
-        }
+        var path = GetFilePath();
+        try { return await ReadSnapshotAsync(path, forMutation: false, recoverMalformed: false).ConfigureAwait(false); }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to load indicator user defaults from {FilePath}", filePath);
+            _logger.LogError(ex, "Failed to load indicator user defaults from {FilePath}", path);
             if (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex)) throw;
-            return new Dictionary<IndicatorType, CoreIndicatorSettings>();
-        }
-        finally
-        {
-            _semaphore.Release();
+            return new();
         }
     }
 
     /// <inheritdoc />
     public Dictionary<IndicatorType, CoreIndicatorSettings> LoadUserDefaults()
     {
-        var filePath = GetFilePath();
-        if (!File.Exists(filePath))
-        {
-            return new Dictionary<IndicatorType, CoreIndicatorSettings>();
-        }
-
-        _semaphore.Wait();
+        var path = GetFilePath();
         try
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var list = JsonSerializer.Deserialize<List<CoreIndicatorSettings>>(stream, _jsonOptions);
-            if (list == null) return new Dictionary<IndicatorType, CoreIndicatorSettings>();
-
-            var result = new Dictionary<IndicatorType, CoreIndicatorSettings>();
-            foreach (var item in list)
-            {
-                if (item.TypeEnum.HasValue)
-                {
-                    DefaultCoreIndicatorSettings.AutoHeal(item);
-                    IndicatorTimeframePolicy.ForceSameAsChart(item); // a file written before this rule may carry one
-                    result[item.TypeEnum.Value] = item;
-                }
-            }
-            return result;
+            using var stream = OpenSnapshot(path);
+            if (stream == null || stream.Length == 0) return new();
+            return ToDefaults(JsonSerializer.Deserialize<List<CoreIndicatorSettings>>(stream, _jsonOptions));
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to load indicator user defaults from {FilePath}", filePath);
+            _logger.LogError(ex, "Failed to load indicator user defaults from {FilePath}", path);
             if (DefaultCoreIndicatorSettings.IsLegacyTypeConflict(ex)) throw;
-            return new Dictionary<IndicatorType, CoreIndicatorSettings>();
+            return new();
         }
-        finally
+    }
+
+    private async Task<Dictionary<IndicatorType, CoreIndicatorSettings>> ReadSnapshotAsync(
+        string path, bool forMutation, bool recoverMalformed)
+    {
+        using var stream = OpenSnapshot(path);
+        if (stream == null || stream.Length == 0) return new();
+        List<CoreIndicatorSettings>? list;
+        try
         {
-            _semaphore.Release();
+            list = await JsonSerializer.DeserializeAsync<List<CoreIndicatorSettings>>(stream, _jsonOptions).ConfigureAwait(false);
+        }
+        catch (JsonException) when (forMutation)
+        {
+            // The typed reader uses JsonException for both syntax and conversion errors.
+            // Recheck only a failed read, on the very same handle; its model-depth limit is not a syntax error.
+            stream.Position = 0;
+            try
+            {
+                using var validJson = await JsonDocument.ParseAsync(stream, new JsonDocumentOptions { MaxDepth = int.MaxValue }).ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                if (recoverMalformed) await PreserveMalformedAsync(stream, path).ConfigureAwait(false);
+                return new();
+            }
+            throw;
+        }
+        // Legacy conflicts and other model conversion errors are never malformed-file recovery cases.
+        return ToDefaults(list);
+    }
+
+    private static async Task PreserveMalformedAsync(FileStream source, string path)
+    {
+        string copyPath = $"{path}.corrupt.{Guid.NewGuid():N}";
+        source.Position = 0;
+        await using (var output = new FileStream(copyPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            AtomicJsonFile.StreamBufferSize, useAsync: true))
+        {
+            await source.CopyToAsync(output).ConfigureAwait(false);
+        }
+
+        using var copy = AtomicJsonFile.OpenForRead(copyPath);
+        if (copy.Length != source.Length) throw new IOException("The recovery copy length does not match.");
+        source.Position = 0;
+        var expected = new byte[AtomicJsonFile.StreamBufferSize];
+        var actual = new byte[expected.Length];
+        int count;
+        while ((count = await source.ReadAsync(expected).ConfigureAwait(false)) != 0)
+        {
+            await copy.ReadExactlyAsync(actual.AsMemory(0, count)).ConfigureAwait(false);
+            if (!expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count)))
+                throw new IOException("The recovery copy does not match the original.");
         }
     }
 
     /// <inheritdoc />
-    public async Task SaveUserDefaultAsync(CoreIndicatorSettings settings)
+    public Task SaveUserDefaultAsync(CoreIndicatorSettings settings) => SaveIfKnownAsync(settings);
+
+    // The dialog must distinguish a no-op from a commit without changing the public Task contract.
+    internal async Task<bool> SaveIfKnownAsync(CoreIndicatorSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (!settings.TypeEnum.HasValue) return;
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed), this);
+        if (settings.TypeEnum is not { } type || !Enum.IsDefined(type)) return false;
 
-        var defaults = await LoadUserDefaultsAsync().ConfigureAwait(false);
+        var path = GetFilePath();
+        using var lease = await SerializedPathGate.AcquireAsync(path).ConfigureAwait(false);
+        var defaults = await ReadSnapshotAsync(path, forMutation: true, recoverMalformed: true).ConfigureAwait(false);
         var clone = settings.Clone();
         clone.IsEnabled = true;
-        IndicatorTimeframePolicy.ForceSameAsChart(clone); // a default is a template of values, never a placement on a time frame
-        defaults[settings.TypeEnum.Value] = clone;
-
-        await WriteUserDefaultsAsync(defaults.Values.ToList()).ConfigureAwait(false);
+        IndicatorTimeframePolicy.ForceSameAsChart(clone);
+        defaults[type] = clone;
+        await AtomicJsonFile.SaveAsync(path, defaults.Values.ToList(), _jsonOptions, preserveBackup: true).ConfigureAwait(false);
+        return true;
     }
 
     /// <inheritdoc />
-    public async Task ResetToSystemDefaultAsync(IndicatorType type)
+    public Task ResetToSystemDefaultAsync(IndicatorType type) => ResetIfPresentAsync(type);
+
+    internal async Task<bool> ResetIfPresentAsync(IndicatorType type)
     {
-        var defaults = await LoadUserDefaultsAsync().ConfigureAwait(false);
-        if (defaults.Remove(type))
-        {
-            await WriteUserDefaultsAsync(defaults.Values.ToList()).ConfigureAwait(false);
-        }
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed), this);
+        var path = GetFilePath();
+        using var lease = await SerializedPathGate.AcquireAsync(path).ConfigureAwait(false);
+        var defaults = await ReadSnapshotAsync(path, forMutation: true, recoverMalformed: false).ConfigureAwait(false);
+        if (!defaults.Remove(type)) return false;
+        await AtomicJsonFile.SaveAsync(path, defaults.Values.ToList(), _jsonOptions, preserveBackup: true).ConfigureAwait(false);
+        return true;
     }
 
     /// <inheritdoc />
     public async Task ResetAllToSystemDefaultAsync()
     {
-        var filePath = GetFilePath();
-        await _semaphore.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (File.Exists(filePath))
-            {
-                File.Delete(filePath);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to delete indicator user defaults file at {FilePath}", filePath);
-        }
-        finally
-        {
-            _semaphore.Release();
-        }
-    }
-
-    private async Task WriteUserDefaultsAsync(List<CoreIndicatorSettings> list)
-    {
-        var filePath = GetFilePath();
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        await _semaphore.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            var tempPath = $"{filePath}.tmp";
-            await using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
-            {
-                await JsonSerializer.SerializeAsync(stream, list, _jsonOptions).ConfigureAwait(false);
-            }
-
-            if (File.Exists(filePath))
-            {
-                File.Replace(tempPath, filePath, null);
-            }
-            else
-            {
-                File.Move(tempPath, filePath);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to write indicator user defaults to {FilePath}", filePath);
-        }
-        finally
-        {
-            _semaphore.Release();
-        }
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed), this);
+        var path = GetFilePath();
+        using var lease = await SerializedPathGate.AcquireAsync(path).ConfigureAwait(false);
+        // File.Delete is a no-op for a missing file and does not touch an existing backup.
+        try { File.Delete(path); }
+        catch (DirectoryNotFoundException) { }
     }
 
     public void Dispose()
     {
-        if (_isDisposed) return;
-        _isDisposed = true;
-        _semaphore.Dispose();
+        // Each admitted call owns its path lease, never a disposable instance semaphore.
+        Volatile.Write(ref _isDisposed, true);
         GC.SuppressFinalize(this);
     }
 }

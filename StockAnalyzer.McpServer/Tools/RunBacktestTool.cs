@@ -183,6 +183,17 @@ internal sealed class RunBacktestTool : IMcpTool
 
         string conditionSource = templateText is null ? ConditionsArgument : TemplateIdArgument;
         await _comparisonSymbols.ResolveAsync(conditions.ComparisonSymbols, conditionSource, allowUnregistered, symbolWarnings, cancellationToken).ConfigureAwait(false);
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            await concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+            foreach (var comp in conditions.ComparisonSymbols)
+            {
+                if (!string.IsNullOrWhiteSpace(comp.Symbol))
+                {
+                    await concreteGateway.ThrowIfQuarantinedAsync(comp.Symbol, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
         IReadOnlyList<CandleData> stored = await _gateway.GetCandlesAsync(symbol, timeFrame, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
         if (stored.Count == 0)
         {

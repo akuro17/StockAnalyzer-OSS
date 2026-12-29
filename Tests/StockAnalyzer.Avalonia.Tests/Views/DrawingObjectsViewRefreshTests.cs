@@ -46,6 +46,28 @@ public class DrawingObjectsViewRefreshTests : IClassFixture<IsolatedUiDataRootFi
         _tabB = CreateTab();
     }
 
+    // Text declarations carry stroke color and width, not theme ink or paper. TextObject captures
+    // those two colors on construction. This collection is non-parallel; restore both after each case.
+    private sealed class DeclarationPalette : IDisposable
+    {
+        private static readonly System.Reflection.PropertyInfo Ink = typeof(DrawingThemeContext).GetProperty(nameof(DrawingThemeContext.MainTextSkColor))!;
+        private static readonly System.Reflection.PropertyInfo Paper = typeof(DrawingThemeContext).GetProperty(nameof(DrawingThemeContext.AppBackgroundColor))!;
+        private readonly SKColor _ink = DrawingThemeContext.MainTextSkColor;
+        private readonly global::Avalonia.Media.Color _paper = DrawingThemeContext.AppBackgroundColor;
+
+        public DeclarationPalette()
+        {
+            Ink.SetValue(null, SKColors.Black);
+            Paper.SetValue(null, global::Avalonia.Media.Colors.White);
+        }
+
+        public void Dispose()
+        {
+            Ink.SetValue(null, _ink);
+            Paper.SetValue(null, _paper);
+        }
+    }
+
     private ChartViewModel CreateTab()
     {
         var settingsManager = new StockAnalyzer.Avalonia.Services.MockChartSettingsManager();
@@ -194,6 +216,7 @@ public class DrawingObjectsViewRefreshTests : IClassFixture<IsolatedUiDataRootFi
     [AvaloniaFact]
     public async Task GroupExternalProposal_RealPickerToSceneAndImage()
     {
+        using var palette = new DeclarationPalette();
         string? external=Environment.GetEnvironmentVariable("SA_GROUP_STDIO_E2E_SYMBOL");
         string symbol=external??("XD"+Guid.NewGuid().ToString("N")[..10].ToUpperInvariant());
         _tabA.Symbol=symbol;await StockAnalyzer.Avalonia.Tests.ViewModels.ChartViewModelTestWaits.AwaitLoadsAsync(_tabA);
@@ -302,6 +325,7 @@ public class DrawingObjectsViewRefreshTests : IClassFixture<IsolatedUiDataRootFi
     [InlineData("path")] [InlineData("freehand")] [InlineData("text")]
     public async Task ManualCandidate_RealViewUserFileAndImage(string kind)
     {
+        using var palette = new DeclarationPalette();
         string symbol="XT"+Guid.NewGuid().ToString("N")[..10].ToUpperInvariant();
         _tabA.Symbol=symbol;
         await StockAnalyzer.Avalonia.Tests.ViewModels.ChartViewModelTestWaits.AwaitLoadsAsync(_tabA);

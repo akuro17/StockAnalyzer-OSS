@@ -19,6 +19,7 @@ public static class DrawingRecalculation
     public static void AfterMoveFrame(IChartObject obj, IReadOnlyList<CoreCandleData> candles)
     {
         if (DrawingPinPolicy.IsViewport(obj) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return;
+        if (obj is DistributionRangeObject or Objects.RangeRegimeDiagnosticCardObject) { BeginExtendedDrag(obj); return; }
         if (obj is StockAnalyzer.Avalonia.Drawing.Objects.SsaAnomalyHighlightObject ssaAnomaly)
         {
             ssaAnomaly.Recalculate(candles);
@@ -36,6 +37,13 @@ public static class DrawingRecalculation
         }
     }
 
+    /// <summary>Marks an extended statistics drawing as dragging; no frame calculation is performed.</summary>
+    internal static void BeginExtendedDrag(IChartObject obj)
+    {
+        if (obj is DistributionRangeObject distribution) distribution.BeginExtendedDrag();
+        else if (obj is Objects.RangeRegimeDiagnosticCardObject card) card.BeginExtendedDrag();
+    }
+
     /// <summary>
     /// Recalculates patterns/analyses once a move or drag has finished, instead of on every PointerMoved frame
     /// (LINQ + regression/histogram/pattern-detection recompute per frame caused visible drag stutter, and for
@@ -44,8 +52,9 @@ public static class DrawingRecalculation
     /// </summary>
     public static void AfterMoveCompleted(IChartObject obj, DrawingCalculationContext context)
     {
+        if (obj is DistributionRangeObject distribution) distribution.CompleteExtendedDrag();
+        else if (obj is Objects.RangeRegimeDiagnosticCardObject card) card.CompleteExtendedDrag();
         if (context.Candles == null || DrawingPinPolicy.IsViewport(obj) || DrawingPlacementPolicy.IsMainVisibleStartEnabled(obj)) return;
-
         if (obj is StockAnalyzer.Avalonia.Drawing.Objects.HarmonicPatternObject harmonic)
         {
             harmonic.Recalculate(CandleDataConverter.ToLazy(context.Candles));

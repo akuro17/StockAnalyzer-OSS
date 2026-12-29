@@ -9,6 +9,7 @@
         xmlns:dialogs="using:StockAnalyzer.Avalonia.Views.Dialogs"
         xmlns:c="using:StockAnalyzer.Avalonia.Common"
         xmlns:conv="clr-namespace:StockAnalyzer.Avalonia.Converters;assembly=StockAnalyzer.Avalonia"
+        xmlns:analysis="clr-namespace:StockAnalyzer.Core.Analysis;assembly=StockAnalyzer.Core"
         xmlns:drawvals="clr-namespace:StockAnalyzer.Core.Drawing.Values;assembly=StockAnalyzer.Core"
         mc:Ignorable="d" d:DesignWidth="680" d:DesignHeight="520"
         x:Class="StockAnalyzer.Avalonia.Views.Dialogs.DrawingSettingsDialog"
@@ -98,33 +99,33 @@
             <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}"/>
+            <Setter Property="Padding" Value="8"/>
         </Style>
         <Style Selector="Border.InfoFolderCard.DropInside">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
-            <Setter Property="BorderThickness" Value="2"/>
-            <Setter Property="Padding" Value="7,5"/>
+
+
         </Style>
         <Style Selector="Border.IndicatorRow">
             <Setter Property="CornerRadius" Value="4"/>
-            <Setter Property="Padding" Value="4,3"/>
+            <Setter Property="Padding" Value="4"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
         </Style>
         <Style Selector="Border.IndicatorRow.DropBefore">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
-            <Setter Property="BorderThickness" Value="0,2,0,0"/>
-            <Setter Property="Margin" Value="0,-2,0,0"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Margin" Value="0,-1,0,0"/>
         </Style>
         <Style Selector="Border.IndicatorRow.DropAfter">
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent.Primary}"/>
-            <Setter Property="BorderThickness" Value="0,0,0,2"/>
-            <Setter Property="Margin" Value="0,0,0,-2"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Margin" Value="0,0,0,-1"/>
         </Style>
         <Style Selector="Border.CatalogRow">
             <Setter Property="CornerRadius" Value="4"/>
-            <Setter Property="Padding" Value="4,3"/>
+            <Setter Property="Padding" Value="4"/>
         </Style>
         <Style Selector="Button.RelPerfActionBtn:pressed /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource Brush.Button.Pressed}"/>
@@ -164,8 +165,8 @@
                                             Margin="{TemplateBinding Padding}"/>
                         </ControlTemplate>
                     </ListBox.Template>
-                    <ListBoxItem x:Name="GeneralCategoryItem" Content="General"/>
-                    <ListBoxItem x:Name="SpecificCategoryItem" Content="Specific"/>
+                    <ListBoxItem x:Name="GeneralCategoryItem" Content="{l:Localize Category_General}"/>
+                    <ListBoxItem x:Name="SpecificCategoryItem" Content="{l:Localize Category_Specific}"/>
                 </ListBox>
             </Grid>
         </Border>
@@ -278,7 +279,7 @@
                     <!-- Opt-in Main Chart Visible Start Tracking (5 Supported Tools) -->
                     <StackPanel x:Name="MainVisibleStartPanel" IsVisible="False">
                         <Border Classes="SettingsCard">
-                            <StackPanel Spacing="6">
+                            <StackPanel Spacing="{DynamicResource Space.2}">
                                 <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="{l:Localize Setting_MainVisibleStart}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -1211,7 +1212,7 @@
                 <!-- Information Tool Settings (Card Appearance + Reorderable Fields, Line Breaks, Individual Font Colors) -->
                 <StackPanel x:Name="InformationPanel" Spacing="12" IsVisible="False">
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
                             <TextBlock Text="{l:Localize InfoSetting_Section_Appearance}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Label_FillColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -1246,7 +1247,7 @@
                                         <Border Classes="InfoFolderCard" Margin="0,4" DragDrop.AllowDrop="True">
                                             <StackPanel Spacing="4">
                                                 <Grid ColumnDefinitions="Auto, *, Auto">
-                                                    <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Padding="2" Margin="0,0,4,0" Width="20" Height="20" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
+                                                    <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Padding="4" Margin="0,0,4,0" Width="20" Height="20" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
                                                         <Path Width="8" Height="8" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource Brush.Text.Secondary}">
                                                             <Path.Data>
                                                                 <Binding Path="IsExpanded">
@@ -1258,24 +1259,24 @@
                                                         </Path>
                                                     </ToggleButton>
                                                     <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource DetailFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
-                                                    <Button Grid.Column="2" Content="✕" Command="{Binding DeleteFolderCommand}" IsEnabled="{Binding CanDelete}" IsVisible="{Binding CanDelete}" Classes="RelPerfActionBtn" Padding="6,1" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                    <Button Grid.Column="2" Content="✕" Command="{Binding DeleteFolderCommand}" IsEnabled="{Binding CanDelete}" IsVisible="{Binding CanDelete}" Classes="RelPerfActionBtn" Padding="4" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
                                                 </Grid>
 
-                                                <StackPanel IsVisible="{Binding IsExpanded}" Spacing="2" Margin="8,0,0,0">
+                                                <StackPanel IsVisible="{Binding IsExpanded}" Spacing="{DynamicResource Space.1}" Margin="8,0,0,0">
                                                     <TextBlock Text="{l:Localize InfoSetting_FolderEmptyHint}" IsVisible="{Binding IsEmpty}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="4,4"/>
                                                     <ItemsControl ItemsSource="{Binding Items}">
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate x:DataType="dialogs:InformationLayoutItemRowViewModel">
-                                                                <Border Classes="IndicatorRow" Background="{DynamicResource Brush.Background.Secondary}" Margin="0,1" DragDrop.AllowDrop="True">
+                                                                <Border Classes="IndicatorRow" Background="{DynamicResource Brush.Background.Secondary}" DragDrop.AllowDrop="True">
                                                                     <Grid ColumnDefinitions="Auto, Auto, Auto, *, Auto, Auto, Auto, Auto" Background="Transparent">
                                                                         <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Grip}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" Margin="0,0,6,0" VerticalAlignment="Center" Cursor="SizeAll"/>
                                                                         <CheckBox Grid.Column="1" IsChecked="{Binding IsVisible, Mode=TwoWay}" MinWidth="0" Padding="0" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                                                         <Ellipse Grid.Column="2" Width="8" Height="8" Fill="{Binding SwatchBrush}" IsVisible="{Binding HasSwatchColor}" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                                                         <TextBlock Grid.Column="3" Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text.Primary}"/>
-                                                                        <Button Grid.Column="4" Content="{Binding SlotModeLabel}" Command="{Binding ToggleSlotModeCommand}" IsVisible="{Binding IsSlot}" Classes="RelPerfActionBtn" Padding="6,2" Margin="4,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
-                                                                        <ColorPicker Grid.Column="5" Color="{Binding PickerColor, Mode=TwoWay}" Width="40" Height="24" Margin="4,0,2,0" VerticalAlignment="Center"/>
-                                                                        <Button Grid.Column="6" Content="{Binding ColorBadgeLabel}" Command="{Binding ClearColorCommand}" IsEnabled="{Binding HasCustomColor}" Classes="RelPerfActionBtn" Padding="6,2" Margin="0,0,2,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
-                                                                        <Button Grid.Column="7" Content="✕" Command="{Binding RemoveCommand}" Classes="RelPerfActionBtn" Padding="6,2" Margin="2,0,0,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                        <Button Grid.Column="4" Content="{Binding SlotModeLabel}" Command="{Binding ToggleSlotModeCommand}" IsVisible="{Binding IsSlot}" Classes="RelPerfActionBtn" Padding="4" Margin="4,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                        <ColorPicker Grid.Column="5" Color="{Binding PickerColor, Mode=TwoWay}" Width="40" Height="24" Margin="4,0" VerticalAlignment="Center"/>
+                                                                        <Button Grid.Column="6" Content="{Binding ColorBadgeLabel}" Command="{Binding ClearColorCommand}" IsEnabled="{Binding HasCustomColor}" Classes="RelPerfActionBtn" Padding="4" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                        <Button Grid.Column="7" Content="✕" Command="{Binding RemoveCommand}" Classes="RelPerfActionBtn" Padding="4" Margin="4,0,0,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
                                                                     </Grid>
                                                                 </Border>
                                                             </DataTemplate>
@@ -1301,7 +1302,7 @@
                                         <Border Classes="InfoFolderCard" Margin="0,4">
                                             <StackPanel Spacing="4">
                                                 <Grid ColumnDefinitions="Auto, *, Auto">
-                                                    <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Padding="2" Margin="0,0,4,0" Width="20" Height="20" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
+                                                    <ToggleButton Grid.Column="0" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Padding="4" Margin="0,0,4,0" Width="20" Height="20" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
                                                         <Path Width="8" Height="8" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource Brush.Text.Secondary}">
                                                             <Path.Data>
                                                                 <Binding Path="IsExpanded">
@@ -1316,17 +1317,17 @@
                                                     <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
                                                 </Grid>
 
-                                                <StackPanel IsVisible="{Binding IsExpanded}" Spacing="2" Margin="8,0,0,0">
+                                                <StackPanel IsVisible="{Binding IsExpanded}" Spacing="{DynamicResource Space.1}" Margin="8,0,0,0">
                                                     <TextBlock Text="{l:Localize InfoSetting_CatalogEmptyHint}" IsVisible="{Binding IsEmpty}" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="4,4"/>
                                                     <ItemsControl ItemsSource="{Binding Items}">
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate x:DataType="dialogs:InformationCatalogItemRowViewModel">
-                                                                <Border Classes="CatalogRow" Background="{DynamicResource Brush.Background.Secondary}" Margin="0,1">
+                                                                <Border Classes="CatalogRow" Background="{DynamicResource Brush.Background.Secondary}">
                                                                     <Grid ColumnDefinitions="Auto, Auto, *, Auto" Background="Transparent">
                                                                         <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Grip}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" Margin="0,0,6,0" VerticalAlignment="Center" Cursor="SizeAll"/>
                                                                         <Ellipse Grid.Column="1" Width="8" Height="8" Fill="{Binding SwatchBrush}" IsVisible="{Binding HasSwatchColor}" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                                                         <TextBlock Grid.Column="2" Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text.Primary}"/>
-                                                                        <Button Grid.Column="3" Content="+" Command="{Binding AddItemCommand}" Classes="RelPerfActionBtn" Padding="8,2" Margin="4,0,0,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
+                                                                        <Button Grid.Column="3" Content="+" Command="{Binding AddItemCommand}" Classes="RelPerfActionBtn" Padding="8,4" Margin="4,0,0,0" FontSize="{DynamicResource HelperFontSize}" VerticalAlignment="Center"/>
                                                                     </Grid>
                                                                 </Border>
                                                             </DataTemplate>
@@ -2381,13 +2382,130 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Distribution Range Settings -->
-                <StackPanel x:Name="DistributionRangePanel" Spacing="8" IsVisible="False">
+                <StackPanel x:Name="RegimeCardPanel" IsVisible="{ReflectionBinding IsRegimeCard}" Spacing="12">
+                    <!-- Card Parameters -->
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="12">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Regime_Section_General}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Param_PeriodsPerYear}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <NumericUpDown x:Name="RegimePeriodsPerYearSpin" Grid.Column="1" Minimum="{ReflectionBinding RegimeDraft.MinAnnual}" Maximum="{ReflectionBinding RegimeDraft.MaxAnnual}" Increment="1" FormatString="0" Value="{ReflectionBinding RegimeDraft.Annual, Mode=TwoWay}" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card Appearance & Position -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Regime_Section_MetricsAppearance}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{l:Localize Param_StatsPlacement}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="RegimePlacementHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Help_Stats_Placement}"/>
+                                </StackPanel>
+                                <ComboBox x:Name="RegimeStatsPlacementCombo" Grid.Column="1" SelectedIndex="{ReflectionBinding RegimeDraft.StatsPlacementIndex, Mode=TwoWay}" Width="200" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_InsideTop}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideLeftTop}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideLeftBottom}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideRightTop}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideRightBottom}"/>
+                                </ComboBox>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{l:Localize Param_StatsFontColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="RegimeStatsColorsHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Help_Stats_Colors}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Space.2}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ColorPicker x:Name="RegimeStatsFontColorPicker" Width="50" Height="28" VerticalAlignment="Center"/>
+                                    <Button x:Name="RegimeResetStatsFontColorButton" Content="{l:Localize Param_StatsColor_ResetDefault}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                                </StackPanel>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Param_StatsBackgroundColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Space.2}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ColorPicker x:Name="RegimeStatsBgColorPicker" Width="50" Height="28" IsAlphaEnabled="False" IsAlphaVisible="False" VerticalAlignment="Center"/>
+                                    <Button x:Name="RegimeResetStatsBgColorButton" Content="{l:Localize Param_StatsColor_ResetDefault}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card Metrics (Visibility & Drag-and-Drop Order) -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="*, Auto">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{l:Localize Param_Metrics_Section_Display}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="RegimeMetricsHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Param_Metrics_DragHint}"/>
+                                </StackPanel>
+                                <Button x:Name="RegimeResetMetricsButton" Grid.Column="1" Content="{l:Localize Param_Metrics_ResetOrder}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                            </Grid>
+                            <ItemsControl x:Name="RegimeMetricLayoutList" DragDrop.AllowDrop="True" Background="Transparent">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="dialogs:MetricLayoutRowViewModel">
+                                        <Border Classes="IndicatorRow" Background="{DynamicResource Brush.Background.Primary}" DragDrop.AllowDrop="True" Opacity="{Binding RowOpacity}">
+                                            <Grid ColumnDefinitions="Auto, Auto, *, Auto" Background="Transparent">
+                                                <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Grip}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" Margin="0,0,6,0" VerticalAlignment="Center" Cursor="SizeAll"/>
+                                                <CheckBox Grid.Column="1" IsChecked="{Binding IsVisible, Mode=TwoWay}" MinWidth="0" Padding="0" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding GroupLabel}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="8,0,0,0"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Advanced Statistics (Sync-style Collapsible Expander) -->
+                    <Expander x:Name="RegimeAdvancedExpander"
+                              Header="{l:Localize StatsAdvanced}"
+                              ExpandDirection="Down"
+                              HorizontalAlignment="Stretch"
+                              IsExpanded="False"
+                              Background="{DynamicResource Brush.Background.Primary}"
+                              BorderBrush="{DynamicResource Brush.Border.Primary}"
+                              BorderThickness="1"
+                              CornerRadius="8"
+                              Padding="12">
+                        <Grid ColumnDefinitions="*,*" Margin="4">
+                            <StackPanel Grid.Column="0" Spacing="8" VerticalAlignment="Center">
+                                <CheckBox x:Name="RegimeNormalityCheck" IsChecked="{ReflectionBinding RegimeDraft.Normality, Mode=TwoWay}" Content="{l:Localize RegimeNormality}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                <CheckBox x:Name="RegimeSerialCheck" IsChecked="{ReflectionBinding RegimeDraft.Serial, Mode=TwoWay}" Content="{l:Localize RegimeSerial}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                <CheckBox x:Name="RegimeRiskCheck" IsChecked="{ReflectionBinding RegimeDraft.Risk, Mode=TwoWay}" Content="{l:Localize RegimeRisk}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="{DynamicResource Space.2}" Margin="16,0,0,0" VerticalAlignment="Center">
+                                <ComboBox x:Name="RegimePresetCombo" SelectedIndex="{ReflectionBinding RegimeDraft.PresetIndex, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="{l:Localize StatsCustom}"/>
+                                    <ComboBoxItem Content="{l:Localize StatsBasic}"/>
+                                    <ComboBoxItem Content="{l:Localize RegimeTestsPreset}"/>
+                                    <ComboBoxItem Content="{l:Localize RegimeFullPreset}"/>
+                                </ComboBox>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{l:Localize RegimeCorrection}" Foreground="{DynamicResource Brush.Dialog.LabelText}" FontSize="{DynamicResource DetailFontSize}"/>
+                                    <ComboBox x:Name="RegimeMethodCombo" SelectedIndex="{ReflectionBinding RegimeDraft.MethodIndex, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                                        <ComboBoxItem Content="Holm"/>
+                                        <ComboBoxItem Content="Benjamini–Yekutieli"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Expander>
+                </StackPanel>
+
+                <!-- Distribution Range Settings (Categorized Sub-Panels) -->
+                <StackPanel x:Name="DistributionRangePanel" Spacing="12" IsVisible="False">
+                    <!-- Sub-Category 1 (Specific): Data & Binning -->
+                    <StackPanel x:Name="DistSubPanel_DataAndBinning" Spacing="12" IsVisible="True">
+                    <!-- Card 1: Data & Display Mode -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Dist_Section_Data}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Param_DataMode}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="DistDataModeCombo" SelectedIndex="0" Width="165" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <ComboBox x:Name="DistDataModeCombo" SelectedIndex="{ReflectionBinding DistributionDraft.ModeIndex, Mode=TwoWay}" Width="165" HorizontalAlignment="Right" VerticalAlignment="Center">
                                     <ComboBoxItem Content="{l:Localize Enum_DistributionDataMode_LogReturn}"/>
                                     <ComboBoxItem Content="{l:Localize Enum_DistributionDataMode_SimpleReturn}"/>
                                     <ComboBoxItem Content="{l:Localize Enum_DistributionDataMode_Price}"/>
@@ -2430,6 +2548,13 @@
                                        FontSize="{DynamicResource HelperFontSize}"
                                        TextWrapping="Wrap"
                                        IsVisible="False"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card 2: Binning & Reference Distribution -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Dist_Section_BinningAndRef}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Param_BinningRule}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -2462,6 +2587,8 @@
                                     <ComboBoxItem Content="{l:Localize Enum_ReferenceDistributionType_Weibull}"/>
                                     <ComboBoxItem Content="{l:Localize Enum_ReferenceDistributionType_Exponential}"/>
                                     <ComboBoxItem Content="{l:Localize Enum_ReferenceDistributionType_Pareto}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_ReferenceDistributionType_Beta}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_ReferenceDistributionType_Levy}"/>
                                 </ComboBox>
                             </Grid>
 
@@ -2481,14 +2608,45 @@
                                 <TextBlock Text="{l:Localize Param_BandwidthMultiplier}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                 <NumericUpDown x:Name="DistBandwidthMultSpin" Minimum="0.25" Maximum="4.0" Value="1.0" Increment="0.05" FormatString="0.00" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
+                        </StackPanel>
+                    </Border>
+                    </StackPanel> <!-- DistSubPanel_DataAndBinning -->
 
-                            <CheckBox x:Name="DistIncludeKdeCheck" Content="{l:Localize Param_IncludeKde}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
-                            <CheckBox x:Name="DistShowStatsLabelCheck" Content="{l:Localize Param_ShowStatsLabel}" IsChecked="True" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                    <!-- Sub-Category 2 (Plot & Colors): Plot, Colors & Range Lock -->
+                    <StackPanel x:Name="DistSubPanel_PlotAndColors" Spacing="12" IsVisible="False">
+                    <!-- Card 3: Plot & Statistical Reference Line -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Dist_Section_PlotAndRefLine}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+
+                            <CheckBox x:Name="DistIncludeKdeCheck" Content="{l:Localize Param_IncludeKde}" IsChecked="{ReflectionBinding DistributionDraft.IncludeKde, Mode=TwoWay}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            <CheckBox x:Name="DistShowStatsLabelCheck" Content="{l:Localize Param_ShowStatsLabel}" IsChecked="{ReflectionBinding DistributionDraft.ShowStatsLabel, Mode=TwoWay}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{l:Localize Param_ReferenceLineMode}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="DistRefLineHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Help_Dist_ReferenceLine}"/>
+                                </StackPanel>
+                                <ComboBox x:Name="DistReferenceLineModeCombo" Grid.Column="1" SelectedIndex="{ReflectionBinding DistributionDraft.ReferenceLineModeIndex, Mode=TwoWay}" Width="165" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ComboBoxItem Content="{l:Localize Enum_DistributionReferenceLineMode_None}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_DistributionReferenceLineMode_Zero}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_DistributionReferenceLineMode_Mean}"/>
+                                </ComboBox>
+                            </Grid>
 
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Param_PlotHeightRatio}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                 <NumericUpDown x:Name="DistPlotHeightRatioSpin" Minimum="0.15" Maximum="0.90" Value="0.45" Increment="0.05" FormatString="0.00" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
+
+                            <CheckBox x:Name="DistRightToLeftCheck" Content="{l:Localize Param_RightToLeft}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card 4: Colors & Opacity -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Dist_Section_Colors}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
                                 <TextBlock Text="{l:Localize Param_BarColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
@@ -2519,8 +2677,14 @@
                                 <TextBlock Text="{l:Localize Label_FillOpacity}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
                                 <NumericUpDown x:Name="DistFillOpacitySpin" Minimum="0" Maximum="100" Value="10" FormatString="0" Width="120" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
+                        </StackPanel>
+                    </Border>
 
-                            <CheckBox x:Name="DistRightToLeftCheck" Content="{l:Localize Param_RightToLeft}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                    <!-- Card 5: Range Lock -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Dist_Section_RangeLock}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+
                             <CheckBox x:Name="DistLockRangeCheck" Content="{l:Localize Param_LockRange}" IsChecked="False" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
@@ -2529,13 +2693,119 @@
                             </Grid>
                         </StackPanel>
                     </Border>
+                    </StackPanel> <!-- DistSubPanel_PlotAndColors -->
+
+                    <!-- Sub-Category 3 (Card Metrics): Appearance, Card Metrics & Advanced Statistics -->
+                    <StackPanel x:Name="DistSubPanel_Metrics" Spacing="12" IsVisible="False">
+                    <!-- Card 6: Metrics Box Appearance & Position -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
+                            <TextBlock Text="{l:Localize Param_Dist_Section_MetricsAppearance}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{l:Localize Param_StatsPlacement}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="DistPlacementHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Help_Stats_Placement}"/>
+                                </StackPanel>
+                                <ComboBox x:Name="DistStatsPlacementCombo" Grid.Column="1" SelectedIndex="{ReflectionBinding DistributionDraft.StatsPlacementIndex, Mode=TwoWay}" Width="200" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_InsideTop}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideLeftTop}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideLeftBottom}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideRightTop}"/>
+                                    <ComboBoxItem Content="{l:Localize Enum_RangeStatsBoxPlacement_OutsideRightBottom}"/>
+                                </ComboBox>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{l:Localize Param_StatsFontColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="DistStatsColorsHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Help_Stats_Colors}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Space.2}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ColorPicker x:Name="DistStatsFontColorPicker" Width="50" Height="28" VerticalAlignment="Center"/>
+                                    <Button x:Name="DistResetStatsFontColorButton" Content="{l:Localize Param_StatsColor_ResetDefault}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                                </StackPanel>
+                            </Grid>
+                            <Grid ColumnDefinitions="*, Auto" MinHeight="32">
+                                <TextBlock Text="{l:Localize Param_StatsBackgroundColor}" Foreground="{DynamicResource Brush.Dialog.LabelText}" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Space.2}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <ColorPicker x:Name="DistStatsBgColorPicker" Width="50" Height="28" IsAlphaEnabled="False" IsAlphaVisible="False" VerticalAlignment="Center"/>
+                                    <Button x:Name="DistResetStatsBgColorButton" Content="{l:Localize Param_StatsColor_ResetDefault}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card 7: Card Metrics (Visibility & Drag-and-Drop Order) -->
+                    <Border Classes="SettingsCard">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="*, Auto">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{l:Localize Param_Metrics_Section_Display}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
+                                    <controls:HelpTip x:Name="DistMetricsHelpTip" Margin="{x:Static c:HelpTipUiLayout.LabelGapMargin}" Text="{l:Localize Help_Dist_MetricsDisplay}"/>
+                                </StackPanel>
+                                <Button x:Name="DistResetMetricsButton" Grid.Column="1" Content="{l:Localize Param_Metrics_ResetOrder}" Classes="RelPerfActionBtn" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
+                            </Grid>
+                            <ItemsControl x:Name="DistMetricLayoutList" DragDrop.AllowDrop="True" Background="Transparent">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="dialogs:MetricLayoutRowViewModel">
+                                        <Border Classes="IndicatorRow" Background="{DynamicResource Brush.Background.Primary}" DragDrop.AllowDrop="True" Opacity="{Binding RowOpacity}">
+                                            <Grid ColumnDefinitions="Auto, Auto, *, Auto" Background="Transparent">
+                                                <PathIcon Grid.Column="0" Data="{x:Static c:SharedIconGeometries.Grip}" Width="10" Height="10" Foreground="{DynamicResource Brush.Text.Tertiary}" Margin="0,0,6,0" VerticalAlignment="Center" Cursor="SizeAll"/>
+                                                <CheckBox Grid.Column="1" IsChecked="{Binding IsVisible, Mode=TwoWay}" MinWidth="0" Padding="0" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding GroupLabel}" VerticalAlignment="Center" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" Margin="8,0,0,0"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Advanced Statistics (Sync-style Collapsible Expander) -->
+                    <Expander x:Name="DistAdvancedExpander"
+                              Header="{l:Localize StatsAdvanced}"
+                              ExpandDirection="Down"
+                              HorizontalAlignment="Stretch"
+                              IsExpanded="False"
+                              Background="{DynamicResource Brush.Background.Primary}"
+                              BorderBrush="{DynamicResource Brush.Border.Primary}"
+                              BorderThickness="1"
+                              CornerRadius="8"
+                              Padding="12">
+                        <Grid ColumnDefinitions="*,*" Margin="4">
+                            <StackPanel Grid.Column="0" Spacing="8" VerticalAlignment="Center">
+                                <CheckBox x:Name="DistRobustCheck" Content="{l:Localize StatsRobust}" IsChecked="{ReflectionBinding DistributionDraft.Robust, Mode=TwoWay}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                <CheckBox x:Name="DistTailsCheck" Content="{l:Localize StatsTail}" IsChecked="{ReflectionBinding DistributionDraft.Tails, Mode=TwoWay}" IsEnabled="{ReflectionBinding DistributionDraft.ReturnMode}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                <CheckBox x:Name="DistMarkerCheck" Content="{l:Localize StatsZ}" IsChecked="{ReflectionBinding DistributionDraft.Marker, Mode=TwoWay}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                <CheckBox x:Name="DistEcdfCheck" Content="{l:Localize StatsEcdf}" IsChecked="{ReflectionBinding DistributionDraft.Cdf, Mode=TwoWay}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                                <CheckBox x:Name="DistDetailCheck" Content="{l:Localize StatsDetail}" IsChecked="{ReflectionBinding DistributionDraft.Details, Mode=TwoWay}" Foreground="{DynamicResource Brush.Text.Primary}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="{DynamicResource Space.2}" Margin="16,0,0,0" VerticalAlignment="Center">
+                                <ComboBox x:Name="DistPresetCombo" SelectedIndex="{ReflectionBinding DistributionDraft.PresetIndex, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="{l:Localize StatsCustom}"/>
+                                    <ComboBoxItem Content="{l:Localize StatsBasic}"/>
+                                    <ComboBoxItem Content="{l:Localize StatsRisk}"/>
+                                    <ComboBoxItem Content="{l:Localize StatsCdf}"/>
+                                </ComboBox>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{l:Localize StatsTrim}" Foreground="{DynamicResource Brush.Dialog.LabelText}" FontSize="{DynamicResource DetailFontSize}"/>
+                                    <NumericUpDown Value="{ReflectionBinding DistributionDraft.Trim, Mode=TwoWay}" Minimum="{x:Static analysis:DistributionRangeParameters.MinTrimFraction}" Maximum="{x:Static analysis:DistributionRangeParameters.MaxTrimFraction}" Increment="0.01" HorizontalAlignment="Stretch"/>
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{l:Localize StatsConfidence}" Foreground="{DynamicResource Brush.Dialog.LabelText}" FontSize="{DynamicResource DetailFontSize}"/>
+                                    <NumericUpDown Value="{ReflectionBinding DistributionDraft.Confidence, Mode=TwoWay}" Minimum="{x:Static analysis:DistributionRangeParameters.MinTailConfidence}" Maximum="{x:Static analysis:DistributionRangeParameters.MaxTailConfidence}" Increment="0.001" HorizontalAlignment="Stretch"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Expander>
+                    </StackPanel> <!-- DistSubPanel_Metrics -->
                 </StackPanel>
 
                 <!-- Relative Performance Line Settings -->
                 <StackPanel x:Name="RelativePerformanceLinePanel" Spacing="12" IsVisible="False">
                     <!-- Display & Period Settings -->
                     <Border Classes="SettingsCard">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="{DynamicResource Space.2}">
                             <TextBlock Text="{l:Localize Param_Rpl_Section_DisplayAndPeriods}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                             <Grid ColumnDefinitions="*, Auto" MinHeight="32">
@@ -2581,9 +2851,9 @@
 
                     <!-- Comparison Symbols & Shared Preset Catalog (2 Columns) -->
                     <Border Classes="SettingsCard">
-                        <Grid ColumnDefinitions="*, *">
+                        <Grid ColumnDefinitions="*, *" ColumnSpacing="{DynamicResource Space.5}">
                             <!-- Left: Per-Drawing Comparison Symbols -->
-                            <StackPanel Grid.Column="0" Spacing="8" Margin="0,0,10,0">
+                            <StackPanel Grid.Column="0" Spacing="8">
                                 <Grid ColumnDefinitions="*, Auto">
                                     <TextBlock Text="{l:Localize Param_Rpl_Section_ComparisonSymbols}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="RplSymbolCountText" Grid.Column="1" Text="" FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Text.Secondary}" VerticalAlignment="Center"/>
@@ -2591,7 +2861,7 @@
 
                                 <Grid ColumnDefinitions="*, Auto, Auto">
                                     <TextBox x:Name="RplNewSymbolTextBox" Watermark="{l:Localize AddTicker_Placeholder}" Margin="0,0,6,0"/>
-                                    <Button x:Name="RplAddSymbolButton" Grid.Column="1" Classes="RelPerfActionBtn" Padding="6" Margin="0,0,4,0" ToolTip.Tip="{l:Localize Tooltip_AddSymbol}">
+                                    <Button x:Name="RplAddSymbolButton" Grid.Column="1" Classes="RelPerfActionBtn" Padding="4" Margin="0,0,4,0" ToolTip.Tip="{l:Localize Tooltip_AddSymbol}">
                                         <PathIcon Data="{x:Static c:SharedIconGeometries.Add}" Width="14" Height="14" Foreground="{DynamicResource Brush.Button.Text}"/>
                                     </Button>
                                     <Button x:Name="RplImportActiveButton" Grid.Column="2" Classes="RelPerfActionBtn" Content="{l:Localize Param_Rpl_ImportActiveTargets}" Padding="8,4" FontSize="{DynamicResource HelperFontSize}"/>
@@ -2603,12 +2873,12 @@
                             </StackPanel>
 
                             <!-- Right: Global Relative Performance Preset Catalog -->
-                            <StackPanel Grid.Column="1" Spacing="8" Margin="10,0,0,0">
+                            <StackPanel Grid.Column="1" Spacing="8">
                                 <TextBlock Text="{l:Localize Param_Rpl_Section_SharedPresets}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"/>
 
                                 <Grid ColumnDefinitions="*, Auto">
                                     <TextBox x:Name="RplNewPresetNameTextBox" Watermark="{l:Localize Settings_Chart_RelativePerformance_PresetNamePlaceholder}" Margin="0,0,6,0"/>
-                                    <Button x:Name="RplSavePresetButton" Grid.Column="1" Classes="RelPerfActionBtn" Padding="6" ToolTip.Tip="{l:Localize Tooltip_SavePreset}">
+                                    <Button x:Name="RplSavePresetButton" Grid.Column="1" Classes="RelPerfActionBtn" Padding="4" ToolTip.Tip="{l:Localize Tooltip_SavePreset}">
                                         <PathIcon Data="{x:Static c:SharedIconGeometries.Save}" Width="14" Height="14" Foreground="{DynamicResource Brush.Button.Text}"/>
                                     </Button>
                                 </Grid>

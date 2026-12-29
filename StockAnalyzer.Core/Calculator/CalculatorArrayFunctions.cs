@@ -431,7 +431,17 @@ internal static partial class CalculatorArrayFunctions
         "idx_weight_drift_return" or
         "idx_total_return_points" or
         "idx_total_return_yield" or
-        "arr_rank_eq" ||
+        "arr_rank_eq" or
+        "mat_geig_sym_vecs" or
+        "stat_arch_lm" or
+        "stat_shapiro_wilk" or
+        "stat_wilcoxon_signed" or
+        "stat_dsr" or
+        "ts_var_coef" or
+        "ts_var_ic" or
+        "ts_eg_coint" or
+        "ssm_kalman_1d_smooth" or
+        "rob_quantile_reg" ||
         DslIndicatorBindingCatalog.IsIndicatorFunction(name);
 
     public static DslEvalOutcome EvaluateArrayLoweredVariadic(

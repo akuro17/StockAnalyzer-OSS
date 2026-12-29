@@ -464,8 +464,8 @@ public sealed class CalculatorContractTests
 
         // W6-5 (6): AdaptiveRSI..SSASqueeze; W6-6 (6): ADFStationarity..LjungBoxQ; W6-7 (7): KlDivergence..StructuralDtw; W6-8 (6): ARIMA..HiddenMarkovModel; W6-9 (6): NonlinearRegression..VolumeProfileLevels; W7A-1..W7A-4 (43): candles; W7B-1 (6): GranvilleBuy/Sell & MarketStructure*; W7B-2 (5): Formations & ElliottWaves; W7B-3 (5): Harmonics & SMC Pt1; W7B-4 (4): SMC Zones (982..1050); DSL v12 (29): 1051..1079; DSL v13 (12): 1080..1091; DSL v14 (28): 1092..1119 (total 1120).
         Assert.Equal(437, expected.Length);
-        Assert.Equal(1120, ExpressionCalculator.Functions.Count);
-        Assert.Equal(1120, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(1136, ExpressionCalculator.Functions.Count);
+        Assert.Equal(1136, ExpressionCalculator.Functions.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal("mat_cov_cols", ExpressionCalculator.Functions[794].Name);
         Assert.Equal("mat_corr_cols", ExpressionCalculator.Functions[795].Name);
         foreach (CalculatorFunctionInfo fn in ExpressionCalculator.Functions.Skip(532))

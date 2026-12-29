@@ -3,6 +3,7 @@ using Xunit;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Parameters;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
 using System;
@@ -148,40 +149,25 @@ public class AnalysisPipelineServiceTests
     [Fact]
     public void CalculateIndicators_IndicatorCrash_ReturnsFailureResult_WithoutAffectingOthers()
     {
-        var mockFactory = new Mock<IIndicatorFactory>();
-
-        var realFactory = IndicatorFactory.Default;
-        var realSma = realFactory.Create(IndicatorType.SMA, new CoreSmaParameter { Period = 5 });
-        mockFactory.Setup(f => f.Create(IndicatorType.SMA, It.IsAny<CoreIndicatorParameterBase>()))
-            .Returns(realSma);
-
-        var crashingIndicator = new Mock<ICoreIndicator>();
-        crashingIndicator.Setup(i => i.CalculateAsync(
-                It.IsAny<IReadOnlyList<CoreCandleData>>(),
-                It.IsAny<IExecutionContext>()))
-            .ThrowsAsync(new DivideByZeroException("Simulated crash"));
-        mockFactory.Setup(f => f.Create(IndicatorType.EMA, It.IsAny<CoreIndicatorParameterBase>()))
-            .Returns(crashingIndicator.Object);
-
-        var service = new AnalysisPipelineService(
-            pythonService: null,
-            indicatorFactory: mockFactory.Object);
-
+        // The faulty dependency returns an absent snapshot; creation succeeds, but the real
+        // profile-aware calculation rejects the snapshot. Check its error independently of the pipeline.
+        var profiles = new Mock<IPerformanceProfileService>(MockBehavior.Strict);
+        profiles.Setup(p => p.ResolveEffectiveResources(null)).Returns((ResolvedPerformanceResources)null!);
+        var factory = IndicatorFactory.Default;
         var candles = CreateTestCandles();
-        var settings = new List<CoreIndicatorSettings>
-        {
-            CreateSetting("GoodSMA", IndicatorType.SMA),
-            CreateSetting("CrashEMA", IndicatorType.EMA),
-        };
+        var entropy = Assert.IsAssignableFrom<IProfileAwareIndicator>(factory.Create(IndicatorType.Entropy));
+        var error = Assert.Throws<ArgumentNullException>(() => entropy.CalculateWithProfile(candles, null!));
+        Assert.Equal("resources", error.ParamName);
 
-        var result = service.CalculateIndicators(candles, settings);
+        var service = new AnalysisPipelineService(indicatorFactory: factory, performanceProfileService: profiles.Object);
+        var crash = new CoreIndicatorSettings { Id = "CrashEntropy", TypeEnum = IndicatorType.Entropy, IsEnabled = true };
+        var result = service.CalculateIndicators(candles, new[] { crash, CreateSetting("GoodSMA", IndicatorType.SMA) });
 
-        Assert.True(result.ContainsKey("GoodSMA"));
+        profiles.Verify(p => p.ResolveEffectiveResources(null), Times.Once);
+        Assert.False(result["CrashEntropy"].IsSuccessful);
+        Assert.Equal($"Crash: {error.Message}", result["CrashEntropy"].ErrorMessage);
         Assert.True(result["GoodSMA"].IsSuccessful);
-
-        Assert.True(result.ContainsKey("CrashEMA"));
-        Assert.False(result["CrashEMA"].IsSuccessful);
-        Assert.Contains("Crash", result["CrashEMA"].ErrorMessage);
+        Assert.Equal(new decimal?[] { null, null, null, null, 102m, 103m, 104m, 105m, 106m, 107m }, result["GoodSMA"].MainValues);
     }
 
     // =====================================================================

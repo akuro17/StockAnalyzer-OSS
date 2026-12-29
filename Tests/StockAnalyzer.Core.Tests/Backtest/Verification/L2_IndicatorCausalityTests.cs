@@ -90,19 +90,33 @@ public class L2_IndicatorCausalityTests
         }
     }
 
+    // The seeded walk never enters an active range. Use the three phases from DailyAmdRangeTests before poisoning.
+    private static ImmutableArray<CandleData> WithActiveDailyAmdRange(ImmutableArray<CandleData> bars)
+    {
+        var active = bars.ToBuilder();
+        for (int i = 0; i < 10; i++)
+            active[i] = bars[i] with { Open = 102m, High = 105m, Low = 100m, Close = 102m };
+        active[10] = bars[10] with { Open = 100m, High = 104m, Low = 99m, Close = 100m };
+        active[11] = bars[11] with { Open = 106m, High = 106m, Low = 101m, Close = 106m };
+        return active.ToImmutable();
+    }
+
     [Fact]
     public void EveryRegisteredIndicator_IsCausal_OrRefusedByTheBacktestEligibilityDefinition()
     {
         var factory = new IndicatorFactory();
         ImmutableArray<CandleData> bars = SyntheticBars.SeededRandomWalk(VerificationParameters.PrimarySeed, VerificationParameters.IndicatorBarCount, VerificationParameters.FuzzStartPrice);
-        CoreCandleData[] original = ToCore(bars);
-        CoreCandleData[] poisoned = ToCore(SyntheticBars.Poison(bars, VerificationParameters.IndicatorPoisonStartIndex,
-            VerificationParameters.IndicatorPoisonUpFactor, VerificationParameters.IndicatorPoisonDownFactor));
+        static (CoreCandleData[], CoreCandleData[]) Inputs(ImmutableArray<CandleData> source) =>
+            (ToCore(source), ToCore(SyntheticBars.Poison(source, VerificationParameters.IndicatorPoisonStartIndex,
+                VerificationParameters.IndicatorPoisonUpFactor, VerificationParameters.IndicatorPoisonDownFactor)));
+        var standard = Inputs(bars);
+        var activeRange = Inputs(WithActiveDailyAmdRange(bars));
 
         var problems = new List<string>();
         int causal = 0;
         foreach (IndicatorType type in factory.GetRegisteredTypes().OrderBy(t => t.ToString(), StringComparer.Ordinal))
         {
+            var (original, poisoned) = type == IndicatorType.DailyAmdRange ? activeRange : standard;
             (Outcome outcome, string detail, ISet<string> violating) = Classify(factory, type, original, poisoned);
             if (outcome != Outcome.NonCausal && ExtraPoisonStartIndices.TryGetValue(type, out int[]? extraStarts))
             {

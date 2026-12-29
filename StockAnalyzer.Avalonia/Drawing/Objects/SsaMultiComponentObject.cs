@@ -13,7 +13,7 @@ using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Avalonia.Drawing.Objects;
 
-public class SsaMultiComponentObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class SsaMultiComponentObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

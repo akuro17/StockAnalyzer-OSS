@@ -129,9 +129,20 @@ public readonly record struct DrawingValueOptions
 
     public double DistributionBandwidthMultiplier { get; init; }
 
+    public DistributionOverlayFlags DistributionOverlayFlags { get; init; }
+    public bool ShowExtendedStatistics { get; init; }
+    public decimal? TrimFraction { get; init; }
+    public decimal? TailConfidence { get; init; }
+
+    public bool UsesExtendedDistribution => DistributionRangeParameters.UsesExtended(
+        ShowExtendedStatistics, DistributionOverlayFlags, DistributionReferenceDistribution);
+
     public int GarchForecastBars { get; init; }
 
     public int RegimeCardPeriodsPerYear { get; init; }
+    public RegimeCardSection VisibleSections { get; init; }
+    public StockAnalyzer.Core.MathUtils.MultipleTestingMethod? PAdjustMethod { get; init; }
+    public bool UsesExtendedRegime => (VisibleSections & RangeRegimeDiagnosticCardValues.SectionMask) != 0;
 
     public PriceType GarchPriceSource { get; init; }
 }

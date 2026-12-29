@@ -89,7 +89,8 @@ public class FilterRuleEvaluatorTests
     [Theory]
     [InlineData("*=", "Technology", "Tech", true)]
     [InlineData("Contains", "Technology", "tech", true)]
-    [InlineData("", "Technology", "nolo", true)]
+    [InlineData("", "Technology", "nolo", false)]
+    [InlineData("   ", "Technology", "nolo", false)]
     [InlineData("!*=", "Technology", "Bio", true)]
     [InlineData("NotContains", "Technology", "Tech", false)]
     [InlineData("!Contains", "Technology", "Tech", false)]
@@ -98,7 +99,8 @@ public class FilterRuleEvaluatorTests
     [InlineData("Equals", "Tech", "Tech", true)]
     [InlineData("!=", "Tech", "Bio", true)]
     [InlineData("NotEquals", "Tech", "tech", false)]
-    [InlineData("UnknownOp", "Technology", "tech", true)] // defaults to Contains
+    [InlineData("ContainsTag", "Technology", "tech", false)]
+    [InlineData("UnknownOp", "Technology", "tech", false)]
     public void TextOperators_EvaluateCorrectly(string op, string itemVal, string ruleVal, bool expected)
     {
         var item = new DummyFilterable();
@@ -313,17 +315,91 @@ public class FilterRuleEvaluatorTests
     [InlineData("{\"Field\":\"Tag\",\"Operator\":\"  \",\"Value\":\"growth\"}")]
     [InlineData("{\"Field\":\"Tag\",\"Operator\":\"42\",\"Value\":\"growth\"}")]
     [InlineData("{\"Field\":\"Tag\",\"Operator\":\"typo\",\"Value\":\"growth\"}")]
-    public void SavedAdmissionRejectsOperatorWhileLegacyTagFallbackRemains(string json)
+    public void SavedAdmissionAndDirectEvaluatorValidateExplicitOperators(string json)
     {
         var rule = JsonSerializer.Deserialize<FilterRule>(json)!;
-        Assert.True(FilterRuleEvaluator.EvaluateRule(new DummyFilterable { Tag = "Growth" }, rule));
+        bool hasExplicitOp = json.Contains("Operator", StringComparison.Ordinal);
+        var item = new DummyFilterable { Tag = "Growth" };
+        // Omitted JSON "Operator" uses the C# property default "Contains", which evaluates cleanly while AdmitSaved rejects missing Operator.
+        Assert.Equal(!hasExplicitOp, FilterRuleEvaluator.EvaluateRule(item, rule));
+        Assert.Equal(!hasExplicitOp, FilterRuleEvaluator.TryEvaluateRule(item, rule, out bool matched, out FilterRuleProblem? problem));
+        if (hasExplicitOp)
+        {
+            Assert.False(matched);
+            Assert.NotNull(problem);
+            Assert.Equal(FilterRuleProblemPart.Operator, problem!.Part);
+            Assert.Equal(FilterRuleProblemReason.OperatorNotValid, problem.Reason);
+        }
+        else
+        {
+            Assert.True(matched);
+            Assert.Null(problem);
+            Assert.Equal("Contains", rule.Operator); // Observable default and serialization remain intact.
+        }
+
         var outcome = FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", new[] { rule });
         Assert.Null(outcome.Snapshot);
         Assert.Equal(0, outcome.Refusal!.RuleIndex);
         Assert.Equal(FilterRuleProblemReason.OperatorNotValid, outcome.Refusal.Reason);
         Assert.Equal(FilterRuleProblemPart.Operator, outcome.Refusal.Part);
-        if (!json.Contains("Operator", StringComparison.Ordinal))
-            Assert.Equal("Contains", rule.Operator); // Observable default and serialization remain intact.
+    }
+
+    [Theory]
+    [InlineData("Sector", "BOGUS", "Tech", FilterFieldKind.Text)]
+    [InlineData("Sector", "", "Tech", FilterFieldKind.Text)]
+    [InlineData("Sector", "ContainsTag", "Tech", FilterFieldKind.Text)]
+    [InlineData("Tag", "BOGUS", "AI", FilterFieldKind.Tag)]
+    [InlineData("Tag", ">", "AI", FilterFieldKind.Tag)]
+    [InlineData("Close", "Contains", "100", FilterFieldKind.Numeric)]
+    [InlineData("Close", "BOGUS", "100", FilterFieldKind.Numeric)]
+    public void TryEvaluateRule_RejectsInvalidOperatorsWithAllowedList(string field, string op, string value, FilterFieldKind expectedKind)
+    {
+        var row = new TickerRow { Symbol = "X", Close = 100m, Sector = "Technology", Tag = "AI" };
+        var rule = new FilterRule { Field = field, Operator = op, Value = value };
+
+        bool ok = FilterRuleEvaluator.TryEvaluateRule(row, rule, out bool matched, out FilterRuleProblem? problem);
+
+        Assert.False(ok);
+        Assert.False(matched);
+        Assert.NotNull(problem);
+        Assert.Equal(FilterRuleProblemPart.Operator, problem!.Part);
+        Assert.Equal(FilterRuleProblemReason.OperatorNotValid, problem.Reason);
+        foreach (string allowed in FilterOperatorCatalog.AcceptedSpellingsFor(expectedKind))
+        {
+            Assert.Contains(allowed, problem.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void TryEvaluate_NullInputsAndMaskedLaterInvalidOperator_FailClosedWithReason()
+    {
+        var row = new TickerRow { Symbol = "X", Close = 100m, Sector = "Technology", Tag = "AI" };
+
+        Assert.False(FilterRuleEvaluator.TryEvaluateRule(null, new FilterRule(), out bool m1, out FilterRuleProblem? p1));
+        Assert.False(m1);
+        Assert.Equal(FilterRuleProblemReason.NullRule, p1!.Reason);
+
+        Assert.False(FilterRuleEvaluator.TryEvaluateRule(row, null, out bool m2, out FilterRuleProblem? p2));
+        Assert.False(m2);
+        Assert.Equal(FilterRuleProblemReason.NullRule, p2!.Reason);
+
+        Assert.False(FilterRuleEvaluator.TryEvaluate(null, new FilterSettings(), out bool m3, out FilterRuleProblem? p3));
+        Assert.False(m3);
+        Assert.Equal(FilterRuleProblemReason.NullRule, p3!.Reason);
+
+        // Rule 0 returns false for row, yet Rule 1's invalid operator must still be rejected rather than masked.
+        var settings = new FilterSettings
+        {
+            Rules = new()
+            {
+                new FilterRule { Field = "Close", Operator = ">", Value = "999" },
+                new FilterRule { Field = "Sector", Operator = "BOGUS", Value = "Tech" }
+            }
+        };
+        Assert.False(FilterRuleEvaluator.TryEvaluate(row, settings, out bool m4, out FilterRuleProblem? p4));
+        Assert.False(m4);
+        Assert.Equal(FilterRuleProblemPart.Operator, p4!.Part);
+        Assert.Equal(FilterRuleProblemReason.OperatorNotValid, p4.Reason);
     }
 
     [Theory]
@@ -354,6 +430,176 @@ public class FilterRuleEvaluatorTests
             (result.Refusal!.RuleIndex, result.Refusal.Part, result.Refusal.Reason));
         Assert.Equal(FilterRuleProblemReason.NullRule, FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", new FilterRule[] { null! }).Refusal!.Reason);
         Assert.Empty(FilterRuleValidator.AdmitSaved(Guid.NewGuid(), "Saved", null).Snapshot!.Rules);
+    }
+
+    [Theory]
+    [InlineData(null, "==")]
+    [InlineData(null, "!=")]
+    [InlineData(null, "*=")]
+    [InlineData(null, "!*=")]
+    [InlineData(null, "NotContains")]
+    [InlineData(null, "NotIn")]
+    [InlineData("", "==")]
+    [InlineData("", "!=")]
+    [InlineData("", "!*=")]
+    [InlineData("   ", "!=")]
+    [InlineData("   ", "NotIn")]
+    public void MissingAndBlankTag_MatchesNoComparisonOperator(string? tag, string op)
+    {
+        var row = new TickerRow { Symbol = "X", Tag = tag };
+        Assert.False(Matches(row, "Tag", op, ""));
+        Assert.False(Matches(row, "Tag", op, "zzz"));
+        Assert.True(Matches(row, "Tag", "IsEmpty"));
+        Assert.False(Matches(row, "Tag", "IsNotEmpty"));
+    }
+
+    [Theory]
+    [InlineData(null, "==")]
+    [InlineData(null, "!=")]
+    [InlineData(null, "!*=")]
+    [InlineData("", "==")]
+    [InlineData("", "!=")]
+    [InlineData("   ", "!=")]
+    [InlineData("   ", "NotIn")]
+    public void MissingAndBlankText_MatchesNoComparisonOperator(string? sector, string op)
+    {
+        var row = new TickerRow { Symbol = "X", Sector = sector };
+        Assert.False(Matches(row, "Sector", op, ""));
+        Assert.False(Matches(row, "Sector", op, "zzz"));
+        Assert.True(Matches(row, "Sector", "IsEmpty"));
+        Assert.False(Matches(row, "Sector", "IsNotEmpty"));
+    }
+
+    [Fact]
+    public void NonMissingTextOrTag_CanStillCompareAgainstEmptyLiteralWithNegation()
+    {
+        var row = new TickerRow { Symbol = "X", Sector = "Technology", Tag = "AI" };
+        Assert.True(Matches(row, "Sector", "!=", ""));
+        Assert.False(Matches(row, "Sector", "==", ""));
+        Assert.True(Matches(row, "Tag", "!=", ""));
+        Assert.False(Matches(row, "Tag", "==", ""));
+    }
+
+    [Fact]
+    public void CompareToField_MissingRightOperandOrTag_ReturnsFalse()
+    {
+        var row = new TickerRow { Symbol = "X", Tag = null, Sector = "Technology", Notes = null, Reminder = "   " };
+        Assert.False(Matches(row, "Tag", "==", "Notes", compareToField: true));
+        Assert.False(Matches(row, "Tag", "!=", "Sector", compareToField: true));
+        Assert.False(Matches(row, "Sector", "==", "Notes", compareToField: true));
+        Assert.False(Matches(row, "Sector", "!=", "Reminder", compareToField: true));
+    }
+
+    [Fact]
+    public void TryGetPropertyValue_And_TryEvaluateRuleWithDiagnostics_DistinguishMissingReasons()
+    {
+        var noBarRow = new TickerRow { Symbol = "X", Tag = null, Sector = "   ", Notes = null, ChangePercent = double.NaN };
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(null, "Close", out _, out FilterRuleMissingReason nullItem));
+        Assert.Equal(FilterRuleMissingReason.NullItem, nullItem);
+
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(noBarRow, "NoSuchCol", out _, out FilterRuleMissingReason unknown));
+        Assert.Equal(FilterRuleMissingReason.UnknownOrUnreadableField, unknown);
+
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(noBarRow, "Close", out _, out FilterRuleMissingReason unfilled));
+        Assert.Equal(FilterRuleMissingReason.UnfilledPriceBar, unfilled);
+
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(noBarRow, "Notes", out _, out FilterRuleMissingReason nullVal));
+        Assert.Equal(FilterRuleMissingReason.NullValue, nullVal);
+
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(noBarRow, "Sector", out _, out FilterRuleMissingReason whitespace));
+        Assert.Equal(FilterRuleMissingReason.WhitespaceText, whitespace);
+
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(noBarRow, "ChangePercent", out _, out FilterRuleMissingReason nonFinite));
+        Assert.Equal(FilterRuleMissingReason.NonFiniteNumber, nonFinite);
+
+        Assert.True(FilterRuleEvaluator.TryEvaluateRuleWithDiagnostics(
+            noBarRow,
+            new FilterRule { Field = "Tag", Operator = "!=", Value = "zzz" },
+            out bool mTag,
+            out FilterRuleProblem? pTag,
+            out FilterRuleMissingReason rTag));
+        Assert.False(mTag);
+        Assert.Null(pTag);
+        Assert.Equal(FilterRuleMissingReason.NullValue, rTag);
+
+        var rowWithSector = new TickerRow { Symbol = "X", Sector = "Technology", Notes = null };
+        Assert.True(FilterRuleEvaluator.TryEvaluateRuleWithDiagnostics(
+            rowWithSector,
+            new FilterRule { Field = "Sector", Operator = "!=", Value = "Notes", IsCompareToField = true },
+            out bool mCmp,
+            out FilterRuleProblem? pCmp,
+            out FilterRuleMissingReason rCmp));
+        Assert.False(mCmp);
+        Assert.Null(pCmp);
+        Assert.Equal(FilterRuleMissingReason.MissingCompareTarget, rCmp);
+
+        // Unary IsEmpty matches and reports None rather than a missing-operand failure.
+        Assert.True(FilterRuleEvaluator.TryEvaluateRuleWithDiagnostics(
+            noBarRow,
+            new FilterRule { Field = "Tag", Operator = "IsEmpty" },
+            out bool mUnary,
+            out FilterRuleProblem? pUnary,
+            out FilterRuleMissingReason rUnary));
+        Assert.True(mUnary);
+        Assert.Null(pUnary);
+        Assert.Equal(FilterRuleMissingReason.None, rUnary);
+    }
+
+    [Fact]
+    public void FindMissingValueAffectedRules_DetectsTagAndNonTagEmptyStringAndFieldRules()
+    {
+        var rules = new[]
+        {
+            new FilterRule { Field = "Tag", Operator = "NotContains", Value = "AI" },
+            new FilterRule { Field = "Sector", Operator = "==", Value = "" },
+            new FilterRule { Field = "Name", Operator = "!=", Value = "   " },
+            new FilterRule { Field = "Tag", Operator = "==", Value = "Notes", IsCompareToField = true },
+            new FilterRule { Field = "Sector", Operator = "IsEmpty", Value = "" },
+            new FilterRule { Field = "Close", Operator = ">", Value = "100" },
+        };
+
+        var warnings = FilterRuleValidator.FindMissingValueAffectedRules(rules);
+
+        Assert.Equal(4, warnings.Count);
+        Assert.Equal((0, "Tag", "!*=", FilterRuleMissingMigrationReason.TagNegationOrEmpty),
+            (warnings[0].RuleIndex, warnings[0].Field, warnings[0].Operator, warnings[0].Reason));
+        Assert.Equal((1, "Sector", "==", FilterRuleMissingMigrationReason.TextEmptyLiteralComparison),
+            (warnings[1].RuleIndex, warnings[1].Field, warnings[1].Operator, warnings[1].Reason));
+        Assert.Equal((2, "Name", "!=", FilterRuleMissingMigrationReason.TextEmptyLiteralComparison),
+            (warnings[2].RuleIndex, warnings[2].Field, warnings[2].Operator, warnings[2].Reason));
+        Assert.Equal((3, "Tag", "==", FilterRuleMissingMigrationReason.MissingAwareFieldComparison),
+            (warnings[3].RuleIndex, warnings[3].Field, warnings[3].Operator, warnings[3].Reason));
+    }
+
+    private sealed class TagPropertyOnlyFilterable(string? tag, string? sector = null) : IFilterableSymbol
+    {
+        public string Symbol => "CUSTOM";
+        public string? Tag => tag;
+        public object? GetPropertyValue(string propertyName)
+            => string.Equals(propertyName, "Sector", StringComparison.OrdinalIgnoreCase) ? sector : null;
+    }
+
+    [Fact]
+    public void TryGetPropertyValue_ReadsInterfaceTagPropertyCaseInsensitively()
+    {
+        var populated = new TagPropertyOnlyFilterable("AI, Cloud", "AI, Cloud");
+        Assert.True(FilterRuleEvaluator.TryGetPropertyValue(populated, "tag", out object? val, out FilterRuleMissingReason reason));
+        Assert.Equal("AI, Cloud", val);
+        Assert.Equal(FilterRuleMissingReason.None, reason);
+        Assert.True(Matches(populated, "Sector", "==", "tag", compareToField: true));
+
+        var missing = new TagPropertyOnlyFilterable(null, "Tech");
+        Assert.False(FilterRuleEvaluator.TryGetPropertyValue(missing, "tag", out _, out FilterRuleMissingReason missingReason));
+        Assert.Equal(FilterRuleMissingReason.NullValue, missingReason);
+        Assert.True(FilterRuleEvaluator.TryEvaluateRuleWithDiagnostics(
+            missing,
+            new FilterRule { Field = "tag", Operator = "!=", Value = "AI" },
+            out bool matched,
+            out FilterRuleProblem? problem,
+            out FilterRuleMissingReason evalReason));
+        Assert.False(matched);
+        Assert.Null(problem);
+        Assert.Equal(FilterRuleMissingReason.NullValue, evalReason);
     }
 
 }

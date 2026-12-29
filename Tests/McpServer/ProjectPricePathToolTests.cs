@@ -427,6 +427,33 @@ public sealed class ProjectPricePathToolTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OmittedLookbackUsesTheModeSpecificLimit(bool bounded)
+    {
+        const int configured = 3200;
+        const int boundedLimit = 2500;
+        var gateway = new ProjectionGateway(Samples(80));
+        var tool = new ProjectPricePathTool(gateway, new SymbolResolver(gateway), new McpLimits { MaxCandlesPerRequest = configured });
+        using var schema = JsonDocument.Parse(tool.InputSchemaJson);
+        var lookback = schema.RootElement.GetProperty("properties").GetProperty("lookbackBars");
+        Assert.False(lookback.TryGetProperty("default", out _));
+        Assert.Contains($"Default/max {configured}; bounded SSA default/max {boundedLimit}", lookback.GetProperty("description").GetString());
+        var request = new JsonObject { ["symbol"] = Symbol, ["timeFrame"] = "D1", ["method"] = "Ssa", ["horizonBars"] = 1 };
+        if (bounded) request["ssaForecastMode"] = "Recurrent";
+        async Task<string> Invoke()
+        {
+            using var args = JsonDocument.Parse(request.ToJsonString());
+            return await tool.InvokeAsync(args.RootElement, CancellationToken.None);
+        }
+        string omitted = await Invoke();
+        Assert.Equal(bounded ? boundedLimit + 1 : configured, Assert.Single(gateway.Loads).Count);
+        request["lookbackBars"] = bounded ? boundedLimit : configured;
+        Assert.Equal(omitted, await Invoke());
+        Assert.Equal(bounded ? boundedLimit : configured, gateway.Loads.Last().Count);
+    }
+
+    [Theory]
     [InlineData(2000, 2000, false)]
     [InlineData(2500, 2500, false)]
     [InlineData(2501, 2501, true)]

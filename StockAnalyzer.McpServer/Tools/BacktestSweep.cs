@@ -228,6 +228,10 @@ internal sealed class BacktestSweep
         ResolvedSymbol resolved = await _symbols.ResolveAsync(ToolArgs.String(arguments, symbolArgument)!, symbolArgument, allowUnregistered, cancellationToken).ConfigureAwait(false);
         string symbol = resolved.Symbol;
         IReadOnlyList<string> warnings = resolved.IsRegistered ? Array.Empty<string>() : new[] { SymbolResolver.OffListWarning(new[] { symbol }) };
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            await concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        }
         IReadOnlyList<CandleData> stored = await _gateway.GetCandlesAsync(symbol, timeFrame, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
         if (stored.Count == 0)
         {
@@ -248,6 +252,16 @@ internal sealed class BacktestSweep
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         var warnings = new List<string>();
         await _comparisonSymbols.ResolveAsync(bound.Conditions[0].ComparisonSymbols, ConditionsArgument, allowUnregistered, warnings, cancellationToken).ConfigureAwait(false);
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            foreach (var comp in bound.Conditions[0].ComparisonSymbols)
+            {
+                if (!string.IsNullOrWhiteSpace(comp.Symbol))
+                {
+                    await concreteGateway.ThrowIfQuarantinedAsync(comp.Symbol, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
         return warnings;
     }
 

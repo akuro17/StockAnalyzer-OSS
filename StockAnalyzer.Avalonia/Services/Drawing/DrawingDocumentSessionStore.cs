@@ -279,7 +279,7 @@ public sealed class DrawingDocumentSession
             IsDirty = true;
         }
 
-        DocumentChanged?.Invoke(this, alignedDoc);
+        DrawingNotifications.Publish(DocumentChanged, this, alignedDoc);
         return true;
     }
 

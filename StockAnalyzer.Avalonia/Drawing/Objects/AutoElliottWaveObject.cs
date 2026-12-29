@@ -18,7 +18,7 @@ namespace StockAnalyzer.Avalonia.Drawing.Objects;
 /// Stores the start/end bounds and the cached detection results.
 /// Follows the same architecture as <see cref="HarmonicPatternObject"/>.
 /// </summary>
-public class AutoElliottWaveObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class AutoElliottWaveObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Drawing;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Tests.Drawing;
@@ -28,12 +29,15 @@ public class DrawingFontHelperTests
         Assert.Same(DrawingThemeContext.DefaultTextTypeface, result);
     }
 
-    [Fact]
+    [PrerequisiteFact]
     public void ResolveTypeface_ValidFont_ReturnsCachedSameReference()
     {
         // Pick an existing font family from available list if one exists beyond "(Default)"
         var sampleFont = DrawingFontHelper.AvailableFontFamilies.FirstOrDefault(f => f != DrawingFontHelper.DefaultFontDisplayName);
-        if (sampleFont == null) return; // In headless environment where no fonts exist
+        if (sampleFont is null)
+        {
+            TestPrerequisites.SkipHostCapability("No non-default system font families available on headless host.");
+        }
 
         DrawingFontHelper.ClearCacheForTesting();
 

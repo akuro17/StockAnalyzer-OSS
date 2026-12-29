@@ -62,7 +62,7 @@ public sealed class CalculatorDslV14IntegrationTests
     public void Registry_Has1120FunctionsWithAppendOnlyV14PartitionAndAsciiMetadata()
     {
         IReadOnlyList<CalculatorFunctionInfo> functions = ExpressionCalculator.Functions;
-        Assert.Equal(1120, functions.Count);
+        Assert.Equal(1136, functions.Count);
         Assert.Equal(28, ExpectedV14Specs.Length);
 
         int arrayCount = 0;

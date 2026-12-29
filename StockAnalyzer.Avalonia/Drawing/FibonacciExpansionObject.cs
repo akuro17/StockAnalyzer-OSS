@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Avalonia.Drawing.Renderers;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Core.Drawing.Values;
 using StockAnalyzer.Core.Models;
@@ -12,6 +13,8 @@ namespace StockAnalyzer.Avalonia.Drawing;
 
 public class FibonacciExpansionObject : IChartObject, IDrawingCalculatedValuesProvider
 {
+    [ThreadStatic] private static ScopedRenderScratch? t_scratch;
+
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;
     public bool IsMoveAxisModeExplicit { get; set; } = false;
@@ -45,25 +48,24 @@ public class FibonacciExpansionObject : IChartObject, IDrawingCalculatedValuesPr
     {
         if (Points.Count < 3) return;
 
+        using var scratchLease = ScopedRenderScratch.Rent(canvas, ref t_scratch);
+        var scratch = scratchLease.Value;
+
         var p1 = transform.ChartToScreen(Points[0]);
         var p2 = transform.ChartToScreen(Points[1]);
         var p3 = transform.ChartToScreen(Points[2]);
 
-        using var paint = new SKPaint
-        {
-            Color = SkiaColor,
-            StrokeWidth = (float)Thickness,
-            Style = SKPaintStyle.Stroke,
-            IsAntialias = true
-        };
+        var paint = scratch.Paint(ScopedRenderScratch.PaintRole.Stroke);
+        paint.Color = SkiaColor;
+        paint.StrokeWidth = (float)Thickness;
+        paint.Style = SKPaintStyle.Stroke;
+        paint.IsAntialias = true;
 
-        using var dashPaint = new SKPaint
-        {
-            Color = SkiaColor.WithAlpha(128),
-            StrokeWidth = 1,
-            PathEffect = SKPathEffect.CreateDash(new float[] { 5, 5 }, 0),
-            IsAntialias = true
-        };
+        var dashPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Dash);
+        dashPaint.Color = SkiaColor.WithAlpha(128);
+        dashPaint.StrokeWidth = 1;
+        dashPaint.PathEffect = scratch.Dash(5f);
+        dashPaint.IsAntialias = true;
 
         // Draw connecting lines: P1->P2, P2->P3
         canvas.DrawLine((float)p1.X, (float)p1.Y, (float)p2.X, (float)p2.Y, dashPaint);
@@ -99,12 +101,10 @@ public class FibonacciExpansionObject : IChartObject, IDrawingCalculatedValuesPr
 
         float h = (float)(p1.Y - p2.Y); // Positive if P2 is higher price (lower Y)
 
-        using var textPaint = new SKPaint
-        {
-            Color = SkiaColor,
-            TextSize = DrawingThemeContext.DrawingFontSize,
-            IsAntialias = true
-        };
+        var textPaint = scratch.Paint(ScopedRenderScratch.PaintRole.Text);
+        textPaint.Color = SkiaColor;
+        textPaint.TextSize = DrawingThemeContext.DrawingFontSize;
+        textPaint.IsAntialias = true;
 
         // Screen width for Infinite Line
         float xEnd = 10000; // Large number or Canvas.LocalClipBounds.Right

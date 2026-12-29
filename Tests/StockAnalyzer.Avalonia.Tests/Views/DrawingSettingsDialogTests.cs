@@ -1,6 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using StockAnalyzer.Avalonia.Drawing.Serialization;
+using StockAnalyzer.Avalonia.Services.Drawing;
+using StockAnalyzer.Avalonia.Tests.Drawing;
+using SkiaSharp;
+using VectorPathObject = StockAnalyzer.Avalonia.Drawing.Objects.VectorPathObject;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -44,6 +51,7 @@ public class DrawingSettingsDialogTests
         registry.Register(new NurbsWeightedCurveSettingsPanelDefinition());
         registry.Register(new FixedRangeVolumeProfileSettingsPanelDefinition());
         registry.Register(new DistributionRangeSettingsPanelDefinition());
+        registry.Register(new RangeRegimeDiagnosticCardSettingsPanelDefinition());
         registry.Register(new AnchoredVwapSettingsPanelDefinition());
         registry.Register(new BarPatternSettingsPanelDefinition());
         registry.Register(new GeometricPatternSettingsPanelDefinition());
@@ -3133,6 +3141,28 @@ public class DrawingSettingsDialogTests
     }
 
     [AvaloniaFact]
+    public void RelativePerformanceCatalog_AtMinimumWidth_PreservesEqualColumnsAndGutter()
+    {
+        var registry = new DrawingSettingsPanelRegistry();
+        registry.Register(new RelativePerformanceLineSettingsPanelDefinition());
+        using var drawing = new RelativePerformanceLineObject(new ChartPoint(new DateTime(2026, 2, 1), 100m));
+        var dialog = new DrawingSettingsDialog(drawing, registry);
+        try
+        {
+            dialog.Width = dialog.MinWidth;
+            dialog.Show();
+            dialog.FindControl<ListBox>("CategoryListBox")!.SelectedIndex = 1;
+            dialog.UpdateLayout();
+            var left = (StackPanel)dialog.FindControl<ListBox>("RplSymbolListBox")!.Parent!;
+            var right = (StackPanel)dialog.FindControl<ListBox>("RplSavedPresetsListBox")!.Parent!;
+            Assert.True(left.Bounds.Width > 0);
+            Assert.InRange(Math.Abs(left.Bounds.Width - right.Bounds.Width), 0, 1);
+            Assert.Equal(20, right.Bounds.X - left.Bounds.Right);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
     public void SettingsDialog_InformationPanel_LineFoldersDragDropAndCancelRollback()
     {
         using var info = new StockAnalyzer.Avalonia.Drawing.Objects.InformationObject();
@@ -3210,7 +3240,20 @@ public class DrawingSettingsDialogTests
             var dragSymbol = new global::Avalonia.Input.DataObject();
             dragSymbol.Set(InformationSettingsPanelDefinition.InfoFieldDragFormat, symbolRow);
             var overRow = new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DragOverEvent, dragSymbol, list, dateBottom, global::Avalonia.Input.KeyModifiers.None);
+            var listSize = list.Bounds.Size;
+            var rowContent = Assert.IsAssignableFrom<Control>(dateBorder.Child);
+            var rowOrigin = rowContent.TranslatePoint(default, list)!.Value;
+            var dateTop = dateBorder.TranslatePoint(new global::Avalonia.Point(dateBorder.Bounds.Width / 2, 1), list)!.Value;
+            list.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DragOverEvent, dragSymbol, list, dateTop, global::Avalonia.Input.KeyModifiers.None));
+            dialogOk.UpdateLayout();
+            Assert.Contains(IndicatorListDragGesture.DropBeforeClass, dateBorder.Classes);
+            Assert.Equal(listSize, list.Bounds.Size);
+            Assert.Equal(rowOrigin, rowContent.TranslatePoint(default, list)!.Value);
             list.RaiseEvent(overRow);
+            dialogOk.UpdateLayout();
+            Assert.Contains(IndicatorListDragGesture.DropAfterClass, dateBorder.Classes);
+            Assert.Equal(listSize, list.Bounds.Size);
+            Assert.Equal(rowOrigin, rowContent.TranslatePoint(default, list)!.Value);
             Assert.Equal(global::Avalonia.Input.DragDropEffects.Move, overRow.DragEffects);
             list.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DropEvent, dragSymbol, list, dateBottom, global::Avalonia.Input.KeyModifiers.None));
             Dispatcher.UIThread.RunJobs();
@@ -3226,6 +3269,14 @@ public class DrawingSettingsDialogTests
             var folderCenter = newFolderCard.TranslatePoint(new global::Avalonia.Point(newFolderCard.Bounds.Width / 2, newFolderCard.Bounds.Height / 2), list)!.Value;
             var dragVolume = new global::Avalonia.Input.DataObject();
             dragVolume.Set(InformationSettingsPanelDefinition.InfoFieldDragFormat, volumeRow);
+            var folderSize = newFolderCard.Bounds.Size;
+            var folderContent = Assert.IsAssignableFrom<Control>(newFolderCard.Child);
+            var folderOrigin = folderContent.TranslatePoint(default, list)!.Value;
+            list.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DragOverEvent, dragVolume, list, folderCenter, global::Avalonia.Input.KeyModifiers.None));
+            dialogOk.UpdateLayout();
+            Assert.Contains(StockAnalyzer.Avalonia.Views.Backtest.ConditionDragGesture.DropInsideClass, newFolderCard.Classes);
+            Assert.Equal(folderSize, newFolderCard.Bounds.Size);
+            Assert.Equal(folderOrigin, folderContent.TranslatePoint(default, list)!.Value);
             list.RaiseEvent(new global::Avalonia.Input.DragEventArgs(global::Avalonia.Input.DragDrop.DropEvent, dragVolume, list, folderCenter, global::Avalonia.Input.KeyModifiers.None));
             Dispatcher.UIThread.RunJobs();
 #pragma warning restore CS0618
@@ -3548,6 +3599,813 @@ public class DrawingSettingsDialogTests
             using var restored = InformationObject.FromHudSettings(info.ToHudSettings());
             Assert.Equal(0, restored.BorderOpacity);
             Assert.Equal(Color.FromRgb(20, 30, 40), restored.Color);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async System.Threading.Tasks.Task GeneralStrokeOpacity_UsesProductionPanelsAndClassifiesEveryNewCandidate()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+        var registry = provider.GetRequiredService<IDrawingSettingsPanelRegistry>();
+        // Consumers of General Color.A in normal, unselected rendering, including inherited strokes.
+        HashSet<string> strokes = new(StringComparer.Ordinal)
+        {
+            "AnchoredVwapObject",
+            "ArimaProjectionObject",
+            "AutoTimeCycleObject",
+            "BootstrapConfidenceBandObject",
+            "CalloutObject",
+            "ClassicPivotPointsObject",
+            "ClothoidCurveProjectionObject",
+            "CrossLineObject",
+            "CubicSplineCurveObject",
+            "CyclicLinesObject",
+            "DatePriceRangeObject",
+            "DisjointChannelObject",
+            "DtwProjectionObject",
+            "ElliottWaveObject",
+            "EllipseAnnulusObject",
+            "EllipseObject",
+            "FftProjectionObject",
+            "FibonacciArcObject",
+            "FibonacciChannelObject",
+            "FibonacciCircleObject",
+            "FibonacciExpansionObject",
+            "FibonacciFanObject",
+            "FibonacciTimeZoneObject",
+            "FrechetProjectionObject",
+            "GannBoxObject",
+            "GannFanObject",
+            "GannGridObject",
+            "GannSquare144Object",
+            "GannSquareObject",
+            "GannSquareOfNineObject",
+            "GannWheelObject",
+            "GarchVolatilityConeObject",
+            "HmmProjectionObject",
+            "HorizontalLineObject",
+            "HoughAutoLinesObject",
+            "HoughMagneticLineObject",
+            "HoughParabolicCurveObject",
+            "IchimokuTimeLinesObject",
+            "KalmanFilterProjectionObject",
+            "NonlinearRegressionCurveObject",
+            "ParallelChannelObject",
+            "PchipCurveObject",
+            "PearsonProjectionObject",
+            "PitchforkObject",
+            "PolynomialRegressionProjectionObject",
+            "PriceLabelObject",
+            "RegressionTrendObject",
+            "RegularPolygonObject",
+            "RelativePerformanceLineObject",
+            "RobustRegressionTrendObject",
+            "SineLineObject",
+            "SsaProjectionObject",
+            "TargetPriceProjectionObject",
+            "TextObject",
+            "TimeCyclesObject",
+            "TriangleObject",
+            "VectorPathObject",
+            "VerticalLineObject",
+            "WeightedRegressionTrendObject",
+        };
+        HashSet<string> dedicatedOrFixed = new(StringComparer.Ordinal)
+        {
+            "AutoElliottWaveObject",
+            "DistributionRangeObject",
+            "FftSpectrumObject",
+            "FixedRangeVolumeProfileObject",
+            "GhostFeedObject",
+            "HarmonicPatternObject",
+            "HoughKeyLevelsObject",
+            "HoughResonantFanObject",
+            "RangeRegimeDiagnosticCardObject",
+            "SsaAnomalyHighlightObject",
+            "SsaMultiComponentObject",
+            "SsaSupportResistanceObject",
+            "SsaDynamicEnvelopesObject",
+            "SsaProjectedTargetsObject",
+            "SsaStructuralPivotsObject",
+            "TimeAtPriceObject",
+            "BarPatternObject",
+            "GeometricPatternObject",
+            "IconObject",
+            "LongShortPositionObject",
+        };
+        foreach (var (name, type) in ChartObjectTypeRegistry.GetRegisteredTypes().OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            if (typeof(RelativeGeometricRenderer).IsAssignableFrom(type) || type.GetProperty("Alpha") != null) continue;
+            bool expected = strokes.Remove(name);
+            Assert.True(expected || dedicatedOrFixed.Remove(name), $"Unclassified drawing {name}");
+            var drawing = ChartObjectInstanceFactory.Create(type);
+            drawing.Color = Color.FromArgb(37, 10, 20, 30);
+            var original = drawing.Color;
+            if (drawing is VectorPathObject path) path.StrokeOpacity = 0.5;
+            var dialog = new DrawingSettingsDialog(drawing, registry);
+            try
+            {
+                var visible = dialog.FindControl<StackPanel>("GenericOpacityPanel")!.IsVisible;
+                Assert.True(expected == visible, $"{name}: expected stroke editor={expected}, found {visible}");
+                if (!expected)
+                {
+                    ClickSetting(dialog, "ApplyButton");
+                    Assert.True(original == drawing.Color, $"{name}: hidden spin changed Color");
+                    continue;
+                }
+                Assert.True(dialog.FindControl<StackPanel>("GenericColorPanel")!.IsVisible);
+                Assert.True(dialog.FindControl<TextBlock>("InformationOpacityLabel")!.IsVisible);
+                Assert.False(dialog.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible);
+                Assert.False(dialog.FindControl<ColorPicker>("ColorPickerControl")!.IsAlphaEnabled);
+                var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+                Assert.Equal(0m, spin.Minimum);
+                Assert.Equal(100m, spin.Maximum);
+                Assert.Equal(1m, spin.Increment);
+                spin.Value = 50;
+                ClickSetting(dialog, "ApplyButton");
+                Assert.True(drawing.Color == Color.FromArgb(128, 10, 20, 30), $"{name}: {drawing.Color}");
+                if (drawing is VectorPathObject vector)
+                {
+                    Assert.Equal(0.5, vector.StrokeOpacity);
+                    Assert.Equal(64, StockAnalyzer.Core.Rendering.VectorPathSkiaBuilder.WithOpacity(
+                        vector.Color.ToUInt32(), vector.StrokeOpacity).Alpha);
+                }
+
+                var manager = new ChartObjectManager();
+                manager.AddObject(drawing);
+                foreach (var color in new[] { drawing.Color, Color.FromUInt32(0) })
+                {
+                    drawing.Color = color;
+                    var state = DrawingDocumentCodec.Capture(manager, new DrawingDocumentKey("7203", TimeframeType.Daily), revision: 1);
+                    using var restored = DrawingDocumentCodec.Materialize(state);
+                    var copy = Assert.Single(restored.Objects[ChartDrawingContextType.Standard]);
+                    Assert.True(copy.GetType() == type && copy.Color == color, $"{name}: codec changed {color} to {copy.Color}");
+                }
+            }
+            finally
+            {
+                dialog.Close();
+                (drawing as IDisposable)?.Dispose();
+            }
+        }
+        Assert.Empty(strokes);
+        Assert.Empty(dedicatedOrFixed);
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_CapacityRestoreRetiresOldDialog()
+    {
+        var key = new DrawingDocumentKey("7203", TimeframeType.Daily);
+        var manager = new ChartObjectManager();
+        using var coordinator = new DrawingEditCoordinator(manager, new DrawingHistoryService(key, maxByteBudget: 1), new DrawingDocumentSession(key));
+        var line = new HorizontalLineObject(new ChartPoint(DateTime.UnixEpoch, 10m)) { Color = Colors.Blue };
+        manager.AddObject(line);
+        var originalId = line.Id;
+        int saves = 0;
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry(), _ => saves++, coordinator);
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 50;
+            ClickSetting(dialog, "ApplyButton");
+            var live = Assert.Single(manager.Objects);
+            Assert.NotSame(line, live);
+            Assert.Equal(Colors.Blue, live.Color);
+            Assert.False(dialog.IsVisible);
+            Assert.True(dialog.RetryAfterRestore);
+            Assert.False(coordinator.IsEditing);
+            Assert.True(coordinator.TryResolveCurrentRuntimeId(originalId, out var id));
+            Assert.Same(live, manager.GetObject(id));
+            Assert.Equal(0, coordinator.UndoCount);
+            Assert.Equal(0, saves);
+            Assert.Null(DialogService.ResolveRestoredDrawing(line, originalId, coordinator, _ => null));
+            Assert.Null(DialogService.ResolveRestoredDrawing(line, originalId, coordinator, _ => line));
+            var target = DialogService.ResolveRestoredDrawing(line, originalId, coordinator, manager.GetObject);
+            Assert.Same(live, target);
+
+            // Retry with room for the operation, using the same restored manager.
+            using var next = new DrawingEditCoordinator(manager, new DrawingHistoryService(key), new DrawingDocumentSession(key));
+            IChartObject? saved = null;
+            var retry = new DrawingSettingsDialog(target!, CreateRegistry(), obj => saved = obj, next);
+            try
+            {
+                retry.Show();
+                var spin = retry.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+                Assert.Equal(100m, spin.Value);
+                spin.Value = 50;
+                ClickSetting(retry, "ApplyButton");
+                Assert.Same(Assert.Single(manager.Objects), saved);
+                Assert.Equal(128, saved!.Color.A);
+                Assert.Equal(1, next.UndoCount);
+                ClickSetting(retry, "CancelButton");
+                Assert.Equal(128, Assert.Single(manager.Objects).Color.A);
+            }
+            finally { retry.Close(); }
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("initial", 255)]
+    [InlineData("retry", 128)]
+    [InlineData("begin-throws", 128)]
+    [InlineData("commit-throws", 255)]
+    public void GeneralStrokeOpacity_LostOwnershipBlocksResetAndSubmit(string failure, int expected)
+    {
+        using var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        var coordinator = new Moq.Mock<IDrawingEditCoordinator>();
+        int begins = 0, commits = 0, saves = 0;
+        coordinator.Setup(c => c.BeginEdit(DrawingOperationKind.SettingsApply)).Returns(() =>
+        {
+            if (++begins == 1 && failure != "initial") return DrawingBeginResult.Succeeded(DrawingEditToken.NewToken());
+            if (failure == "begin-throws") throw new InvalidOperationException("Reacquire failed");
+            return DrawingBeginResult.Busy();
+        });
+        coordinator.Setup(c => c.Commit(Moq.It.IsAny<DrawingEditToken>())).Returns(() =>
+        {
+            commits++;
+            if (failure == "commit-throws") throw new InvalidOperationException("Capture failed");
+            return DrawingCommandResult.Success();
+        });
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry(), _ => saves++, coordinator.Object);
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 50;
+            ClickSetting(dialog, "ApplyButton");
+            Assert.False(dialog.FindControl<Button>("ResetButton")!.IsEnabled);
+            ClickSetting(dialog, "ResetButton");
+            ClickSetting(dialog, "ApplyButton");
+            ClickSetting(dialog, "CancelButton");
+            Assert.Equal(Color.FromArgb((byte)expected, 0, 0, 255), line.Color);
+            Assert.Equal(expected == 128 ? 1 : 0, saves);
+            Assert.Equal(failure == "initial" ? 0 : 1, commits);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneralStrokeOpacity_PreviewNeverPersists(bool cancel)
+    {
+        using var line = new HorizontalLineObject(default) { Color = Colors.Blue, Thickness = 4 };
+        var saves = new List<Color>();
+        var paints = new List<Color>();
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry(), obj => saves.Add(obj.Color))
+        {
+            RedrawPreview = () => paints.Add(line.Color)
+        };
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 50;
+            ClickSetting(dialog, "ApplyButton");
+            var accepted = line.Color;
+            ClickSetting(dialog, "ResetButton");
+            Assert.Equal(255, line.Color.A);
+            if (cancel) ClickSetting(dialog, "CancelButton");
+            else dialog.Close();
+            Assert.Equal(accepted, Assert.Single(saves));
+            var configured = DrawingThemeContext.GetConfiguredDrawingColor();
+            Assert.Equal(new[] { Color.FromRgb(configured.R, configured.G, configured.B), accepted }, paints);
+            Assert.Equal(accepted, line.Color);
+            Assert.Equal(4, line.Thickness);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("101")]
+    [InlineData("-1")]
+    [InlineData("1.0")]
+    [InlineData("1e1")]
+    [InlineData("999999999999999")]
+    [InlineData("")]
+    public void GeneralStrokeOpacity_InvalidEnterCannotCommitPin(string text)
+    {
+        using var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        var coordinator = new Moq.Mock<IDrawingEditCoordinator>();
+        coordinator.Setup(c => c.BeginEdit(DrawingOperationKind.SettingsApply))
+            .Returns(DrawingBeginResult.Succeeded(DrawingEditToken.NewToken()));
+        int saves = 0;
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry(), _ => saves++, coordinator.Object);
+        try
+        {
+            dialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            dialog.FindControl<CheckBox>("PinToChartCheck")!.IsChecked = true;
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            var editor = spin.GetVisualDescendants().OfType<TextBox>().Single();
+            editor.Focus();
+            editor.Text = text;
+            editor.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            ClickSetting(dialog, "ApplyButton");
+            ClickSetting(dialog, "OkButton");
+            Assert.True(dialog.IsVisible);
+            Assert.Equal(text, spin.Text);
+            Assert.False(line.IsPinnedToChart);
+            Assert.Equal(Colors.Blue, line.Color);
+            Assert.Equal(0, saves);
+            coordinator.Verify(c => c.Commit(Moq.It.IsAny<DrawingEditToken>()), Moq.Times.Never);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_ReopenAndHighlighterRetainTheirOwnModes()
+    {
+        using var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry());
+        dialog.Show();
+        dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 30;
+        ClickSetting(dialog, "OkButton");
+        var reopened = new DrawingSettingsDialog(line, CreateRegistry());
+        try
+        {
+            Assert.Equal(30m, reopened.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value);
+            Assert.Equal(76, line.Color.A);
+        }
+        finally { reopened.Close(); }
+
+        using var highlighter = new HighlighterObject();
+        var generic = new DrawingSettingsDialog(highlighter, CreateRegistry());
+        try
+        {
+            Assert.True(generic.FindControl<TextBlock>("GenericOpacityLabel")!.IsVisible);
+            var spin = generic.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            spin.Value = 1;
+            ClickSetting(generic, "ApplyButton");
+            Assert.Equal(20, highlighter.Alpha);
+            spin.Value = 100;
+            ClickSetting(generic, "ApplyButton");
+            Assert.Equal(200, highlighter.Alpha);
+        }
+        finally { generic.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_CaptureFailuresReleaseHistoryAndSession()
+    {
+        var key = new DrawingDocumentKey("7203", TimeframeType.Daily);
+        var session = new DrawingDocumentSession(key);
+        var manager = new ChartObjectManager();
+        var layers = new Moq.Mock<IDrawingLayerService>();
+        layers.SetupSequence(s => s.GetAllLayers())
+            .Throws(new InvalidOperationException("Before capture failed"))
+            .Returns(Array.Empty<DrawingLayerRecord>())
+            .Throws(new InvalidOperationException("After capture failed"));
+        using var coordinator = new DrawingEditCoordinator(manager, new DrawingHistoryService(key), session, layers.Object);
+        Assert.Throws<InvalidOperationException>(() => coordinator.BeginEdit(DrawingOperationKind.SettingsApply));
+        Assert.True(session.TryAcquireEdit(out var first));
+        session.ReleaseEdit(first);
+        var begin = coordinator.BeginEdit(DrawingOperationKind.SettingsApply);
+        Assert.True(begin.IsSuccess);
+        Assert.Throws<InvalidOperationException>(() => coordinator.Commit(begin.Token));
+        Assert.False(coordinator.IsEditing);
+        Assert.True(session.TryAcquireEdit(out var second));
+        session.ReleaseEdit(second);
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_FixedConnectorAndRollbackRepaint()
+    {
+        using var bitmap = new SKBitmap(120, 80);
+        using var canvas = new SKCanvas(bitmap);
+        // Center the one-pixel Reset stroke on the sampled pixel, avoiding half coverage.
+        canvas.Translate(0, 0.5f);
+        var transform = new PixelCoordinateTransform();
+        var start = PixelCoordinateTransform.Chart(10, 40);
+        using var target = new TargetPriceProjectionObject { Color = Colors.Blue, Thickness = 4 };
+        target.Points.Add(start);
+        target.Points.Add(PixelCoordinateTransform.Chart(100, 40));
+        using var line = new HorizontalLineObject(start) { Color = Colors.Blue, Thickness = 4 };
+        foreach (var drawing in new IChartObject[] { target, line })
+        {
+            byte Sample()
+            {
+                canvas.Clear(SKColors.Transparent);
+                drawing.Render(canvas, transform);
+                return bitmap.GetPixel(50, 40).Alpha;
+            }
+
+            var dialog = new DrawingSettingsDialog(drawing, CreateRegistry());
+            try
+            {
+                dialog.Show();
+                dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 0;
+                ClickSetting(dialog, "ApplyButton");
+                Assert.Equal(drawing == target ? 160 : 0, Sample());
+                ClickSetting(dialog, "ResetButton");
+                Assert.Equal(drawing == target ? 160 : 255, Sample());
+                ClickSetting(dialog, "CancelButton");
+                Assert.Equal(drawing == target ? 160 : 0, Sample());
+            }
+            finally { dialog.Close(); }
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    public void BorderAudit_RefreshRetiresTargetBeforeBinding(int refreshAt, bool replace)
+    {
+        var key = new DrawingDocumentKey("7203", TimeframeType.Daily);
+        var session = new DrawingDocumentSession(key);
+        var manager = new ChartObjectManager();
+        var original = new HorizontalLineObject(default) { Color = Colors.Blue };
+        var id = original.Id;
+        var persistent = Guid.NewGuid();
+        session.RegisterIdMapping(id, persistent);
+        manager.AddObject(original);
+        int starts = 0;
+        using var coordinator = new DrawingEditCoordinator(manager, new DrawingHistoryService(key), session, beforeMutation: () =>
+        {
+            if (++starts != refreshAt) return;
+            manager.Clear();
+            if (!replace) return;
+            var live = new HorizontalLineObject(default) { Color = Colors.Green };
+            session.RegisterIdMapping(live.Id, persistent);
+            manager.AddObject(live);
+        });
+        IChartObject? saved = null;
+        var dialog = new DrawingSettingsDialog(original, CreateRegistry(), obj => saved = manager.GetObject(obj.Id), coordinator);
+        try
+        {
+            if (refreshAt == 2)
+            {
+                dialog.Show();
+                dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 50;
+                ClickSetting(dialog, "ApplyButton");
+            }
+            Assert.False(coordinator.IsEditing);
+            Assert.True(dialog.RetryAfterRestore);
+            Assert.Equal(refreshAt - 1, coordinator.UndoCount);
+            if (refreshAt == 2) Assert.Same(original, saved);
+            else Assert.Null(saved);
+            var resolved = DialogService.ResolveRestoredDrawing(original, id, coordinator, manager.GetObject);
+            if (replace) Assert.Equal(Colors.Green, resolved!.Color);
+            else Assert.Null(resolved);
+            Assert.True(session.TryAcquireEdit(out var owner));
+            session.ReleaseEdit(owner);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BorderAudit_OneCapturePerBoundaryAndObserverIsolation(bool throwingObservers)
+    {
+        var key = new DrawingDocumentKey("7203", TimeframeType.Daily);
+        var session = new DrawingDocumentSession(key);
+        var manager = new ChartObjectManager();
+        var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        manager.AddObject(line);
+        var layers = new Moq.Mock<IDrawingLayerService>();
+        int captures = 0, saved = 0;
+        layers.Setup(l => l.GetAllLayers()).Returns(() => ++captures > 2
+            ? throw new InvalidOperationException("Unexpected third capture") : Array.Empty<DrawingLayerRecord>());
+        using var history = new DrawingHistoryService(key);
+        using var coordinator = new DrawingEditCoordinator(manager, history, session, layers.Object);
+        if (throwingObservers)
+        {
+            history.HistoryChanged += (_, _) => throw new InvalidOperationException("History observer");
+            session.DocumentChanged += (_, _) => throw new InvalidOperationException("Document observer");
+            coordinator.CommitSucceeded += (_, _) => throw new InvalidOperationException("Save observer");
+        }
+        DrawingBeginResult? reentrant = null;
+        session.DocumentChanged += (_, _) => reentrant = coordinator.BeginEdit(DrawingOperationKind.SettingsApply);
+        coordinator.CommitSucceeded += (_, _) => saved++;
+        var begin = coordinator.BeginEdit(DrawingOperationKind.SettingsApply);
+        Assert.True(begin.IsSuccess);
+        line.Color = Colors.Red;
+        Assert.True(coordinator.Commit(begin.Token).IsSuccess);
+        Assert.Equal(DrawingCommandStatus.Busy, reentrant?.Status);
+        Assert.Equal(2, captures);
+        Assert.Equal(1, saved);
+        Assert.Equal(1, coordinator.UndoCount);
+        Assert.Equal(0, coordinator.RedoCount);
+        Assert.False(coordinator.IsEditing);
+        using var restored = DrawingDocumentCodec.Materialize(session.CurrentDocument!.Value);
+        Assert.Equal(Colors.Red, Assert.Single(restored.Objects[ChartDrawingContextType.Standard]).Color);
+        Assert.True(session.TryAcquireEdit(out var owner));
+        session.ReleaseEdit(owner);
+    }
+
+    [AvaloniaFact]
+    public void BorderAudit_RejectionRestoresAllColorOwners()
+    {
+        using var info = new InformationObject { Color = Colors.Blue, BorderOpacity = 60 };
+        using var highlighter = new HighlighterObject { Color = Colors.Blue, Alpha = 80 };
+        using var arrow = new ArrowObject(default, default) { Color = Colors.Blue };
+        foreach (var drawing in new IChartObject[] { info, highlighter, arrow })
+        {
+            var coordinator = new Moq.Mock<IDrawingEditCoordinator>();
+            coordinator.Setup(c => c.BeginEdit(DrawingOperationKind.SettingsApply))
+                .Returns(() => DrawingBeginResult.Succeeded(DrawingEditToken.NewToken()));
+            coordinator.SetupSequence(c => c.Commit(Moq.It.IsAny<DrawingEditToken>()))
+                .Returns(DrawingCommandResult.Fail(DrawingCommandStatus.InvalidArgument, "Rejected"))
+                .Returns(DrawingCommandResult.Success());
+            var dialog = new DrawingSettingsDialog(drawing, CreateRegistry(), null, coordinator.Object);
+            try
+            {
+                dialog.Show();
+                var picker = dialog.FindControl<ColorPicker>("ColorPickerControl")!;
+                var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+                var before = spin.Value;
+                picker.Color = Colors.Red;
+                spin.Value = 10;
+                ClickSetting(dialog, "ApplyButton");
+                Assert.Equal(Colors.Blue, drawing.Color);
+                Assert.Equal(Colors.Blue, picker.Color);
+                Assert.Equal(before, spin.Value);
+                if (drawing == highlighter) Assert.Equal(80, highlighter.Alpha);
+                if (drawing == info) Assert.Equal(60, info.BorderOpacity);
+                ClickSetting(dialog, "ApplyButton");
+                Assert.Equal(Colors.Blue.B, drawing.Color.B);
+                Assert.Equal(0, drawing.Color.R);
+                // The existing generic conversion re-applies 31% as 79 after a successful submit.
+                if (drawing == highlighter) Assert.Equal(79, highlighter.Alpha);
+                if (drawing == info) Assert.Equal(60, info.BorderOpacity);
+            }
+            finally { dialog.Close(); }
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BorderAudit_ResetLeavesPaletteUntouched(bool cancel)
+    {
+        var previous = DrawingThemeContext.DefaultSkColor;
+        var picked = new SKColor(19, 34, 76, 82);
+        using var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry());
+        try
+        {
+            DrawingThemeContext.SetDefaultColor(picked);
+            dialog.Show();
+            ClickSetting(dialog, "ResetButton");
+            var configured = DrawingThemeContext.GetConfiguredDrawingColor();
+            Assert.Equal(Color.FromRgb(configured.R, configured.G, configured.B), line.Color);
+            Assert.Equal(picked, DrawingThemeContext.DefaultSkColor);
+            foreach (byte alpha in new byte[] { 0, 128, 255 })
+            {
+                dialog.PreviewReset(Color.FromArgb(alpha, 13, 14, 15));
+                Assert.Equal(Color.FromRgb(13, 14, 15), line.Color);
+                Assert.Equal(100m, dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value);
+            }
+            if (cancel) ClickSetting(dialog, "CancelButton");
+            else dialog.Close();
+            using var next = new HorizontalLineObject(default);
+            Assert.Equal(Color.FromArgb(82, 19, 34, 76), next.Color);
+            Assert.Equal(Colors.Blue, line.Color);
+        }
+        finally
+        {
+            dialog.Close();
+            DrawingThemeContext.SetDefaultColor(previous);
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BorderAudit_RestoreExceptionReleasesOnlyOwnedToken(bool cancel)
+    {
+        var key = new DrawingDocumentKey("7203", TimeframeType.Daily);
+        var session = new DrawingDocumentSession(key);
+        var manager = new ChartObjectManager();
+        var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        manager.AddObject(line);
+        using var coordinator = new DrawingEditCoordinator(manager, new DrawingHistoryService(key, maxByteBudget: 1),
+            session, candlesProvider: () => throw new InvalidOperationException("Restore failed"));
+        var begin = coordinator.BeginEdit(DrawingOperationKind.SettingsApply);
+        Assert.True(begin.IsSuccess);
+        Assert.Equal(DrawingCommandStatus.InvalidArgument, coordinator.Commit(DrawingEditToken.NewToken()).Status);
+        Assert.False(session.TryAcquireEdit(out _));
+        line.Color = Colors.Red;
+        Assert.Throws<InvalidOperationException>(() => cancel ? coordinator.Cancel(begin.Token) : coordinator.Commit(begin.Token));
+        Assert.False(coordinator.IsEditing);
+        Assert.Equal(0, coordinator.UndoCount);
+        Assert.Equal(0, coordinator.RedoCount);
+        Assert.True(session.TryAcquireEdit(out var next));
+        session.ReleaseEdit(next);
+    }
+
+    [AvaloniaFact]
+    public void BorderAudit_PanelAndUnregisteredToolCanOptOut()
+    {
+        using var line = new HorizontalLineObject(default) { Color = Colors.Red };
+        var definition = new Moq.Mock<IDrawingSettingsPanelDefinition>();
+        definition.Setup(p => p.CanHandle(line)).Returns(true);
+        definition.SetupGet(p => p.SupportsStrokeColor).Returns(true);
+        definition.SetupGet(p => p.SupportsStrokeOpacity).Returns(false);
+        var registry = new DrawingSettingsPanelRegistry();
+        registry.Register(definition.Object);
+        var dialog = new DrawingSettingsDialog(line, registry);
+        var fallback = new DrawingSettingsDialog(new GhostFeedObject(default, default));
+        try
+        {
+            Assert.True(dialog.FindControl<StackPanel>("GenericColorPanel")!.IsVisible);
+            Assert.False(dialog.FindControl<StackPanel>("GenericOpacityPanel")!.IsVisible);
+            Assert.False(fallback.FindControl<StackPanel>("GenericOpacityPanel")!.IsVisible);
+            dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 0;
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(Colors.Red, line.Color);
+        }
+        finally
+        {
+            dialog.Close();
+            fallback.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_PreservesRawAlphaAndRoundsEveryPercent()
+    {
+        using var line = new HorizontalLineObject(default);
+        for (int a = 0; a <= byte.MaxValue; a++)
+        {
+            var original = Color.FromArgb((byte)a, 12, 34, 56);
+            line.Color = original;
+            var dialog = new DrawingSettingsDialog(line, CreateRegistry());
+            try
+            {
+                var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+                Assert.Equal(Math.Round(a * 100m / 255m), spin.Value);
+                ClickSetting(dialog, "ApplyButton");
+                Assert.Equal(original, line.Color);
+                dialog.FindControl<ColorPicker>("ColorPickerControl")!.Color = Colors.Red;
+                ClickSetting(dialog, "OkButton");
+                Assert.Equal(Color.FromArgb((byte)a, 255, 0, 0), line.Color);
+            }
+            finally { dialog.Close(); }
+        }
+
+        var edit = new DrawingSettingsDialog(line, CreateRegistry());
+        try
+        {
+            edit.Show();
+            var spin = edit.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            for (int p = 0; p <= 100; p++)
+            {
+                spin.Value = p;
+                ClickSetting(edit, "ApplyButton");
+                Assert.Equal((byte)Math.Round(255m * p / 100m), line.Color.A);
+                Assert.Equal(p, spin.Value);
+            }
+            spin.Value = 50;
+            ClickSetting(edit, "ApplyButton");
+            ClickSetting(edit, "ResetButton");
+            Assert.Equal(255, line.Color.A);
+            ClickSetting(edit, "CancelButton");
+            Assert.Equal(128, line.Color.A);
+        }
+        finally { edit.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_CommitFailureRetriesFromLastAcceptedColor()
+    {
+        using var line = new HorizontalLineObject(default) { Color = Colors.Blue };
+        var coordinator = new Moq.Mock<IDrawingEditCoordinator>();
+        coordinator.Setup(c => c.BeginEdit(DrawingOperationKind.SettingsApply))
+            .Returns(() => DrawingBeginResult.Succeeded(DrawingEditToken.NewToken()));
+        coordinator.SetupSequence(c => c.Commit(Moq.It.IsAny<DrawingEditToken>()))
+            .Returns(DrawingCommandResult.Fail(DrawingCommandStatus.InvalidArgument, "Rejected"))
+            .Returns(DrawingCommandResult.Success());
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry(), null, coordinator.Object);
+        try
+        {
+            dialog.Show();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            spin.Value = 10;
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(Colors.Blue, line.Color);
+            Assert.Equal(100m, spin.Value);
+            spin.Value = 30;
+            ClickSetting(dialog, "ApplyButton");
+            Assert.Equal(76, line.Color.A);
+            ClickSetting(dialog, "ResetButton");
+            dialog.Close();
+            Assert.Equal(Color.FromArgb(76, 0, 0, 255), line.Color);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_CommitCanBeUndoneAndRedone()
+    {
+        var key = new DrawingDocumentKey("7203", TimeframeType.Daily);
+        var manager = new ChartObjectManager();
+        using var coordinator = new DrawingEditCoordinator(manager, new DrawingHistoryService(key), new DrawingDocumentSession(key));
+        var line = new HorizontalLineObject(new ChartPoint(DateTime.UnixEpoch, 10m)) { Color = Colors.Black };
+        manager.AddObject(line);
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry(), null, coordinator);
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!.Value = 0;
+            ClickSetting(dialog, "OkButton");
+            Assert.Equal(0u, line.Color.ToUInt32());
+            Assert.True(coordinator.Undo().IsSuccess);
+            Assert.Equal(Colors.Black, Assert.Single(manager.Objects).Color);
+            Assert.True(coordinator.Redo().IsSuccess);
+            Assert.Equal(0u, Assert.Single(manager.Objects).Color.ToUInt32());
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_RepaintsLinesAndCalloutLeaderOnApply()
+    {
+        using var bitmap = new SKBitmap(320, 120);
+        using var canvas = new SKCanvas(bitmap);
+        var transform = new PixelCoordinateTransform();
+        var anchor = PixelCoordinateTransform.Chart(10, 60);
+        using var horizontal = new HorizontalLineObject(anchor);
+        using var cross = new CrossLineObject(anchor);
+        using var callout = new CalloutObject(anchor, PixelCoordinateTransform.Chart(240, 60));
+        foreach (var drawing in new IChartObject[] { horizontal, cross, callout })
+        {
+            drawing.Color = Colors.Red;
+            drawing.Thickness = 4;
+            var dialog = new DrawingSettingsDialog(drawing, CreateRegistry());
+            try
+            {
+                dialog.Show();
+                var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+                foreach (var (percent, alpha) in new[] { (0, 0), (50, 128), (100, 255) })
+                {
+                    spin.Value = percent;
+                    ClickSetting(dialog, "ApplyButton");
+                    canvas.Clear(SKColors.Transparent);
+                    drawing.Render(canvas, transform);
+                    Assert.Equal(alpha, bitmap.GetPixel(40, 60).Alpha);
+                }
+            }
+            finally { dialog.Close(); }
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(1, "0", 0)]
+    [InlineData(254, "100", 255)]
+    public void GeneralStrokeOpacity_PastingDisplayedValueIsAnEdit(int alpha, string text, int expected)
+    {
+        using var line = new CrossLineObject(default) { Color = Color.FromArgb((byte)alpha, 12, 34, 56) };
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            var editor = spin.GetVisualDescendants().OfType<TextBox>().Single();
+            editor.Focus();
+            editor.SelectAll();
+            editor.RaiseEvent(new RoutedEventArgs(TextBox.PastingFromClipboardEvent));
+            editor.SelectedText = text;
+            ClickSetting(dialog, "OkButton");
+            Assert.Equal(Color.FromArgb((byte)expected, 12, 34, 56), line.Color);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void GeneralStrokeOpacity_InvalidBlurAndExplicitZeroAreDistinct()
+    {
+        using var line = new CrossLineObject(default) { Color = Color.FromArgb(1, 0, 0, 0) };
+        var dialog = new DrawingSettingsDialog(line, CreateRegistry());
+        try
+        {
+            dialog.Show();
+            Dispatcher.UIThread.RunJobs();
+            var spin = dialog.FindControl<NumericUpDown>("GenericOpacitySpin")!;
+            var editor = spin.GetVisualDescendants().OfType<TextBox>().Single();
+            foreach (var text in new[] { "101", "-1", "1.0", "1e1", "999999999999999", "" })
+            {
+                editor.Focus();
+                editor.RaiseEvent(new RoutedEventArgs(TextBox.PastingFromClipboardEvent));
+                editor.Text = text;
+                dialog.FindControl<Button>("ApplyButton")!.Focus();
+                ClickSetting(dialog, "OkButton");
+                Assert.True(dialog.IsVisible);
+                Assert.Equal(text, editor.Text);
+                Assert.Equal(1, line.Color.A);
+            }
+            editor.Focus();
+            editor.SelectAll();
+            editor.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "0" });
+            ClickSetting(dialog, "OkButton");
+            Assert.False(dialog.IsVisible);
+            Assert.Equal(0u, line.Color.ToUInt32());
         }
         finally { dialog.Close(); }
     }
@@ -3978,6 +4836,302 @@ public class DrawingSettingsDialogTests
             dPreset.Close();
             preset.Dispose();
         }
+    }
+
+    [AvaloniaFact]
+    public void DistributionRangePanel_ReferenceLine_ExpanderCasing_AndMetricLayoutOrderAndRollback()
+    {
+        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var t2 = new DateTime(2026, 1, 30, 0, 0, 0, DateTimeKind.Utc);
+        using var dist = new DistributionRangeObject(new ChartPoint(t1, 100m), new ChartPoint(t2, 120m));
+
+        var prevLang = LocalizationManager.Instance.CurrentLanguage;
+        try
+        {
+            LocalizationManager.Instance.Initialize("en");
+            var dialogCancel = new DrawingSettingsDialog(dist, CreateRegistry());
+            try
+            {
+                dialogCancel.Show();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+
+                var expander = dialogCancel.FindControl<Expander>("DistAdvancedExpander")!;
+                Assert.Equal("Advanced Statistics", expander.Header?.ToString());
+                Assert.False(expander.IsExpanded);
+
+                var refLineCombo = dialogCancel.FindControl<ComboBox>("DistReferenceLineModeCombo")!;
+                Assert.Equal((int)DistributionReferenceLineMode.Zero, refLineCombo.SelectedIndex);
+                refLineCombo.SelectedIndex = (int)DistributionReferenceLineMode.Mean;
+
+                var list = dialogCancel.FindControl<ItemsControl>("DistMetricLayoutList")!;
+                var rows = Assert.IsType<System.Collections.ObjectModel.ObservableCollection<MetricLayoutRowViewModel>>(list.ItemsSource);
+                Assert.Equal(21, rows.Count);
+                Assert.Equal(8, rows.Count(r => r.IsVisible));
+
+                rows[0].IsVisible = false;
+                Assert.True(MetricLayoutListHelper.MoveRow(rows, rows[2], rows[0], StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionDropPlacement.Before));
+                string movedKey = rows[0].Key;
+
+                ClickSetting(dialogCancel, "CancelButton");
+                Assert.Equal(DistributionReferenceLineMode.Zero, dist.ReferenceLineMode);
+                Assert.Empty(dist.MetricLayout);
+
+                // Re-open and commit
+                var dialogOk = new DrawingSettingsDialog(dist, CreateRegistry());
+                try
+                {
+                    dialogOk.Show();
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                    Dispatcher.UIThread.RunJobs();
+
+                    var okRefCombo = dialogOk.FindControl<ComboBox>("DistReferenceLineModeCombo")!;
+                    okRefCombo.SelectedIndex = (int)DistributionReferenceLineMode.Mean;
+                    var okList = dialogOk.FindControl<ItemsControl>("DistMetricLayoutList")!;
+                    var okRows = Assert.IsType<System.Collections.ObjectModel.ObservableCollection<MetricLayoutRowViewModel>>(okList.ItemsSource);
+                    okRows[0].IsVisible = false;
+                    Assert.True(MetricLayoutListHelper.MoveRow(okRows, okRows[2], okRows[0], StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionDropPlacement.Before));
+                    movedKey = okRows[0].Key;
+
+                    ClickSetting(dialogOk, "OkButton");
+                    Assert.Equal(DistributionReferenceLineMode.Mean, dist.ReferenceLineMode);
+                    Assert.Equal(movedKey, dist.MetricLayout[0].Key);
+                    Assert.False(dist.MetricLayout[1].IsVisible);
+                }
+                finally { dialogOk.Close(); }
+            }
+            finally { dialogCancel.Close(); }
+        }
+        finally { LocalizationManager.Instance.Initialize(prevLang); }
+    }
+
+    [AvaloniaFact]
+    public void RegimeCardPanel_SyncStyleExpander_MetricVisibilityAndOrder_WithDataTabIndependence()
+    {
+        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var candles = Enumerable.Range(0, 60)
+            .Select(i => new CoreCandleData(t1.AddDays(i), 100m + i * 0.5m, 101m + i * 0.5m, 99m + i * 0.5m, 100m + i * 0.5m + (i % 3) * 0.2m, 1000L))
+            .ToList();
+        using var card = new StockAnalyzer.Avalonia.Drawing.Objects.RangeRegimeDiagnosticCardObject(
+            new ChartPoint(candles[0].Timestamp, 100m),
+            new ChartPoint(candles[^1].Timestamp, 120m));
+        card.Recalculate(candles);
+
+        var prevLang = LocalizationManager.Instance.CurrentLanguage;
+        try
+        {
+            LocalizationManager.Instance.Initialize("en");
+            var dialog = new DrawingSettingsDialog(card, CreateRegistry());
+            try
+            {
+                dialog.Show();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+
+                var regimePanel = dialog.FindControl<StackPanel>("RegimeCardPanel")!;
+                Assert.True(regimePanel.IsVisible);
+
+                var expander = dialog.FindControl<Expander>("RegimeAdvancedExpander")!;
+                Assert.Equal("Advanced Statistics", expander.Header?.ToString());
+                Assert.False(expander.IsExpanded);
+
+                var list = dialog.FindControl<ItemsControl>("RegimeMetricLayoutList")!;
+                var rows = Assert.IsType<System.Collections.ObjectModel.ObservableCollection<MetricLayoutRowViewModel>>(list.ItemsSource);
+                Assert.Equal(17, rows.Count);
+                Assert.All(rows.Where(r => !r.IsExtended), r => Assert.True(r.IsAvailable));
+                Assert.All(rows.Where(r => r.IsExtended), r => Assert.False(r.IsAvailable));
+
+                rows[0].IsVisible = false;
+                Assert.True(MetricLayoutListHelper.MoveRow(rows, rows[3], rows[0], StockAnalyzer.Avalonia.ViewModels.Backtest.ConditionDropPlacement.Before));
+                string newFirstKey = rows[0].Key;
+
+                ClickSetting(dialog, "OkButton");
+                Assert.Equal(newFirstKey, card.MetricLayout[0].Key);
+                Assert.False(card.MetricLayout[1].IsVisible);
+                // Data-tab values still contain all 10 calculated metrics regardless of canvas toggles
+                Assert.Equal(10, card.GetCalculatedValues(candles[^1].Timestamp).Count);
+            }
+            finally { dialog.Close(); }
+        }
+        finally { LocalizationManager.Instance.Initialize(prevLang); }
+    }
+
+    [AvaloniaFact]
+    public void DistributionAndRegimePanels_UnclipMetricLists_SplitSidebar_UseHelpTips_AndCommitAppearanceColors()
+    {
+        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var t2 = new DateTime(2026, 1, 30, 0, 0, 0, DateTimeKind.Utc);
+        using var dist = new DistributionRangeObject(new ChartPoint(t1, 100m), new ChartPoint(t2, 120m));
+        using var card = new StockAnalyzer.Avalonia.Drawing.Objects.RangeRegimeDiagnosticCardObject(
+            new ChartPoint(t1, 100m),
+            new ChartPoint(t2, 120m));
+
+        static void VerifyHelpTip(Window win, string tipName)
+        {
+            var tip = win.FindControl<StockAnalyzer.Avalonia.Views.Controls.HelpTip>(tipName)!;
+            Assert.False(string.IsNullOrWhiteSpace(tip.Text));
+            Assert.False(tip.IsFlyoutOpen);
+            ((global::Avalonia.Automation.Provider.IInvokeProvider)
+                global::Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(tip.TriggerButton)).Invoke();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(tip.IsFlyoutOpen);
+            tip.TriggerButton.Flyout?.Hide();
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        var prevLang = LocalizationManager.Instance.CurrentLanguage;
+        try
+        {
+            LocalizationManager.Instance.Initialize("en");
+
+            // 1. DistributionRange: sidebar sub-categories, HelpTips, unclipped 21 metrics, appearance colors + Cancel/OK/Reset
+            var distDialog = new DrawingSettingsDialog(dist, CreateRegistry());
+            try
+            {
+                distDialog.Show();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+
+                var catList = distDialog.FindControl<ListBox>("CategoryListBox")!;
+                Assert.Equal(4, catList.Items.Count);
+
+                var subData = distDialog.FindControl<StackPanel>("DistSubPanel_DataAndBinning")!;
+                var subPlot = distDialog.FindControl<StackPanel>("DistSubPanel_PlotAndColors")!;
+                var subMetrics = distDialog.FindControl<StackPanel>("DistSubPanel_Metrics")!;
+
+                catList.SelectedIndex = 1;
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(subData.IsVisible);
+                Assert.False(subPlot.IsVisible);
+                Assert.False(subMetrics.IsVisible);
+
+                catList.SelectedIndex = 2;
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(subData.IsVisible);
+                Assert.True(subPlot.IsVisible);
+                Assert.False(subMetrics.IsVisible);
+
+                VerifyHelpTip(distDialog, "DistRefLineHelpTip");
+
+                catList.SelectedIndex = 3;
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(subData.IsVisible);
+                Assert.False(subPlot.IsVisible);
+                Assert.True(subMetrics.IsVisible);
+
+                var distList = distDialog.FindControl<ItemsControl>("DistMetricLayoutList")!;
+                Assert.True(double.IsPositiveInfinity(distList.MaxHeight));
+                var rows = Assert.IsType<System.Collections.ObjectModel.ObservableCollection<MetricLayoutRowViewModel>>(distList.ItemsSource);
+                Assert.Equal(21, rows.Count);
+                Assert.Null(distDialog.FindControl<TextBlock>("DistExtendedMetricsHintText"));
+
+                var distBgPicker = distDialog.FindControl<ColorPicker>("DistStatsBgColorPicker")!;
+                Assert.False(distBgPicker.IsAlphaEnabled);
+                Assert.False(distBgPicker.IsAlphaVisible);
+
+                foreach (string tipName in new[] { "DistPlacementHelpTip", "DistStatsColorsHelpTip", "DistMetricsHelpTip" })
+                {
+                    VerifyHelpTip(distDialog, tipName);
+                }
+
+                var placementCombo = distDialog.FindControl<ComboBox>("DistStatsPlacementCombo")!;
+                placementCombo.SelectedIndex = (int)StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.OutsideRightTop;
+                var fontPicker = distDialog.FindControl<ColorPicker>("DistStatsFontColorPicker")!;
+                fontPicker.Color = global::Avalonia.Media.Colors.Cyan;
+                distBgPicker.Color = global::Avalonia.Media.Colors.Navy;
+                Dispatcher.UIThread.RunJobs();
+
+                ClickSetting(distDialog, "OkButton");
+                Assert.Equal(StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.OutsideRightTop, dist.StatsPlacement);
+                Assert.NotNull(dist.StatsFontColorArgb);
+                Assert.NotNull(dist.StatsBackgroundColorArgb);
+            }
+            finally { distDialog.Close(); }
+
+            // Re-open DistributionRange, reset both colors to Default, commit OK -> returns to null
+            var distResetDialog = new DrawingSettingsDialog(dist, CreateRegistry());
+            try
+            {
+                distResetDialog.Show();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+
+                var resetFontBtn = distResetDialog.FindControl<Button>("DistResetStatsFontColorButton")!;
+                var resetBgBtn = distResetDialog.FindControl<Button>("DistResetStatsBgColorButton")!;
+                Assert.True(resetFontBtn.IsEnabled);
+                Assert.True(resetBgBtn.IsEnabled);
+                resetFontBtn.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                resetBgBtn.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                ClickSetting(distResetDialog, "OkButton");
+                Assert.Null(dist.StatsFontColorArgb);
+                Assert.Null(dist.StatsBackgroundColorArgb);
+            }
+            finally { distResetDialog.Close(); }
+
+            // 2. RangeRegimeDiagnosticCard: unclipped 17 metrics, HelpTips, appearance Cancel rollback & OK commit
+            var regimeCancelDialog = new DrawingSettingsDialog(card, CreateRegistry());
+            try
+            {
+                regimeCancelDialog.Show();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+
+                regimeCancelDialog.FindControl<ListBox>("CategoryListBox")!.SelectedIndex = 1;
+                Dispatcher.UIThread.RunJobs();
+
+                regimeCancelDialog.FindControl<ComboBox>("RegimeStatsPlacementCombo")!.SelectedIndex =
+                    (int)StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.OutsideRightBottom;
+                regimeCancelDialog.FindControl<ColorPicker>("RegimeStatsFontColorPicker")!.Color = global::Avalonia.Media.Colors.Yellow;
+                regimeCancelDialog.FindControl<ColorPicker>("RegimeStatsBgColorPicker")!.Color = global::Avalonia.Media.Colors.DarkSlateGray;
+                Dispatcher.UIThread.RunJobs();
+
+                ClickSetting(regimeCancelDialog, "CancelButton");
+                Assert.Equal(StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.InsideTop, card.StatsPlacement);
+                Assert.Null(card.StatsFontColorArgb);
+                Assert.Null(card.StatsBackgroundColorArgb);
+            }
+            finally { regimeCancelDialog.Close(); }
+
+            var regimeDialog = new DrawingSettingsDialog(card, CreateRegistry());
+            try
+            {
+                regimeDialog.Show();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Dispatcher.UIThread.RunJobs();
+
+                var catList = regimeDialog.FindControl<ListBox>("CategoryListBox")!;
+                Assert.Equal(2, catList.Items.Count); // General + Specific (no sub-categories)
+                catList.SelectedIndex = 1;
+                Dispatcher.UIThread.RunJobs();
+
+                var regimeList = regimeDialog.FindControl<ItemsControl>("RegimeMetricLayoutList")!;
+                Assert.True(double.IsPositiveInfinity(regimeList.MaxHeight));
+                var rows = Assert.IsType<System.Collections.ObjectModel.ObservableCollection<MetricLayoutRowViewModel>>(regimeList.ItemsSource);
+                Assert.Equal(17, rows.Count);
+
+                var regimeBgPicker = regimeDialog.FindControl<ColorPicker>("RegimeStatsBgColorPicker")!;
+                Assert.False(regimeBgPicker.IsAlphaEnabled);
+
+                foreach (string tipName in new[] { "RegimePlacementHelpTip", "RegimeStatsColorsHelpTip", "RegimeMetricsHelpTip" })
+                {
+                    VerifyHelpTip(regimeDialog, tipName);
+                }
+
+                regimeDialog.FindControl<ComboBox>("RegimeStatsPlacementCombo")!.SelectedIndex =
+                    (int)StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.OutsideLeftBottom;
+                regimeDialog.FindControl<ColorPicker>("RegimeStatsFontColorPicker")!.Color = global::Avalonia.Media.Colors.Yellow;
+                regimeBgPicker.Color = global::Avalonia.Media.Colors.DarkSlateGray;
+                Dispatcher.UIThread.RunJobs();
+
+                ClickSetting(regimeDialog, "OkButton");
+                Assert.Equal(StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.OutsideLeftBottom, card.StatsPlacement);
+                Assert.NotNull(card.StatsFontColorArgb);
+                Assert.NotNull(card.StatsBackgroundColorArgb);
+            }
+            finally { regimeDialog.Close(); }
+        }
+        finally { LocalizationManager.Instance.Initialize(prevLang); }
     }
 }
 

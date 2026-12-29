@@ -60,8 +60,8 @@ public class PatternFlagScreenerIntegrationTests
                 .ToArray();
 
             IndicatorType[] expectedGroupTypes = cat == CoreIndicatorCategory.PatternRecognition
-                ? catalogTypes.Concat(StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes).ToArray()
-                : cat == CoreIndicatorCategory.MarketStructure ? catalogTypes.Append(IndicatorType.StructureConfluence).ToArray()
+                ? catalogTypes.Concat(StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.OrderedTypes).Append(IndicatorType.SpreadVolumeEvidence).ToArray()
+                : cat == CoreIndicatorCategory.MarketStructure ? catalogTypes.Append(IndicatorType.StructureConfluence).Append(IndicatorType.OrderedStructureEvidence).ToArray()
                 : catalogTypes;
 
             Assert.Equal(expectedCount, catalogTypes.Length);

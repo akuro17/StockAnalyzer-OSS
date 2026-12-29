@@ -581,7 +581,7 @@ All read-only tools are marked read-only and non-destructive in `tools/list`. Ti
 - [MCP/tools/sa_get_chart_drawings.md](MCP/tools/sa_get_chart_drawings.md)
 
 ### 6.47 `sa_evaluate_expressions`
-- [MCP/tools/sa_evaluate_expressions.md](MCP/tools/sa_evaluate_expressions.md) and [MCP/tools/sa_evaluate_expressions_excel_mapping.md](MCP/tools/sa_evaluate_expressions_excel_mapping.md) -- Evaluates batched DSL expressions (`CalculatorVersion: 14`, `1,120` built-in functions: `856` native + `264` `ind_*` bridge, including 29 v12 functions across linear algebra, calculus, statistics/regression, optimization/portfolio, and discrete math/graph, 12 v13 equity index and volatility `idx_*` helpers: `idx_divisor_adjust`, `idx_cap_weights`, `idx_weight_drift_return`, `idx_futures_fv_div`, `idx_futures_fv_div_simple`, `idx_implied_div_pv`, `idx_calendar_roll_carry`, `idx_total_return_points`, `idx_total_return_yield`, `idx_vix_forward`, `idx_mf_variance`, `idx_vix_interp`, plus 28 v14 Excel-compatible stock-analysis helpers `[1092..1119]`: `ols_slope`, `ols_intercept`, `ols_rsq`, `ols_forecast`, `mirr`, `xl_npv`, `xl_yearfrac`, `arr_rank_eq`, `arr_percent_rank`, `arr_large`, `arr_small`, `stat_percentile_exc`, `xl_trimmean`, `arr_sum_where`, `arr_count_where`, `arr_avg_where`, `arr_match_exact`, `round_up`, `round_down`, `mround`, `date_from_excel`, `date_to_excel`, `date_year`, `date_month`, `date_day`, `date_weekday`, `date_edate`, `date_eomonth`).
+- [Calculator reference](MCP/tools/sa_evaluate_expressions.md) -- Evaluates named expressions sequentially (`calculatorVersion: 15`; 1,136 built-in functions: 872 native + 264 `ind_*` bridge). See [DSL v15 advanced statistics](MCP/tools/dsl_v15_advanced_stats.md) for slots 1120..1135 and [DSL v14 Excel mapping](MCP/tools/sa_evaluate_expressions_excel_mapping.md) for the Excel-compatible helpers.
 
 - Use [`sa_query_knowledge`](MCP/tools/sa_query_knowledge.md) first and explicitly pass selected numeric scalars here when needed. The calculator does not fetch knowledge or expose the Core/Workbench Effective-Date PIT binding path.
 
@@ -792,17 +792,26 @@ Operating notes:
 
 ## 10. Portfolio Write Tools Reference (4 Tools, `--enable-portfolio-write` Required)
 
-Without `--enable-portfolio-write`, these tools are absent from `tools/list`, `tools/call` answers `-32602`, `AiIntegration:PortfolioWrite` is never read, and nothing under `Data` is written. With it, the only targets changed under `Data` are `Data/Portfolios/*` (including `external_changes.json`), `Data/portfolio.lock`, and pre-swap backups in `Data/PortfolioBackups/<n:D8>_<yyyyMMddTHHmmssfffZ>/`. `sa_add_portfolio_transaction`, `sa_update_portfolio_transaction`, and `sa_delete_portfolio_transaction` are not read-only (update and delete also destructive); `sa_get_portfolio_transaction` is read-only. With `--progressive-discovery` they are routed through `sa_invoke_action` (`sa_get_portfolio_transaction` through `sa_invoke_tool`). They cannot be attached to a discussion.
+Without `--enable-portfolio-write`, these tools are absent from `tools/list`, `tools/call` answers `-32602`, `AiIntegration:PortfolioWrite` is never read, and nothing under `Data` is written. With it, the only targets changed under `Data` are `Data/Portfolios/*` (including `external_changes.json` and optional append-only `external_changes.archive.jsonl`, which is excluded from `PortfolioBackups/`), `Data/portfolio.lock`, and pre-swap backups in `Data/PortfolioBackups/<n:D8>_<yyyyMMddTHHmmssfffZ>/`. `sa_add_portfolio_transaction`, `sa_update_portfolio_transaction`, and `sa_delete_portfolio_transaction` are not read-only (update and delete also destructive); `sa_get_portfolio_transaction` is read-only. With `--progressive-discovery` they are routed through `sa_invoke_action` (`sa_get_portfolio_transaction` through `sa_invoke_tool`). They cannot be attached to a discussion.
 
 The server session and the AI tools never create `Data/portfolio.protocol.json` and never alter Watchlist/Tickers-tab portfolio profiles. The marker is created by the current application, or by a person running `--init-portfolio` (section 2): run it with the SAME executable your MCP client launches (the data folder is resolved from that executable's location, not from the working directory), and check that the printed path is the intended data folder. Without a marker the portfolio tools answer `DATA_UNAVAILABLE` (not ready). Lock contention on `portfolio.lock` is reported as `SERVER_BUSY` after 5 seconds. A write that ends in `EXECUTION_TIMEOUT` may or may not have been saved; the error hint specifies how to check. `LedgerInvalid` failures return `INVALID_ARGUMENT` with the fixed message `"The resulting ledger is not valid (not enough shares or cash, or a missing exchange rate)."`.
 
 Setting, in `appsettings.json` next to the server executable:
 
 ```json
-{ "AiIntegration": { "PortfolioWrite": { "AllowModifyAppTransactions": false } } }
+{
+  "AiIntegration": {
+    "PortfolioWrite": {
+      "AllowModifyAppTransactions": false,
+      "MaxJournalEntries": null,
+      "MaxJournalBytes": null,
+      "JournalOverflowAction": "Warn"
+    }
+  }
+}
 ```
 
-With the flag, a non-boolean value throws `PortfolioWriteSettingsException` naming `AiIntegration:PortfolioWrite:AllowModifyAppTransactions` (exit code 2).
+With the flag, an invalid value for `AllowModifyAppTransactions` (not `true`/`false`), `MaxJournalEntries` (outside `1..1000000` or non-integer), `MaxJournalBytes` (outside `4096..1073741824` or non-integer), or `JournalOverflowAction` (not `Warn` or `Archive`) throws `PortfolioWriteSettingsException` naming the offending `AiIntegration:PortfolioWrite:<Key>` (exit code 2). `MaxJournalBytes` is a soft pruning target for active `entries` (not a hard physical cap, because cumulative `ownershipSummary` grows monotonically and at least 1 active entry is preserved).
 
 Operating notes:
 

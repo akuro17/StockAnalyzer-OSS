@@ -144,6 +144,12 @@ internal sealed class FilterTickersTool : IMcpTool, IPreparedResultHandleTool
         // The shape of everything the client sent, and the symbols its screener condition names, are checked before any rule is evaluated,
         // so a mistake in the screener is reported whatever the rules leave over. Only the number of symbols that reach the screener depends on the data.
         var warnings = new List<string>();
+        foreach (FilterRuleMissingMigrationWarning migrationWarning in FilterRuleValidator.FindMissingValueAffectedRules(rules))
+        {
+            warnings.Add(
+                $"Rule {migrationWarning.RuleIndex} ({migrationWarning.Field} {migrationWarning.Operator}): missing or blank values no longer match comparison operators. Replace with IsEmpty or IsNotEmpty.");
+        }
+
         BoundScreenerCondition? screener = null;
         IReadOnlyList<string> comparisonSymbols = Array.Empty<string>();
         string screenerPath = $"{ScreenerArgument}.{ConditionKey}";

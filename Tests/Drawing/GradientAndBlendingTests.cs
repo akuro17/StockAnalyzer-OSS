@@ -327,7 +327,9 @@ public class GradientAndBlendingTests
         Assert.Equal(Colors.Coral, restoredRect.GradientEndColor);
         Assert.Equal(55, restoredRect.FillAlpha);
         Assert.Equal(210, restoredRect.GradientEndAlpha);
-        Assert.True(restoredRect.IsSelected);
+        using var document = JsonDocument.Parse(json);
+        Assert.False(document.RootElement.TryGetProperty("isSelected", out _));
+        Assert.False(restoredRect.IsSelected);
     }
 
     [Fact]

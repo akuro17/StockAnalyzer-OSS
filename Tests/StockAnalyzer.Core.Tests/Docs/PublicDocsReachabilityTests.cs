@@ -324,15 +324,18 @@ public sealed class PublicDocsReachabilityTests
     [Fact]
     public void IndicatorCatalog_RemainsWithinSizeBudgetBelowSsrCutoff()
     {
-        string catalogPath = Path.Combine(RepositoryRoot.Value, "docs", "OSS", "09_indicator_catalog.md");
-        if (!File.Exists(catalogPath))
-        {
-            return;
-        }
+        string devCatalogPath = Path.Combine(RepositoryRoot.Value, "docs", "OSS", "09_indicator_catalog.md");
+        string ossCatalogPath = Path.Combine(RepositoryRoot.Value, "docs", "ReferenceManual", "09_indicator_catalog.md");
+        bool hasDev = File.Exists(devCatalogPath);
+        bool hasOss = File.Exists(ossCatalogPath);
 
+        Assert.True(hasDev || hasOss,
+            "Required indicator catalog missing at both docs/OSS/09_indicator_catalog.md and docs/ReferenceManual/09_indicator_catalog.md.");
+
+        string catalogPath = hasDev ? devCatalogPath : ossCatalogPath;
         long bytes = new FileInfo(catalogPath).Length;
         Assert.True(bytes <= IndicatorCatalogWarningBytes,
-            $"docs/OSS/09_indicator_catalog.md grew to {bytes:N0} bytes (> {IndicatorCatalogWarningBytes:N0} B warning threshold); split or trim before approaching the 400 KB GitHub SSR cutoff.");
+            $"09_indicator_catalog.md grew to {bytes:N0} bytes (> {IndicatorCatalogWarningBytes:N0} B warning threshold); split or trim before approaching the 400 KB GitHub SSR cutoff.");
     }
 
     [Fact]
@@ -381,21 +384,8 @@ public sealed class PublicDocsReachabilityTests
     }
 
     [Fact]
-    public void OssRewriteMirror_MatchesSharedPowerShellHelperRules()
+    public void OssRewriteMirror_MatchesPagesBuilderAndCSharpRules()
     {
-        string helper = File.ReadAllText(Path.Combine(RepositoryRoot.Value, ".agent", "skills", "_shared", "oss_doc_publication.ps1"), Encoding.UTF8);
-
-        Assert.Contains(@"Source = 'docs\ja\API_SPECIFICATION.md'; Destination = 'docs\API_SPECIFICATION.md'", helper, StringComparison.Ordinal);
-        Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('docs/ja/API_SPECIFICATION.md', 'docs/API_SPECIFICATION.md')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](../MCP', '](MCP')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('../Github/', '../')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](Github/', '](')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('docs/OSS/', 'docs/ReferenceManual/')", helper, StringComparison.Ordinal);
-
         string pagesBuilder = File.ReadAllText(Path.Combine(RepositoryRoot.Value, ".github", "scripts", "build_pages_docs.py"), Encoding.UTF8);
         Assert.Contains(@"text.replace(""docs/ja/API_SPECIFICATION.md"", ""docs/API_SPECIFICATION.md"")", pagesBuilder, StringComparison.Ordinal);
         Assert.Contains(@"result.replace(""](../SKILL/formula_code_reference_policy.md#"", ""](formula_code_reference_policy.md#"")", pagesBuilder, StringComparison.Ordinal);
@@ -412,5 +402,27 @@ public sealed class PublicDocsReachabilityTests
         Assert.Equal("docs/images/chart_overview.webp", MapToOssRelativePath("docs/Github/images/chart_overview.webp"));
         Assert.Equal("](ChartPatterns/a.md)", ApplyOssRewrites("](Github/ChartPatterns/a.md)", "docs/DRAWING_TOOLS_GUIDE.md"));
         Assert.Equal("](../ChartPatterns/a.md)", ApplyOssRewrites("](../Github/ChartPatterns/a.md)", "docs/ReferenceManual/09_indicator_catalog.md"));
+    }
+}
+
+public sealed class PublicDocsPrivateReleaseTests
+{
+    [PrerequisiteFact]
+    public void OssRewriteMirror_MatchesSharedPowerShellHelperRules()
+    {
+        string helperPath = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(
+            ".agent", "skills", "_shared", "oss_doc_publication.ps1");
+        string helper = File.ReadAllText(helperPath, Encoding.UTF8);
+
+        Assert.Contains(@"Source = 'docs\ja\API_SPECIFICATION.md'; Destination = 'docs\API_SPECIFICATION.md'", helper, StringComparison.Ordinal);
+        Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('docs/ja/API_SPECIFICATION.md', 'docs/API_SPECIFICATION.md')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](../MCP', '](MCP')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('../Github/', '../')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](Github/', '](')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('docs/OSS/', 'docs/ReferenceManual/')", helper, StringComparison.Ordinal);
     }
 }

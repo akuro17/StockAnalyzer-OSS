@@ -475,9 +475,9 @@ public sealed class McpStdoutPurityTests
     [Fact]
     public async Task ChildProcess_TheChartExportToolAnswersWithOneCleanJsonLine_AndKeepsStdoutPure()
     {
-        string dataRoot = TestDataIsolationBootstrap.NewTempDirectory("McpChartExportPurityData");
-        Directory.CreateDirectory(dataRoot);
-        using Process process = McpServerHostTests.StartIsolatedServer(dataRoot, McpCommandLine.EnableChartExportToken);
+        using var fixture = ReadOnlyDataTreeFixture.Create();
+        using Process process = McpServerHostTests.StartIsolatedServer(
+            fixture.Root, McpCommandLine.DataDirToken, fixture.Root, McpCommandLine.EnableChartExportToken);
         try
         {
             using var cancellation = new CancellationTokenSource(SessionTimeout);
@@ -493,8 +493,12 @@ public sealed class McpStdoutPurityTests
             using (JsonDocument response = ParseCleanLine(exportLine!))
             {
                 JsonElement result = response.RootElement.GetProperty("result");
-                Assert.False(result.GetProperty("isError").GetBoolean());
-                Assert.Equal(1, result.GetProperty("structuredContent").GetProperty("failed").GetInt32());
+                Assert.False(result.GetProperty("isError").GetBoolean(), exportLine);
+                JsonElement body = result.GetProperty("structuredContent");
+                Assert.Equal(1, body.GetProperty("failed").GetInt32());
+                JsonElement failure = Assert.Single(body.GetProperty("failures").EnumerateArray());
+                Assert.Equal("NOSUCH", failure.GetProperty("symbol").GetString());
+                Assert.Equal("SYMBOL_NOT_FOUND", failure.GetProperty("code").GetString());
             }
 
             process.StandardInput.Close();
@@ -505,16 +509,6 @@ public sealed class McpStdoutPurityTests
         finally
         {
             Stop(process);
-            try
-            {
-                Directory.Delete(dataRoot, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
         }
     }
 

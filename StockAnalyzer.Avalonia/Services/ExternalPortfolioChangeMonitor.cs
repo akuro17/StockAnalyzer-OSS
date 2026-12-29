@@ -136,6 +136,16 @@ public sealed class ExternalPortfolioChangeMonitor : IAsyncDisposable
         }
 
         long maxSeq = 0;
+        if (root.TryGetProperty("highWaterSeq", out JsonElement highWaterElem) && highWaterElem.ValueKind != JsonValueKind.Null)
+        {
+            if (!highWaterElem.TryGetInt64(out long highWater) || highWater < 0)
+            {
+                throw new InvalidDataException("External portfolio change journal has an invalid highWaterSeq.");
+            }
+
+            maxSeq = highWater;
+        }
+
         foreach (JsonElement entry in entriesElem.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.Object ||

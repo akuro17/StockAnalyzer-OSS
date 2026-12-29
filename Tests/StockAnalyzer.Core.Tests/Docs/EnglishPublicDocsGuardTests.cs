@@ -24,111 +24,15 @@ public sealed class EnglishPublicDocsGuardTests
 
     private static readonly Lazy<string> RepositoryRoot = new(TestRepositoryRoot.Find);
 
-    private static string ReadRepositoryFile(params string[] parts)
-        => File.ReadAllText(Path.Combine(new[] { RepositoryRoot.Value }.Concat(parts).ToArray()));
-
     [Fact]
-    public void SharedHelper_DefinesTheMappingsAndTheRewriteRulesOfTheSpecificationDocuments()
+    public void PagesSiteConfigurationOverridesAndBuildScript_ExistInRepository()
     {
-        string helper = ReadRepositoryFile(".agent", "skills", "_shared", "oss_doc_publication.ps1");
-
-        Assert.Contains(@"Source = 'docs\indicators_formulas.md'; Destination = 'docs\indicators_formulas.md'", helper, StringComparison.Ordinal);
-        Assert.Contains(@"Source = 'docs\ja\API_SPECIFICATION.md'; Destination = 'docs\API_SPECIFICATION.md'", helper, StringComparison.Ordinal);
-        Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('docs/ja/API_SPECIFICATION.md', 'docs/API_SPECIFICATION.md')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('../Github/', '../')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('](Github/', '](')", helper, StringComparison.Ordinal);
-        Assert.Contains("Replace('docs/OSS/', 'docs/ReferenceManual/')", helper, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SharedHelper_UsesTheSameJapaneseCharacterSetAsThisTestProject()
-    {
-        string helper = ReadRepositoryFile(".agent", "skills", "_shared", "oss_doc_publication.ps1");
-        Match literal = Regex.Match(helper, @"\$OssCjkPattern = '([^']+)'");
-
-        Assert.True(literal.Success, "The helper has no $OssCjkPattern literal.");
-        string expected = string.Concat(PublicDocsPolicy.CjkCharacter.ToString().Select(c => c > 127 ? $"\\u{(int)c:X4}" : c.ToString()));
-        Assert.Equal(expected, literal.Groups[1].Value);
-    }
-
-    [Fact]
-    public void RequiredDocuments_AreExactlyTheDocumentsTheExportScriptsPublishByName()
-    {
-        string helper = ReadRepositoryFile(".agent", "skills", "_shared", "oss_doc_publication.ps1");
-        string script = ReadRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
-        Match copied = Regex.Match(script, @"\$PublicDocsToCopy = @\(([^)]*)\)");
-
-        Assert.True(copied.Success, "The export script has no $PublicDocsToCopy list.");
-        var exported = Regex.Matches(copied.Groups[1].Value, "\"([^\"]+)\"").Select(match => match.Groups[1].Value)
-            .Concat(Regex.Matches(helper, @"Source = '([^']+)'").Select(match => match.Groups[1].Value))
-            .Select(path => path.Replace('\\', '/'))
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.Equal(exported, PublicDocsPolicy.RequiredDocuments.OrderBy(path => path, StringComparer.Ordinal).ToList());
-    }
-
-    [Fact]
-    public void PublishedRootFilesAndFolders_AreExactlyTheMarkdownTheExportScriptCopiesWholesale()
-    {
-        string script = ReadRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
-        Match files = Regex.Match(script, @"\$FilesToCopy\s*=\s*@\(([^)]*)\)");
-        Match folders = Regex.Match(script, @"\$PublicPathSpecs\s*=\s*@\(.*?@\(([^)]*)\)", RegexOptions.Singleline);
-        Match github = Regex.Match(script, @"\$GithubDocsSourceRel\s*=\s*""([^""]+)""");
-
-        Assert.True(files.Success && folders.Success && github.Success, "The export script no longer has $FilesToCopy, $PublicPathSpecs or $GithubDocsSourceRel in the expected form; update this test with the script.");
-        var rootMarkdown = Regex.Matches(files.Groups[1].Value, "\"([^\"]+\\.md)\"").Select(match => match.Groups[1].Value)
-            .OrderBy(path => path, StringComparer.Ordinal).ToList();
-        var documentFolders = Regex.Matches(folders.Groups[1].Value, "\"(docs/[^\"]+)\"").Select(match => match.Groups[1].Value)
-            .Append(github.Groups[1].Value.Replace('\\', '/'))
-            .OrderBy(path => path, StringComparer.Ordinal).ToList();
-
-        Assert.Equal(rootMarkdown, PublicDocsPolicy.PublishedRootFiles.OrderBy(path => path, StringComparer.Ordinal).ToList());
-        Assert.Equal(documentFolders, PublicDocsPolicy.PublishedFolders.OrderBy(path => path, StringComparer.Ordinal).ToList());
-    }
-
-    [Fact]
-    public void ExportFilesScript_UsesTheSharedRules_KeepsAllowedDocsOnlyAtTheDocsTopLevel_AndStopsOnJapaneseText()
-    {
-        string script = ReadRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
-
-        Assert.Contains(@"""..\..\_shared\oss_doc_publication.ps1""", script, StringComparison.Ordinal);
-        Assert.Contains("foreach ($mapping in $OssDocMappings)", script, StringComparison.Ordinal);
-        // The step-5 audit keeps a file whose name is in $AllowedPublicDocs only when it sits directly in docs\ (a same-named file in a subfolder, such as the old docs\SKILL\ copy, is removed).
-        Assert.Contains("@($OssDocMappings | ForEach-Object { Split-Path $_.Destination -Leaf })", script, StringComparison.Ordinal);
-        Assert.Contains("return -not (($relPath -notmatch '[\\\\/]') -and ($AllowedPublicDocs -contains $_.Name))", script, StringComparison.Ordinal);
-        Assert.Contains(@"($OssDocMappings | ForEach-Object { $_.Source -replace '\\', '/' })", script, StringComparison.Ordinal);
-        Assert.Contains("Convert-OssDocText -Text $newContent -DestinationRelPath $relativeMarkdown", script, StringComparison.Ordinal);
-        Assert.Contains("@(Find-OssNonEnglishLines -Root $TargetDir)", script, StringComparison.Ordinal);
-        Assert.Contains("throw \"Japanese characters found in published Markdown", script, StringComparison.Ordinal);
-        Assert.Contains("throw \"Specification document missing from the OSS output: $($mapping.Destination)\"", script, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ExportFilesScript_IncludesPagesSiteConfigurationOverridesAndBuildScript()
-    {
-        string script = ReadRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
-
-        Assert.Contains("\"mkdocs.yml\"", script, StringComparison.Ordinal);
-        Assert.Contains("\"requirements-docs.txt\"", script, StringComparison.Ordinal);
-        Assert.Contains("\"pages.yml\"", script, StringComparison.Ordinal);
-        Assert.Contains(@".github\pages_overrides", script, StringComparison.Ordinal);
-        Assert.Contains(@".github\scripts\build_pages_docs.py", script, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PatchScript_UsesTheSharedRules()
-    {
-        string script = ReadRepositoryFile(".agent", "skills", "sa_release_patch_file", "scripts", "prepare_oss_patch.ps1");
-
-        Assert.Contains(@"""..\..\_shared\oss_doc_publication.ps1""", script, StringComparison.Ordinal);
-        Assert.Contains("$OssDocMappings | Where-Object { $_.Source -ieq $relPath }", script, StringComparison.Ordinal);
-        Assert.Contains("$mappedDoc.Destination", script, StringComparison.Ordinal);
-        Assert.Contains("Convert-OssDocText -Text $patchText -DestinationRelPath $targetRelPath", script, StringComparison.Ordinal);
+        string root = RepositoryRoot.Value;
+        Assert.True(File.Exists(Path.Combine(root, "mkdocs.yml")), "Missing mkdocs.yml");
+        Assert.True(File.Exists(Path.Combine(root, "requirements-docs.txt")), "Missing requirements-docs.txt");
+        Assert.True(File.Exists(Path.Combine(root, ".github", "workflows", "pages.yml")), "Missing .github/workflows/pages.yml");
+        Assert.True(Directory.Exists(Path.Combine(root, ".github", "pages_overrides")), "Missing .github/pages_overrides");
+        Assert.True(File.Exists(Path.Combine(root, ".github", "scripts", "build_pages_docs.py")), "Missing .github/scripts/build_pages_docs.py");
     }
 
     [Fact]
@@ -228,5 +132,115 @@ public sealed class EnglishPublicDocsGuardTests
         bool matched = PublicDocsPolicy.InternalLeakPatterns.Any(entry => entry.Pattern.IsMatch(text));
 
         Assert.Equal(expected, matched);
+    }
+}
+
+public sealed class EnglishPublicDocsPrivateReleaseTests
+{
+    private static string ReadPrivateRepositoryFile(params string[] parts)
+        => File.ReadAllText(TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(parts));
+
+    [PrerequisiteFact]
+    public void SharedHelper_DefinesTheMappingsAndTheRewriteRulesOfTheSpecificationDocuments()
+    {
+        string helper = ReadPrivateRepositoryFile(".agent", "skills", "_shared", "oss_doc_publication.ps1");
+
+        Assert.Contains(@"Source = 'docs\indicators_formulas.md'; Destination = 'docs\indicators_formulas.md'", helper, StringComparison.Ordinal);
+        Assert.Contains(@"Source = 'docs\ja\API_SPECIFICATION.md'; Destination = 'docs\API_SPECIFICATION.md'", helper, StringComparison.Ordinal);
+        Assert.Contains(@"Source = 'docs\SKILL\formula_code_reference_policy.md'; Destination = 'docs\formula_code_reference_policy.md'", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('docs/ja/API_SPECIFICATION.md', 'docs/API_SPECIFICATION.md')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](../SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](SKILL/formula_code_reference_policy.md#', '](formula_code_reference_policy.md#')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('docs/Github/', 'docs/')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('../Github/', '../')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('](Github/', '](')", helper, StringComparison.Ordinal);
+        Assert.Contains("Replace('docs/OSS/', 'docs/ReferenceManual/')", helper, StringComparison.Ordinal);
+    }
+
+    [PrerequisiteFact]
+    public void SharedHelper_UsesTheSameJapaneseCharacterSetAsThisTestProject()
+    {
+        string helper = ReadPrivateRepositoryFile(".agent", "skills", "_shared", "oss_doc_publication.ps1");
+        Match literal = Regex.Match(helper, @"\$OssCjkPattern = '([^']+)'");
+
+        Assert.True(literal.Success, "The helper has no $OssCjkPattern literal.");
+        string expected = string.Concat(PublicDocsPolicy.CjkCharacter.ToString().Select(c => c > 127 ? $"\\u{(int)c:X4}" : c.ToString()));
+        Assert.Equal(expected, literal.Groups[1].Value);
+    }
+
+    [PrerequisiteFact]
+    public void RequiredDocuments_AreExactlyTheDocumentsTheExportScriptsPublishByName()
+    {
+        string helper = ReadPrivateRepositoryFile(".agent", "skills", "_shared", "oss_doc_publication.ps1");
+        string script = ReadPrivateRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+        Match copied = Regex.Match(script, @"\$PublicDocsToCopy = @\(([^)]*)\)");
+
+        Assert.True(copied.Success, "The export script has no $PublicDocsToCopy list.");
+        var exported = Regex.Matches(copied.Groups[1].Value, "\"([^\"]+)\"").Select(match => match.Groups[1].Value)
+            .Concat(Regex.Matches(helper, @"Source = '([^']+)'").Select(match => match.Groups[1].Value))
+            .Select(path => path.Replace('\\', '/'))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.Equal(exported, PublicDocsPolicy.RequiredDocuments.OrderBy(path => path, StringComparer.Ordinal).ToList());
+    }
+
+    [PrerequisiteFact]
+    public void PublishedRootFilesAndFolders_AreExactlyTheMarkdownTheExportScriptCopiesWholesale()
+    {
+        string script = ReadPrivateRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+        Match files = Regex.Match(script, @"\$FilesToCopy\s*=\s*@\(([^)]*)\)");
+        Match folders = Regex.Match(script, @"\$PublicPathSpecs\s*=\s*@\(.*?@\(([^)]*)\)", RegexOptions.Singleline);
+        Match github = Regex.Match(script, @"\$GithubDocsSourceRel\s*=\s*""([^""]+)""");
+
+        Assert.True(files.Success && folders.Success && github.Success, "The export script no longer has $FilesToCopy, $PublicPathSpecs or $GithubDocsSourceRel in the expected form; update this test with the script.");
+        var rootMarkdown = Regex.Matches(files.Groups[1].Value, "\"([^\"]+\\.md)\"").Select(match => match.Groups[1].Value)
+            .OrderBy(path => path, StringComparer.Ordinal).ToList();
+        var documentFolders = Regex.Matches(folders.Groups[1].Value, "\"(docs/[^\"]+)\"").Select(match => match.Groups[1].Value)
+            .Append(github.Groups[1].Value.Replace('\\', '/'))
+            .OrderBy(path => path, StringComparer.Ordinal).ToList();
+
+        Assert.Equal(rootMarkdown, PublicDocsPolicy.PublishedRootFiles.OrderBy(path => path, StringComparer.Ordinal).ToList());
+        Assert.Equal(documentFolders, PublicDocsPolicy.PublishedFolders.OrderBy(path => path, StringComparer.Ordinal).ToList());
+    }
+
+    [PrerequisiteFact]
+    public void ExportFilesScript_UsesTheSharedRules_KeepsAllowedDocsOnlyAtTheDocsTopLevel_AndStopsOnJapaneseText()
+    {
+        string script = ReadPrivateRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+
+        Assert.Contains(@"""..\..\_shared\oss_doc_publication.ps1""", script, StringComparison.Ordinal);
+        Assert.Contains("foreach ($mapping in $OssDocMappings)", script, StringComparison.Ordinal);
+        // The step-5 audit keeps a file whose name is in $AllowedPublicDocs only when it sits directly in docs\ (a same-named file in a subfolder, such as the old docs\SKILL\ copy, is removed).
+        Assert.Contains("@($OssDocMappings | ForEach-Object { Split-Path $_.Destination -Leaf })", script, StringComparison.Ordinal);
+        Assert.Contains("return -not (($relPath -notmatch '[\\\\/]') -and ($AllowedPublicDocs -contains $_.Name))", script, StringComparison.Ordinal);
+        Assert.Contains(@"($OssDocMappings | ForEach-Object { $_.Source -replace '\\', '/' })", script, StringComparison.Ordinal);
+        Assert.Contains("Convert-OssDocText -Text $newContent -DestinationRelPath $relativeMarkdown", script, StringComparison.Ordinal);
+        Assert.Contains("@(Find-OssNonEnglishLines -Root $TargetDir)", script, StringComparison.Ordinal);
+        Assert.Contains("throw \"Japanese characters found in published Markdown", script, StringComparison.Ordinal);
+        Assert.Contains("throw \"Specification document missing from the OSS output: $($mapping.Destination)\"", script, StringComparison.Ordinal);
+    }
+
+    [PrerequisiteFact]
+    public void ExportFilesScript_IncludesPagesSiteConfigurationOverridesAndBuildScript()
+    {
+        string script = ReadPrivateRepositoryFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+
+        Assert.Contains("\"mkdocs.yml\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"requirements-docs.txt\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"pages.yml\"", script, StringComparison.Ordinal);
+        Assert.Contains(@".github\pages_overrides", script, StringComparison.Ordinal);
+        Assert.Contains(@".github\scripts\build_pages_docs.py", script, StringComparison.Ordinal);
+    }
+
+    [PrerequisiteFact]
+    public void PatchScript_UsesTheSharedRules()
+    {
+        string script = ReadPrivateRepositoryFile(".agent", "skills", "sa_release_patch_file", "scripts", "prepare_oss_patch.ps1");
+
+        Assert.Contains(@"""..\..\_shared\oss_doc_publication.ps1""", script, StringComparison.Ordinal);
+        Assert.Contains("$OssDocMappings | Where-Object { $_.Source -ieq $relPath }", script, StringComparison.Ordinal);
+        Assert.Contains("$mappedDoc.Destination", script, StringComparison.Ordinal);
+        Assert.Contains("Convert-OssDocText -Text $patchText -DestinationRelPath $targetRelPath", script, StringComparison.Ordinal);
     }
 }

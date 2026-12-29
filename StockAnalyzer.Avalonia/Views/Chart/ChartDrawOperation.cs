@@ -133,22 +133,25 @@ internal sealed class ChartDrawOperation : ICustomDrawOperation
 
         canvas.Save();
 
-        _pipeline.Execute(
-            canvas,
-            _layout,
-            _snapshot,
-            _mainRenderer,
-            _renderConfig,
-            _chartType,
-            _coordinateTransform,
-            _objectManager,
-            _rulerRenderer,
-            _mousePosition,
-            _isCrosshairVisible,
-            _controlBounds,
-            _snapPoint,
-            _currentDrawingObject,
-            _layeredScene, _rlPresentation, _rlFontSize, _rlForeground, _hoveredAxis, skipBackground: false, _currentDrawingIsScreenSpace);
+        using (Drawing.Renderers.ScopedRenderScratch.EnterFrame(canvas))
+        {
+            _pipeline.Execute(
+                canvas,
+                _layout,
+                _snapshot,
+                _mainRenderer,
+                _renderConfig,
+                _chartType,
+                _coordinateTransform,
+                _objectManager,
+                _rulerRenderer,
+                _mousePosition,
+                _isCrosshairVisible,
+                _controlBounds,
+                _snapPoint,
+                _currentDrawingObject,
+                _layeredScene, _rlPresentation, _rlFontSize, _rlForeground, _hoveredAxis, skipBackground: false, _currentDrawingIsScreenSpace);
+        }
 
         canvas.Restore();
     }

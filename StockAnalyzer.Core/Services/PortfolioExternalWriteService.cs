@@ -49,6 +49,7 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
     {
         _location = location ?? throw new ArgumentNullException(nameof(location));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        PortfolioJournalLimits.Validate(_settings);
         _marketDataSource = marketDataSource ?? throw new ArgumentNullException(nameof(marketDataSource));
         _dbManager = dbManager ?? throw new ArgumentNullException(nameof(dbManager));
         _logger = logger ?? NullLogger<PortfolioExternalWriteService>.Instance;
@@ -541,14 +542,49 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
 
                     ct.ThrowIfCancellationRequested();
 
+                    bool priorAtMinimumOverSoftLimit = PortfolioExternalChangeJournal.IsAtMinimumOverSoftLimit(journal, _settings);
+                    PortfolioJournalRetentionOutcome retention = PortfolioExternalChangeJournal.ApplyRetention(
+                        nextJournal,
+                        _settings,
+                        priorAtMinimumOverSoftLimit);
+                    if (retention.ThresholdExceeded)
+                    {
+                        if (retention.CannotShrinkFurther)
+                        {
+                            _logger.LogDebug(
+                                "External portfolio change journal remains above soft byte limit ({Bytes} bytes) at minimum active entry count ({Entries}); warning/archive suppressed.",
+                                retention.SerializedBytes,
+                                retention.EntryCount);
+                        }
+                        else if (_settings.JournalOverflowAction == PortfolioJournalOverflowAction.Warn)
+                        {
+                            _logger.LogWarning(
+                                "External portfolio change journal exceeded retention threshold (entries={Entries}, bytes={Bytes}, maxEntries={MaxEntries}, maxBytes={MaxBytes}).",
+                                retention.EntryCount,
+                                retention.SerializedBytes,
+                                _settings.MaxJournalEntries,
+                                _settings.MaxJournalBytes);
+                        }
+                        else if (retention.ExceededAfterPrune)
+                        {
+                            _logger.LogWarning(
+                                "External portfolio change journal archived {ArchivedCount} entries to minimum active entry count ({Entries}) but still exceeds MaxJournalBytes soft limit ({Bytes} > {MaxBytes}).",
+                                retention.ArchivedEntries.Count,
+                                retention.EntryCount,
+                                retention.SerializedBytes,
+                                _settings.MaxJournalBytes);
+                        }
+                    }
+
                     string? createdBackupDir = PortfolioBackupManager.CreateBackupIfAnyCoreExists(
                         portfolioDir, UtcNowProvider(), _logger, BackupCopyFileOverride);
 
                     bool swapEntered = false;
                     string tempJournalPath = journalPath + ".tmp";
+                    string archivePath = Path.Combine(portfolioDir, UserPortfolioRepository.ExternalChangesArchiveFileName);
                     try
                     {
-                        await PortfolioExternalChangeJournal.WriteTempAsync(tempJournalPath, nextJournal, ct).ConfigureAwait(false);
+                        await PortfolioExternalChangeJournal.WriteTempAsync(tempJournalPath, retention.Document, ct).ConfigureAwait(false);
 
                         await UserPortfolioRepository.WriteAndSwapPortfolioInDirectoryAsync(
                             _dbManager,
@@ -562,7 +598,10 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
                                 swapEntered = true;
                                 OnEnteringSwap?.Invoke();
                             },
-                            ct).ConfigureAwait(false);
+                            ct,
+                            commitArchiveBeforeSwapAsync: retention.ArchivedEntries.Count > 0
+                                ? token => PortfolioExternalChangeJournal.AppendArchiveWithRollbackAsync(archivePath, retention.ArchivedEntries, token)
+                                : null).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -712,16 +751,41 @@ public sealed class PortfolioExternalWriteService : IPortfolioExternalWriteServi
         => _settings.AllowModifyAppTransactions || HasExternalAdd(journal, id);
 
     private static bool HasExternalAdd(PortfolioExternalChangeJournalDocument journal, Guid id)
-        => HasAnyEntry(journal, id, PortfolioExternalChangeJournal.AddOperation);
+        => HasAnyEntry(journal, id, PortfolioExternalChangeJournal.AddOperation)
+           || HasSummaryMatch(journal, id, static s => s.CreatedExternally);
 
     private static bool HasExternalDelete(PortfolioExternalChangeJournalDocument journal, Guid id)
-        => HasAnyEntry(journal, id, PortfolioExternalChangeJournal.DeleteOperation);
+        => HasAnyEntry(journal, id, PortfolioExternalChangeJournal.DeleteOperation)
+           || HasSummaryMatch(journal, id, static s => s.DeletedExternally);
 
     private static bool HasAnyJournalEntry(PortfolioExternalChangeJournalDocument journal, Guid id)
-        => journal.Entries.Any(e => e.TransactionId == id);
+        => journal.Entries.Any(e => e.TransactionId == id)
+           || HasSummaryMatch(journal, id, static _ => true);
 
     private static bool HasAnyEntry(PortfolioExternalChangeJournalDocument journal, Guid id, string operation)
         => journal.Entries.Any(e => e.TransactionId == id && string.Equals(e.Operation, operation, StringComparison.Ordinal));
+
+    private static bool HasSummaryMatch(
+        PortfolioExternalChangeJournalDocument journal,
+        Guid id,
+        Func<PortfolioJournalOwnershipSummary, bool> predicate)
+    {
+        if (journal.OwnershipSummary is null)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < journal.OwnershipSummary.Count; i++)
+        {
+            PortfolioJournalOwnershipSummary summary = journal.OwnershipSummary[i];
+            if (summary.TransactionId == id && predicate(summary))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static PortfolioWriteResult Invalid(string field, string message)
         => new(PortfolioWriteStatus.InvalidArgument, Guid.Empty, null, field, message);

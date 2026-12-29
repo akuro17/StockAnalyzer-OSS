@@ -32,8 +32,11 @@ public class PortfolioSummaryViewModelTests
     private readonly Mock<ILocalizationService> _mockLocalizationService;
     private readonly Func<EditTransactionDialogViewModel> _dialogViewModelFactory;
 
-    public PortfolioSummaryViewModelTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public PortfolioSummaryViewModelTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _mockPortfolioManager = new Mock<IPortfolioManager>();
         _mockMarketDataProvider = new Mock<IMarketDataProvider>();
         _dispatcherService = new SynchronousDispatcherService();
@@ -44,6 +47,579 @@ public class PortfolioSummaryViewModelTests
         _mockDesignTimeDetector = new Mock<IDesignTimeDetector>();
         _mockLocalizationService = new Mock<ILocalizationService>();
         _dialogViewModelFactory = () => new EditTransactionDialogViewModel(_mockMarketDataProvider.Object, _dispatcherService, _mockLocalizationService.Object);
+    }
+
+    // Return the selection's own task so each barrier completion can be awaited, including a superseded request.
+    private static Task SelectAsync(PortfolioSummaryViewModel vm, TreeNode node) =>
+        (Task)typeof(PortfolioSummaryViewModel).GetMethod("EvaluateAndSelectNodeAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(vm, new object[] { node })!;
+
+    private (PortfolioSummaryViewModel Vm, TestHelpers.QueuedDispatcherService Queue, List<PortfolioSelectedMessage> Published)
+        SelectionHarness(params WatchlistProfile[] profiles) => SelectionHarness(false, profiles);
+
+    private (PortfolioSummaryViewModel Vm, TestHelpers.QueuedDispatcherService Queue, List<PortfolioSelectedMessage> Published)
+        SelectionHarness(bool drainStartup, params WatchlistProfile[] profiles)
+    {
+        var queue = new TestHelpers.QueuedDispatcherService();
+        var messenger = new StrongReferenceMessenger();
+        var messages = new List<PortfolioSelectedMessage>();
+        messenger.Register<List<PortfolioSelectedMessage>, PortfolioSelectedMessage>(messages, static (list, msg) => list.Add(msg));
+        _mockWatchlistManager.Setup(w => w.GetAllProfiles()).Returns(profiles);
+        foreach (var profile in profiles)
+            _mockWatchlistManager.Setup(w => w.GetProfileById(profile.Id)).Returns(profile);
+        _mockPortfolioManager.Setup(m => m.Evaluate(It.IsAny<Portfolio>(), It.IsAny<IReadOnlyDictionary<string, decimal>>(),
+                It.IsAny<IReadOnlyDictionary<CurrencyCode, ExchangeRate>>(), It.IsAny<CurrencyCode>()))
+            .Returns((Portfolio p, IReadOnlyDictionary<string, decimal> _, IReadOnlyDictionary<CurrencyCode, ExchangeRate> __, CurrencyCode ___) =>
+                new PortfolioEvaluationResult(new PortfolioMetrics(p.CashBalance, 0m, 0m, p.CashBalance, 0m),
+                    new Dictionary<string, decimal>(), new Dictionary<string, decimal>()));
+        var vm = new PortfolioSummaryViewModel(_mockPortfolioManager.Object, _mockMarketDataProvider.Object, queue,
+            messenger, _mockLogger.Object, _mockWatchlistManager.Object, _mockDialogService.Object, _dialogViewModelFactory,
+            _mockDesignTimeDetector.Object, _mockLocalizationService.Object);
+        if (drainStartup) queue.RunAll();
+        else queue.Discard(); // Drive named selections rather than the root automatically posted by the constructor.
+        return (vm, queue, messages);
+    }
+
+    private static WatchlistProfile QuoteProfile(params string[] tickers) =>
+        new(Guid.NewGuid(), "Quotes", IndicatorColor.Gray, true,
+            items: tickers.Select(t => new WatchlistItem(t, DateTimeOffset.UnixEpoch)).ToArray());
+
+    private void UseRealEvaluation()
+    {
+        var manager = new PortfolioManager(); // Defaults to NullUserPortfolioRepository; no database access.
+        _mockPortfolioManager.Setup(m => m.Evaluate(It.IsAny<Portfolio>(), It.IsAny<IReadOnlyDictionary<string, decimal>>(),
+                It.IsAny<IReadOnlyDictionary<CurrencyCode, ExchangeRate>>(), It.IsAny<CurrencyCode>()))
+            .Returns((Portfolio p, IReadOnlyDictionary<string, decimal> prices,
+                IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates, CurrencyCode currency) =>
+                manager.Evaluate(p, prices, rates, currency));
+    }
+
+    private int ManagerCalls(string name) => _mockPortfolioManager.Invocations.Count(i => i.Method.Name == name);
+
+    private string[] ErrorLogs() => _mockLogger.Invocations
+        .Where(i => i.Method.Name == "Log" && Equals(i.Arguments[0], LogLevel.Error))
+        .Select(i => i.Arguments[2].ToString()!).ToArray();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Selection_StrictSecondQuoteMissing_RejectsWholeSelection(bool aggregate)
+    {
+        var profile = QuoteProfile("ABC");
+        var (vm, queue, messages) = SelectionHarness(profile);
+        using var lifetime = vm;
+        UseRealEvaluation();
+        _mockPortfolioManager.Setup(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>())).ReturnsAsync((Portfolio)null!);
+        var calls = new List<string>();
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .Returns((IEnumerable<string> keys) =>
+            {
+                var prices = new Dictionary<string, decimal>();
+                if (calls.Count == 0) prices["ABC"] = 12.5m;
+                calls.Add($"{string.Join(",", keys)}=>{string.Join(",", prices.Select(kv => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{kv.Key}:{kv.Value}")))}");
+                return Task.FromResult<IReadOnlyDictionary<string, decimal>>(prices);
+            });
+        int errors = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.HasError) && vm.HasError) errors++; };
+        await SelectAsync(vm, new TreeNode(profile.Id, profile.Name, aggregate));
+        queue.RunAll();
+
+        var row = vm.Positions.FirstOrDefault();
+        var evals = ManagerCalls(nameof(IPortfolioManager.Evaluate));
+        var saves = ManagerCalls(nameof(IPortfolioManager.SavePortfolioAsync));
+        var logs = ErrorLogs();
+        _output.WriteLine($"aggregate={aggregate}; quotes=[{string.Join(" / ", calls)}]; evaluate={evals}; rows={vm.Positions.Count}; " +
+            $"quantity={row?.Quantity}; cost={row?.AveragePrice}; current={row?.CurrentPrice}; value={row?.MarketValue}; " +
+            $"pnl={row?.UnrealizedPnL}; rate={row?.PnLRate}; metrics={vm.Metrics}; busy={vm.IsLoading}; error={vm.HasError}; " +
+            $"errorTransitions={errors}; log=[{string.Join(",", logs)}]; published={messages.Count}; saves={saves}");
+        Assert.Equal(new[] { "ABC=>ABC:12.5", "ABC=>" }, calls);
+        Assert.Equal(0, evals);
+        Assert.Equal(new[] { "Portfolio load failed (Evaluation)." }, logs);
+        Assert.True(vm.HasError);
+        Assert.Equal(1, errors);
+        Assert.False(vm.IsLoading);
+        Assert.Empty(vm.Positions);
+        Assert.Equal(default(PortfolioMetrics), vm.Metrics);
+        Assert.Empty(messages);
+        Assert.Equal(0, saves);
+    }
+
+    private static Dictionary<string, decimal> AbcPrice(decimal price) => new() { ["ABC"] = price };
+
+    [Theory]
+    [InlineData(true, 0, 0, -1250, -100)]
+    [InlineData(false, 0, 0, -1250, -100)]
+    [InlineData(true, 14, 1400, 150, 12)]
+    [InlineData(false, 14, 1400, 150, 12)]
+    public async Task Selection_UsesPresentSecondQuote(bool aggregate, int price, int value, int pnl, int rate)
+    {
+        var p = QuoteProfile("ABC");
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        UseRealEvaluation();
+        _mockMarketDataProvider.SetupSequence(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(AbcPrice(12.5m)).ReturnsAsync(AbcPrice(price));
+        await SelectAsync(vm, new TreeNode(p.Id, p.Name, aggregate));
+        queue.RunAll();
+        var row = Assert.Single(vm.Positions);
+        Assert.Equal((100m, 12.5m, (decimal)price, (decimal)value, (decimal)pnl, (decimal)rate),
+            (row.Quantity, row.AveragePrice, row.CurrentPrice, row.MarketValue, row.UnrealizedPnL, row.PnLRate));
+        Assert.False(vm.HasError);
+        Assert.False(vm.IsLoading);
+        Assert.Empty(ErrorLogs());
+        Assert.Single(messages);
+        Assert.Equal(1, ManagerCalls(nameof(IPortfolioManager.Evaluate)));
+        _mockMarketDataProvider.Verify(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()), Times.Exactly(2));
+        _output.WriteLine($"first=12.5; second={price}; qty={row.Quantity}; current={row.CurrentPrice}; value={row.MarketValue}; pnl={row.UnrealizedPnL}; rate={row.PnLRate}");
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("partial")]
+    [InlineData("exception")]
+    [InlineData("cancel")]
+    [InlineData("complete")]
+    public async Task Selection_ChecksOriginalRequiredGroupsOnly(string response)
+    {
+        var p = QuoteProfile("abc", "ABC", "XYZ", "AAPL");
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        UseRealEvaluation();
+        var calls = new List<string[]>();
+        var first = AbcPrice(12.5m);
+        first["XYZ"] = 0m; // Zero cost does not make this required group optional.
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .Returns((IEnumerable<string> keys) =>
+            {
+                calls.Add(keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+                if (calls.Count == 1) return Task.FromResult<IReadOnlyDictionary<string, decimal>>(first);
+                return response switch
+                {
+                    "exception" => Task.FromException<IReadOnlyDictionary<string, decimal>>(new InvalidOperationException()),
+                    "cancel" => Task.FromCanceled<IReadOnlyDictionary<string, decimal>>(new System.Threading.CancellationToken(true)),
+                    "null" => Task.FromResult<IReadOnlyDictionary<string, decimal>>(null!),
+                    "partial" => Task.FromResult<IReadOnlyDictionary<string, decimal>>(AbcPrice(14m)),
+                    _ => Task.FromResult<IReadOnlyDictionary<string, decimal>>(new Dictionary<string, decimal> { ["XYZ"] = 1m, ["ABC"] = 14m })
+                };
+            });
+        int errors = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.HasError) && vm.HasError) errors++; };
+        await SelectAsync(vm, new TreeNode(p.Id, p.Name, false));
+        queue.RunAll();
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(new[] { "ABC", "XYZ" }, calls[0]);
+        Assert.Equal(new[] { "AAPL", "ABC", "XYZ" }, calls[1]);
+        bool success = response == "complete";
+        bool error = !success && response != "cancel";
+        Assert.Equal(success ? 1 : 0, ManagerCalls(nameof(IPortfolioManager.Evaluate)));
+        Assert.Equal(error ? new[] { "Portfolio load failed (Evaluation)." } : Array.Empty<string>(), ErrorLogs());
+        Assert.Equal(error ? 1 : 0, errors);
+        Assert.Equal(error, vm.HasError);
+        Assert.False(vm.IsLoading);
+        Assert.Equal(success ? 1 : 0, messages.Count);
+        Assert.Equal(0, ManagerCalls(nameof(IPortfolioManager.SavePortfolioAsync)));
+        if (success)
+        {
+            Assert.Equal(3, vm.Positions.Count);
+            var abc = vm.Positions.Single(x => x.Symbol == "ABC");
+            Assert.Equal((200m, 2800m, 300m), (abc.Quantity, abc.MarketValue, abc.UnrealizedPnL));
+            Assert.Equal(100m, vm.Positions.Single(x => x.Symbol == "XYZ").MarketValue);
+            Assert.Equal(18000m, vm.Positions.Single(x => x.Symbol == "AAPL").MarketValue);
+        }
+        else
+        {
+            Assert.Empty(vm.Positions);
+            Assert.Equal(default(PortfolioMetrics), vm.Metrics);
+        }
+        _output.WriteLine($"second={response}; requests={string.Join(" / ", calls.Select(c => string.Join(",", c)))}; evaluations={ManagerCalls(nameof(IPortfolioManager.Evaluate))}; errors={errors}; rows={vm.Positions.Count}; published={messages.Count}");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Selection_DatabaseAndPredefinedOnlyReachSharedEvaluation(bool fromDatabase, bool nullMap)
+    {
+        var p = QuoteProfile(fromDatabase ? "ABC" : "AAPL");
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        UseRealEvaluation();
+        if (fromDatabase)
+        {
+            var manager = new PortfolioManager();
+            var trade = new Transaction(DateTimeOffset.UnixEpoch, TransactionType.Long, "ABC", 100m, 12.5m, 1250m);
+            var saved = new Portfolio(98750m, history: new[] { trade });
+            _mockPortfolioManager.Setup(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>())).ReturnsAsync(saved);
+            _mockPortfolioManager.Setup(m => m.RebuildPortfolio(It.IsAny<decimal>(), It.IsAny<IReadOnlyList<Transaction>>(), PortfolioAccountingDefaults.CostBasis))
+                .Returns((decimal cash, IReadOnlyList<Transaction> history, CostBasisMethod method) => manager.RebuildPortfolio(cash, history, method));
+        }
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(nullMap ? null! : new Dictionary<string, decimal>());
+        await SelectAsync(vm, new TreeNode(p.Id, p.Name, false));
+        queue.RunAll();
+        Assert.Equal(fromDatabase ? 1 : 0, ManagerCalls(nameof(IPortfolioManager.RebuildPortfolio)));
+        _mockMarketDataProvider.Verify(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()), Times.Once);
+        Assert.Equal(1, ManagerCalls(nameof(IPortfolioManager.Evaluate)));
+        _output.WriteLine($"DB={fromDatabase}; secondNull={nullMap}; evaluations=1; published={messages.Count}; error={vm.HasError}");
+        if (nullMap) return; // No extra rejection; a null map need not succeed in the shared evaluator.
+        var row = Assert.Single(vm.Positions);
+        Assert.False(vm.HasError);
+        Assert.Single(messages);
+        Assert.Equal((100m, fromDatabase ? 12.5m : 180m, 0m, fromDatabase ? 1250m : 18000m, 0m),
+            (row.Quantity, row.AveragePrice, row.CurrentPrice, row.MarketValue, row.UnrealizedPnL));
+        _output.WriteLine($"quantity={row.Quantity}; cost={row.AveragePrice}; current={row.CurrentPrice}; value={row.MarketValue}; pnl={row.UnrealizedPnL}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Selection_QueuedMissingPriceFailureCannotAffectNewOwner(bool newSelection)
+    {
+        var p = QuoteProfile("ABC");
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        UseRealEvaluation();
+        var node = new TreeNode(p.Id, p.Name, false);
+        var gate = new TaskCompletionSource<IReadOnlyDictionary<string, decimal>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quotes = _mockMarketDataProvider.SetupSequence(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(AbcPrice(12.5m)).ReturnsAsync(new Dictionary<string, decimal>());
+        if (newSelection) quotes.ReturnsAsync(AbcPrice(12.5m));
+        quotes.Returns(gate.Task);
+        await SelectAsync(vm, node);
+        var newer = newSelection ? SelectAsync(vm, new TreeNode(Guid.NewGuid(), "New", true)) : vm.RefreshDataAsync(force: true);
+        Assert.False(newer.IsCompleted);
+        queue.RunAll();
+        Assert.True(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Empty(ErrorLogs());
+        Assert.Empty(vm.Positions);
+        Assert.Empty(messages);
+        gate.SetResult(AbcPrice(14m));
+        await newer.WaitAsync(TimeSpan.FromSeconds(5));
+        queue.RunAll();
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Empty(ErrorLogs());
+        Assert.Single(messages);
+        Assert.Equal(1400m, Assert.Single(vm.Positions).MarketValue);
+        Assert.Equal(1, ManagerCalls(nameof(IPortfolioManager.Evaluate)));
+        _output.WriteLine($"newSelection={newSelection}; staleErrors=0; current=14; value={vm.Positions[0].MarketValue}; published={messages.Count}");
+    }
+
+    [Fact]
+    public async Task Selection_PriceRecoveryPublishesOnceAndLaterMissingRefreshKeepsValues()
+    {
+        var p = QuoteProfile("ABC");
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        UseRealEvaluation();
+        _mockMarketDataProvider.SetupSequence(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(AbcPrice(12.5m)).ReturnsAsync(new Dictionary<string, decimal>())
+            .ReturnsAsync(AbcPrice(14m)).ReturnsAsync(new Dictionary<string, decimal>());
+        await SelectAsync(vm, new TreeNode(p.Id, p.Name, false));
+        queue.RunAll();
+        Assert.True(vm.HasError);
+        Assert.Empty(messages);
+        Assert.Empty(vm.Positions);
+        await vm.RefreshDataAsync(force: true);
+        queue.RunAll();
+        Assert.False(vm.HasError);
+        Assert.Single(messages);
+        var metrics = vm.Metrics;
+        var row = Assert.Single(vm.Positions);
+        Assert.Equal((14m, 1400m, 150m, 12m), (row.CurrentPrice, row.MarketValue, row.UnrealizedPnL, row.PnLRate));
+        await vm.RefreshDataAsync(force: true);
+        queue.RunAll();
+        Assert.True(vm.HasError);
+        Assert.False(vm.IsLoading);
+        Assert.Equal(metrics, vm.Metrics);
+        Assert.Same(row, Assert.Single(vm.Positions));
+        Assert.Equal((14m, 1400m, 150m, 12m), (row.CurrentPrice, row.MarketValue, row.UnrealizedPnL, row.PnLRate));
+        Assert.Single(messages);
+        Assert.Equal(1, ManagerCalls(nameof(IPortfolioManager.Evaluate)));
+        Assert.Equal(2, ErrorLogs().Length);
+        _mockMarketDataProvider.Verify(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()), Times.Exactly(4));
+        _output.WriteLine($"missing -> 14 -> missing; errors=2; evaluations=1; latest retained value={row.MarketValue}; latest pnl={row.UnrealizedPnL}; published={messages.Count}");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Selection_PartialPricesRejectEntireSelection_WithOneVisibleError(bool aggregate)
+    {
+        var p = new WatchlistProfile(Guid.NewGuid(), "P", IndicatorColor.Gray, true, items: new[] {
+            new WatchlistItem("AAPL", DateTimeOffset.UnixEpoch), new WatchlistItem("UNKNOWN", DateTimeOffset.UnixEpoch) });
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(new Dictionary<string, decimal> { ["AAPL"] = 999m });
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        int errors = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.HasError) && vm.HasError) errors++; };
+        await SelectAsync(vm, new TreeNode(p.Id, "P", aggregate));
+        queue.RunAll();
+
+        Assert.False(vm.IsLoading);
+        Assert.True(vm.HasError);
+        Assert.Equal(1, errors);
+        var logs = _mockLogger.Invocations.Where(i => i.Method.Name == "Log" && Equals(i.Arguments[0], LogLevel.Error)).ToArray();
+        var entry = Assert.Single(logs);
+        Assert.Null(entry.Arguments[3]);
+        Assert.Equal("Portfolio load failed (ProfileValuation).", entry.Arguments[2].ToString());
+        _output.WriteLine($"aggregate={aggregate}; errors={errors}; busy={vm.IsLoading}; published={messages.Count}; visibleRows={vm.Positions.Count}; log={entry.Arguments[2]}");
+        Assert.Empty(vm.Positions);
+        Assert.Empty(messages);
+        _mockPortfolioManager.Verify(m => m.SavePortfolioAsync(It.IsAny<Portfolio>(), It.IsAny<System.Threading.CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Selection_AbaSupersedesOldSuccessAndError_EvenWithOldDispatcherCallbacks()
+    {
+        var p = new WatchlistProfile(Guid.NewGuid(), "P", IndicatorColor.Gray, true, items: new[] {
+            new WatchlistItem("XYZ", DateTimeOffset.UnixEpoch) });
+        var a = new TreeNode(p.Id, "A", false);
+        var b = new TreeNode(Guid.NewGuid(), "B", true);
+        var lateDb = new TaskCompletionSource<Portfolio>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockPortfolioManager.SetupSequence(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()))
+            .ReturnsAsync((Portfolio)null!).Returns(new ValueTask<Portfolio>(lateDb.Task)).ReturnsAsync((Portfolio)null!);
+        decimal quote = 10m;
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .Returns(() => Task.FromResult<IReadOnlyDictionary<string, decimal>>(new Dictionary<string, decimal> { ["XYZ"] = quote }));
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        await SelectAsync(vm, a); // Old A has queued its values and message, neither delivered.
+        var oldB = SelectAsync(vm, b);
+        quote = 25m;
+        var currentDb = new TaskCompletionSource<Portfolio>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockPortfolioManager.Setup(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>())).Returns(new ValueTask<Portfolio>(currentDb.Task));
+        var currentA = SelectAsync(vm, a);
+        lateDb.SetException(new InvalidOperationException("private-path: do not display"));
+        await oldB.WaitAsync(TimeSpan.FromSeconds(5));
+        queue.RunAll();
+        Assert.True(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Empty(messages);
+        Assert.Empty(vm.Positions);
+        Assert.Equal(0m, vm.CashBalance);
+
+        currentDb.SetResult(null!);
+        await currentA.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.IsLoading); // The downstream evaluation callback still owns success completion.
+        queue.RunAll();
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Equal(97500m, vm.CashBalance);
+        var msg = Assert.Single(messages);
+        Assert.Equal(a.NodeId, msg.SelectionId);
+        Assert.Equal(25m, msg.Portfolio.Positions["XYZ"].AverageCostPerUnit);
+        _output.WriteLine($"A1=10; B=late error; A2=25; messages={messages.Count}; qty={msg.Portfolio.Positions["XYZ"].Quantity}; cash={vm.CashBalance}; busy={vm.IsLoading}; error={vm.HasError}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Selection_LateFactoryResultCannotReplaceOrClearNewerSuccess(bool cancelOlder)
+    {
+        var p = new WatchlistProfile(Guid.NewGuid(), "A", IndicatorColor.Gray, true,
+            items: new[] { new WatchlistItem("OLD", DateTimeOffset.UnixEpoch) });
+        var gate = new TaskCompletionSource<IReadOnlyDictionary<string, decimal>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .Returns((IEnumerable<string> tickers) => tickers.Contains("OLD")
+                ? gate.Task : Task.FromResult<IReadOnlyDictionary<string, decimal>>(new Dictionary<string, decimal>()));
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        var old = SelectAsync(vm, new TreeNode(p.Id, "A", false));
+        Assert.False(old.IsCompleted);
+        var next = new TreeNode(Guid.NewGuid(), "B", false); // Missing profile is the established Empty result.
+        await SelectAsync(vm, next);
+        queue.RunAll();
+        Assert.Equal(next.NodeId, Assert.Single(messages).SelectionId);
+        if (cancelOlder) gate.SetCanceled();
+        else gate.SetResult(new Dictionary<string, decimal> { ["OLD"] = 123m });
+        await old.WaitAsync(TimeSpan.FromSeconds(5));
+        queue.RunAll();
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Empty(vm.Positions);
+        Assert.Equal(0m, vm.NetAssets);
+        Assert.Equal(next.NodeId, Assert.Single(messages).SelectionId);
+    }
+
+    [Fact]
+    public void Selection_ChangingPropertyDiscardsQueuedError_AndDatabaseTakesPrecedence()
+    {
+        var p = new WatchlistProfile(Guid.NewGuid(), "A", IndicatorColor.Gray, true,
+            items: new[] { new WatchlistItem("ABC", DateTimeOffset.UnixEpoch) });
+        var saved = new Portfolio(1234m);
+        _mockPortfolioManager.SetupSequence(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("secret")).ReturnsAsync(saved);
+        _mockPortfolioManager.Setup(m => m.RebuildPortfolio(It.IsAny<decimal>(), It.IsAny<IReadOnlyList<Transaction>>(),
+            PortfolioAccountingDefaults.CostBasis)).Returns(saved);
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(new Dictionary<string, decimal>());
+        var (vm, queue, messages) = SelectionHarness(p);
+        using var lifetime = vm;
+        int errors = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.HasError) && vm.HasError) errors++; };
+        vm.SelectedNode = new TreeNode(p.Id, "A", false);
+        vm.SelectedNode = new TreeNode(p.Id, "A again", false);
+        queue.RunAll();
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Equal(0, errors);
+        Assert.Equal(1234m, vm.CashBalance);
+        Assert.Same(saved, Assert.Single(messages).Portfolio);
+        _mockMarketDataProvider.Verify(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()), Times.Once); // Only evaluation, never reconstruction.
+    }
+
+    [Fact]
+    public async Task Selection_CurrentCancellationEndsBusyWithoutAnErrorOrPublishedValue()
+    {
+        _mockPortfolioManager.Setup(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()))
+            .ThrowsAsync(new OperationCanceledException());
+        var (vm, queue, messages) = SelectionHarness();
+        using var lifetime = vm;
+        await SelectAsync(vm, new TreeNode(Guid.NewGuid(), "P", true));
+        queue.RunAll();
+        Assert.False(vm.IsLoading);
+        Assert.False(vm.HasError);
+        Assert.Empty(messages);
+    }
+
+    [Fact]
+    public async Task Retry1_StartupRootLoadRecoversOnRefreshAfterTransientDatabaseError()
+    {
+        var saved = new Portfolio(1234m);
+        _mockPortfolioManager.SetupSequence(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("startup private path")).ReturnsAsync(saved);
+        _mockPortfolioManager.Setup(m => m.RebuildPortfolio(It.IsAny<decimal>(), It.IsAny<IReadOnlyList<Transaction>>(),
+            PortfolioAccountingDefaults.CostBasis)).Returns(saved);
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(new Dictionary<string, decimal>());
+        var (vm, queue, messages) = SelectionHarness(true);
+        using var lifetime = vm;
+        Assert.True(vm.SelectedNode!.IsAggregate);
+        Assert.True(vm.HasError);
+        Assert.False(vm.IsLoading);
+        Assert.Empty(messages);
+        await vm.RefreshDataAsync(); // Same entry the periodic update uses; no elapsed clock assumption.
+        queue.RunAll();
+        Assert.False(vm.HasError);
+        Assert.False(vm.IsLoading);
+        Assert.Equal(1234m, vm.CashBalance);
+        Assert.Same(saved, Assert.Single(messages).Portfolio);
+        _mockPortfolioManager.Verify(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()), Times.Exactly(2));
+        _output.WriteLine($"initial DB failure -> refresh: cash={vm.CashBalance}; busy={vm.IsLoading}; error={vm.HasError}; published={messages.Count}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry1_SameSelectionOlderQueuedEvaluationCannotPublishOrNotify(bool olderFails)
+    {
+        var p = new WatchlistProfile(Guid.NewGuid(), "P", IndicatorColor.Gray, true,
+            items: new[] { new WatchlistItem("AAPL", DateTimeOffset.UnixEpoch) });
+        var saved = new Portfolio(500m);
+        _mockPortfolioManager.Setup(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()))
+            .ReturnsAsync(saved);
+        _mockPortfolioManager.Setup(m => m.RebuildPortfolio(It.IsAny<decimal>(), It.IsAny<IReadOnlyList<Transaction>>(),
+            PortfolioAccountingDefaults.CostBasis)).Returns(saved);
+        var provider = _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()));
+        provider.ReturnsAsync(new Dictionary<string, decimal> { ["AAPL"] = 100m });
+        var (vm, queue, messages) = SelectionHarness(true, p);
+        using var lifetime = vm;
+        decimal evaluated = 0m;
+        _mockPortfolioManager.Setup(m => m.Evaluate(It.IsAny<Portfolio>(), It.IsAny<IReadOnlyDictionary<string, decimal>>(),
+                It.IsAny<IReadOnlyDictionary<CurrencyCode, ExchangeRate>>(), It.IsAny<CurrencyCode>()))
+            .Returns((Portfolio _, IReadOnlyDictionary<string, decimal> prices, IReadOnlyDictionary<CurrencyCode, ExchangeRate> __, CurrencyCode ___) =>
+                new PortfolioEvaluationResult(new PortfolioMetrics(prices["AAPL"], 0m, 0m, prices["AAPL"], 0m),
+                    new Dictionary<string, decimal>(), new Dictionary<string, decimal>()));
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.Metrics)) evaluated = vm.CashBalance; };
+        if (olderFails) provider.ThrowsAsync(new InvalidOperationException("old refresh"));
+        else provider.ReturnsAsync(new Dictionary<string, decimal> { ["AAPL"] = 200m });
+        await vm.RefreshDataAsync(force: true); // Queues a success or error callback; do not deliver yet.
+        var newer = new TaskCompletionSource<IReadOnlyDictionary<string, decimal>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Returns(newer.Task);
+        var refreshing = vm.RefreshDataAsync(force: true);
+        Assert.False(refreshing.IsCompleted);
+        queue.RunAll(); // Old callback runs while newer quote request is pending.
+        Assert.False(vm.HasError);
+        Assert.Equal(500m, vm.CashBalance);
+        Assert.Equal(0m, evaluated);
+        newer.SetResult(new Dictionary<string, decimal> { ["AAPL"] = 300m });
+        await refreshing.WaitAsync(TimeSpan.FromSeconds(5));
+        queue.RunAll();
+        Assert.False(vm.HasError);
+        Assert.Equal(300m, vm.CashBalance);
+        Assert.Single(messages);
+        _output.WriteLine($"olderFails={olderFails}; retained=500; newer=300; actual={vm.CashBalance}; error={vm.HasError}; published={messages.Count}");
+    }
+
+    [Fact]
+    public async Task Retry1_InitialSelectionPublicationBelongsToNewestEvaluation()
+    {
+        var saved = new Portfolio(1234m);
+        _mockPortfolioManager.Setup(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>())).ReturnsAsync(saved);
+        _mockPortfolioManager.Setup(m => m.RebuildPortfolio(It.IsAny<decimal>(), It.IsAny<IReadOnlyList<Transaction>>(),
+            PortfolioAccountingDefaults.CostBasis)).Returns(saved);
+        var provider = _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()));
+        provider.ReturnsAsync(new Dictionary<string, decimal>());
+        var (vm, queue, messages) = SelectionHarness();
+        using var lifetime = vm;
+        var root = new TreeNode(Guid.NewGuid(), "R", true);
+        vm.SelectedNode = root; // Selection evaluation and publication are queued, not applied.
+        var gate = new TaskCompletionSource<IReadOnlyDictionary<string, decimal>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Returns(gate.Task);
+        var newer = vm.RefreshDataAsync(force: true);
+        Assert.False(newer.IsCompleted);
+        queue.RunAll();
+        Assert.True(vm.IsLoading);
+        Assert.Empty(messages);
+        Assert.Equal(0m, vm.CashBalance);
+        gate.SetResult(new Dictionary<string, decimal>());
+        await newer.WaitAsync(TimeSpan.FromSeconds(5));
+        queue.RunAll();
+        Assert.False(vm.IsLoading);
+        Assert.Equal(1234m, vm.CashBalance);
+        Assert.Equal(root.NodeId, Assert.Single(messages).SelectionId);
+        _output.WriteLine($"first evaluation superseded before delivery; cash={vm.CashBalance}; published={messages.Count}; busy={vm.IsLoading}");
+    }
+
+    [Fact]
+    public async Task Retry1_FailedNewSelectionClearsAllPriorDisplayedTotals()
+    {
+        var p = new WatchlistProfile(Guid.NewGuid(), "B", IndicatorColor.Gray, true,
+            items: new[] { new WatchlistItem("MISSING", DateTimeOffset.UnixEpoch) });
+        var saved = new Portfolio(1200m, totalRealizedPnL: 40m,
+            cashBalances: new Dictionary<CurrencyCode, decimal> { [CurrencyCode.JPY] = 1200m, [CurrencyCode.USD] = 5m });
+        _mockPortfolioManager.SetupSequence(m => m.LoadPortfolioAsync(It.IsAny<System.Threading.CancellationToken>()))
+            .ReturnsAsync(saved).ReturnsAsync((Portfolio)null!);
+        _mockPortfolioManager.Setup(m => m.RebuildPortfolio(It.IsAny<decimal>(), It.IsAny<IReadOnlyList<Transaction>>(),
+            PortfolioAccountingDefaults.CostBasis)).Returns(saved);
+        _mockMarketDataProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(new Dictionary<string, decimal>());
+        var (vm, queue, messages) = SelectionHarness(false, p);
+        using var lifetime = vm;
+        _mockPortfolioManager.Setup(m => m.Evaluate(It.IsAny<Portfolio>(), It.IsAny<IReadOnlyDictionary<string, decimal>>(),
+                It.IsAny<IReadOnlyDictionary<CurrencyCode, ExchangeRate>>(), It.IsAny<CurrencyCode>()))
+            .Returns(new PortfolioEvaluationResult(new PortfolioMetrics(1800m, 60m, 40m, 1200m, 2m / 3m),
+                new Dictionary<string, decimal>(), new Dictionary<string, decimal>(), new[] { CurrencyCode.USD }));
+        vm.SelectedNode = new TreeNode(Guid.NewGuid(), "A", true);
+        queue.RunAll();
+        Assert.Equal(1800m, vm.NetAssets);
+        Assert.Equal(40m, vm.TotalRealizedPnL);
+        Assert.Equal(2, vm.CurrencyCashBalances.Count);
+        Assert.True(vm.HasUnconvertedNotice);
+        vm.SelectedNode = new TreeNode(p.Id, p.Name, false);
+        queue.RunAll();
+        Assert.True(vm.HasError);
+        Assert.Equal(default(PortfolioMetrics), vm.Metrics);
+        Assert.Equal(0m, vm.TotalRealizedPnL);
+        Assert.Empty(vm.CurrencyCashBalances);
+        Assert.False(vm.IsCashStripVisible);
+        Assert.Null(vm.UnconvertedNotice);
+        Assert.Single(messages);
+        _output.WriteLine($"A 1800/40/JPY+USD/notice -> B missing: metrics={vm.Metrics}; realized={vm.TotalRealizedPnL}; currencies={vm.CurrencyCashBalances.Count}; notice={vm.UnconvertedNotice ?? "null"}");
+        await Task.CompletedTask;
     }
 
     [Fact]

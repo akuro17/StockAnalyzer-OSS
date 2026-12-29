@@ -29,6 +29,22 @@ public class DrawingDocumentCodecTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(128)]
+    [InlineData(255)]
+    public void CaptureAndMaterialize_StrokeAlphaPreservesBlack(int alpha)
+    {
+        var manager = new ChartObjectManager();
+        var color = Color.FromArgb((byte)alpha, 0, 0, 0);
+        var line = new HorizontalLineObject(new ChartPoint(DateTime.UnixEpoch, 10m)) { Color = color };
+        manager.AddObject(line);
+        var state = DrawingDocumentCodec.Capture(manager, new DrawingDocumentKey("7203", TimeframeType.Daily), revision: 1);
+        using var restored = DrawingDocumentCodec.Materialize(state);
+        Assert.Equal(color, Assert.Single(restored.Objects[ChartDrawingContextType.Standard]).Color);
+    }
+
     [Fact]
     public void CaptureAndMaterialize_StandardContext_PreservesUtcAndPrecision()
     {

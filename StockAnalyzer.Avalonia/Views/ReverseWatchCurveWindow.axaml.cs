@@ -39,6 +39,7 @@ public partial class ReverseWatchCurveWindow : Window
     public ReverseWatchCurveWindow()
     {
         InitializeComponent();
+        SubWindowKeys.CloseOnEscape(this);
 
         // Create a dedicated rendering control and insert at index 0
         // so it renders behind the header text elements

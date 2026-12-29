@@ -19,6 +19,8 @@ definition:
     - purpose
   formula_section_resolution:
     applies_to: "Formulas subsections in the indicator formula specification"
+    canonical_heading: "### Formulas"
+    canonical_heading_rule: "Exact line '### Formulas' (H3, single ASCII space, no emoji, no suffix or parentheses, no leading or trailing whitespace) outside fenced code blocks"
     source_section_key: Formulas
     key_meaning: section_kind_not_global_identity
     identification_order: [source_document, stable_reference_id, owning_indicator_scope, section_kind]

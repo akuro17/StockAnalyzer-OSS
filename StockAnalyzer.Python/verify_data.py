@@ -39,31 +39,70 @@ def verify_parquet(file_path):
         print(f"Error during verification: {e}")
         return False
 
-def daily_parquet_path(ticker):
+def resolve_daily_dir(data_dir: str | None = None) -> str:
+    """Resolve the Data/Daily directory from --data-dir (accepting either Data or Data/Daily), SA_DATA_ROOT, or repo default."""
+    if data_dir:
+        root = os.path.abspath(data_dir)
+        return root if os.path.basename(os.path.normpath(root)).lower() == "daily" else os.path.join(root, "Daily")
+    return os.environ.get("SA_DATA_ROOT", os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Daily")))
+
+
+def daily_parquet_path(ticker, data_dir: str | None = None):
     """Path of the daily Parquet file of a well-formed *ticker*."""
-    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Data", "Daily", f"{ticker}.parquet"))
+    return os.path.join(resolve_daily_dir(data_dir), f"{ticker}.parquet")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("ticker", help="Ticker symbol to verify")
+    parser.add_argument("ticker", nargs="?", help="Ticker symbol to verify")
     parser.add_argument(
         "--json-diagnostics",
         action="store_true",
         help="Print one read-only JSON diagnostics object (schema_version 1) instead of the text report; exit code 1 on an error object.",
     )
+    parser.add_argument(
+        "--audit-all",
+        action="store_true",
+        help="Audit all daily Parquet files under Data/Daily (read-only unless --sync-quarantine is also passed).",
+    )
+    parser.add_argument(
+        "--sync-quarantine",
+        action="store_true",
+        help="Update Data/Quarantine/ohlc_quarantine.json during --audit-all.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=str,
+        default=None,
+        help="Override Data root (or Data/Daily directory) instead of SA_DATA_ROOT / default repository Data.",
+    )
     args = parser.parse_args()
+
+    if args.audit_all:
+        import sys
+        import data_quality_audit
+        daily_dir = resolve_daily_dir(args.data_dir)
+        try:
+            report = data_quality_audit.audit_all_daily(daily_dir, sync_quarantine=args.sync_quarantine)
+        except Exception as exc:
+            sys.stdout.write(data_quality_audit.render({"schema_version": data_quality_audit.SCHEMA_VERSION, "error": str(exc)}) + "\n")
+            sys.exit(data_quality_audit.EXIT_ERROR)
+        sys.stdout.write(data_quality_audit.render(report) + "\n")
+        sys.exit(data_quality_audit.EXIT_ERROR if "error" in report else data_quality_audit.EXIT_OK)
+
+    if not args.ticker:
+        parser.error("ticker is required unless --audit-all is specified")
 
     if args.json_diagnostics:
         import sys
         import data_quality_audit
         well_formed = is_well_formed_ticker(args.ticker)
-        sys.exit(data_quality_audit.run_json_diagnostics(well_formed, daily_parquet_path(args.ticker) if well_formed else ""))
+        sys.exit(data_quality_audit.run_json_diagnostics(well_formed, daily_parquet_path(args.ticker, args.data_dir) if well_formed else ""))
 
     if not is_well_formed_ticker(args.ticker):
         print(f"Error: Invalid ticker symbol: {args.ticker!r}")
         import sys
         sys.exit(1)
     
-    data_path = daily_parquet_path(args.ticker)
+    data_path = daily_parquet_path(args.ticker, args.data_dir)
     verify_parquet(data_path)

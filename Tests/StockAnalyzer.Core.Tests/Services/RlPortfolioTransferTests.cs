@@ -17,6 +17,7 @@ using StockAnalyzer.Core.Models.ReinforcementLearning;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.Services.ReinforcementLearning;
+using StockAnalyzer.TestSupport;
 using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services;
@@ -836,7 +837,7 @@ public sealed class RlPortfolioTransferTests : IDisposable
         Assert.False(store.TryRemoveCapturedPanel(Path.Combine(store.PanelsRoot, Guid.NewGuid().ToString("N"))));        // absent folder
     }
 
-    [Fact]
+    [PrerequisiteFact]
     public void ALinkedPanelFolderIsNeverFollowedOrRemoved()
     {
         var store = Store;
@@ -846,7 +847,10 @@ public sealed class RlPortfolioTransferTests : IDisposable
         Directory.CreateDirectory(store.PanelsRoot);
         string link = store.PanelDirectory(Guid.NewGuid());
         try { Directory.CreateSymbolicLink(link, target); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }       // this account may not create links: nothing to prove here
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            StockAnalyzer.TestSupport.TestPrerequisites.SkipHostCapability($"Current OS/account cannot create symbolic links: {error.Message}");
+        }
         Assert.False(store.TryRemoveCapturedPanel(link));
         Assert.True(File.Exists(Path.Combine(target, "keep.txt")));
     }

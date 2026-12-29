@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using Xunit;
 
@@ -28,46 +28,8 @@ public class BacktestEngineOutputNameTests
     private static CandleData WeeklyBar(int weekOffset, decimal close)
         => new(DailyStart.AddDays(weekOffset * 7), close, close, close, close, 1000);
 
-    /// <summary>Deterministic fake exposing two distinct named series: "Main" = each candle's own Close,
-    /// "Signal" = Close + 100 (deliberately far apart so a test reading the wrong series is unmistakable).</summary>
-    private sealed class MultiSeriesIndicator : ICoreIndicator
-    {
-        public string Name => "MultiSeries";
-        public IReadOnlyList<decimal?> Values { get; private set; } = Array.Empty<decimal?>();
-        public void Configure(CoreIndicatorParameterBase parameters) { }
-
-        public IIndicatorResult Calculate(IReadOnlyList<CoreCandleData> candles)
-        {
-            var mainValues = new List<decimal?>(candles.Count);
-            var signalValues = new List<decimal?>(candles.Count);
-            foreach (CoreCandleData candle in candles)
-            {
-                mainValues.Add(candle.Close);
-                signalValues.Add(candle.Close + 100m);
-            }
-            Values = mainValues;
-            return IndicatorResult.Success(new Dictionary<string, IReadOnlyList<decimal?>>
-            {
-                [IndicatorResult.MainSeriesName] = mainValues,
-                ["Signal"] = signalValues,
-            });
-        }
-
-        public IIndicatorResult CalculateSeries(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
-            => IndicatorResult.Success(series);
-
-        public Task<IIndicatorResult> CalculateAsync(IReadOnlyList<CoreCandleData> candles, IExecutionContext context)
-            => Task.FromResult(Calculate(candles));
-
-        public CoreIndicatorSettings GetDefaultSettings() => new();
-    }
-
-    private sealed class FakeIndicatorFactory : IIndicatorFactory
-    {
-        public ICoreIndicator? Create(IndicatorType type, CoreIndicatorParameterBase? parameters = null) => new MultiSeriesIndicator();
-        public bool IsRegistered(IndicatorType type) => true;
-        public IEnumerable<IndicatorType> GetRegisteredTypes() => new[] { IndicatorType.MACD };
-    }
+    // For period 1, Main = Close and Upper = Close * 1.10 from the very first bar.
+    private static CoreEnvelopeParameter EnvelopeParameters() => new() { Period = 1, Deviation = 0.10m };
 
     /// <summary>Never trades; only records each bar's indicator reading so the test can assert on which series was read.</summary>
     private sealed class RecordingStrategy : IBacktestStrategy
@@ -96,38 +58,42 @@ public class BacktestEngineOutputNameTests
         MaintenanceMarginRatio = 0.5m,
     };
 
-    [Fact]
-    public void SameFrameRequest_OutputNameOmitted_MatchesMainSeriesExactly()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameFrameRequest_OutputNameOmittedOrUnknown_MatchesMainSeriesExactly(bool unknownOutput)
     {
         ImmutableArray<CandleData> dailyBars = ImmutableArray.Create(DailyBar(0, 10m), DailyBar(1, 20m));
         var input = new BacktestInput(dailyBars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion,
             DailyStart, DailyStart.AddDays(10), 0, 0);
 
-        var requests = new[] { new StrategyIndicatorRequest("macd", IndicatorType.MACD, null) }; // OutputName omitted -> "Main"
+        var requests = new[] { unknownOutput
+            ? new StrategyIndicatorRequest("envelope", IndicatorType.Envelope, EnvelopeParameters(), OutputName: "Unknown")
+            : new StrategyIndicatorRequest("envelope", IndicatorType.Envelope, EnvelopeParameters()) };
         var strategy = new RecordingStrategy(requests);
 
-        new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(new decimal?[] { 10m, 20m }, strategy.Recorded);
     }
 
     [Fact]
-    public void SameFrameRequest_OutputNameSignal_ExtractsSignalSeriesNotMain()
+    public void SameFrameRequest_OutputNameUpper_ExtractsUpperSeriesNotMain()
     {
         ImmutableArray<CandleData> dailyBars = ImmutableArray.Create(DailyBar(0, 10m), DailyBar(1, 20m));
         var input = new BacktestInput(dailyBars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion,
             DailyStart, DailyStart.AddDays(10), 0, 0);
 
-        var requests = new[] { new StrategyIndicatorRequest("macd-signal", IndicatorType.MACD, null, null, "Signal") };
+        var requests = new[] { new StrategyIndicatorRequest("envelope-upper", IndicatorType.Envelope, EnvelopeParameters(), null, "Upper") };
         var strategy = new RecordingStrategy(requests);
 
-        new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
-        Assert.Equal(new decimal?[] { 110m, 120m }, strategy.Recorded);
+        Assert.Equal(new decimal?[] { 11m, 22m }, strategy.Recorded);
     }
 
     [Fact]
-    public void ForeignFrameRequest_OutputNameSignal_ExtractsSignalSeriesBeforeAlignment()
+    public void ForeignFrameRequest_OutputNameUpper_ExtractsUpperSeriesBeforeAlignment()
     {
         ImmutableArray<CandleData> dailyBars = ImmutableArray.Create(
             DailyBar(0, 1m), DailyBar(1, 1m), DailyBar(6, 1m), // still inside week 1
@@ -142,12 +108,12 @@ public class BacktestEngineOutputNameTests
             DailyStart, DailyStart.AddDays(30), 0, 0,
             additionalTimeframeBars: new Dictionary<TimeFrame, ImmutableArray<CandleData>> { [TimeFrame.W1] = weeklyBars });
 
-        var requests = new[] { new StrategyIndicatorRequest("weekly-macd-signal", IndicatorType.MACD, null, TimeFrame.W1, "Signal") };
+        var requests = new[] { new StrategyIndicatorRequest("weekly-envelope-upper", IndicatorType.Envelope, EnvelopeParameters(), TimeFrame.W1, "Upper") };
         var strategy = new RecordingStrategy(requests);
 
-        new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
-        // Week 1's weekly bar has Close=50 -> Signal series = 150 (Close + 100), visible once week 1 closes.
-        Assert.Equal(150m, strategy.Recorded[3]);
+        // Week 1 has Close = 50: Upper = 50 * 1.10, visible only once the weekly bar closes.
+        Assert.Equal(new decimal?[] { null, null, null, 55m }, strategy.Recorded);
     }
 }

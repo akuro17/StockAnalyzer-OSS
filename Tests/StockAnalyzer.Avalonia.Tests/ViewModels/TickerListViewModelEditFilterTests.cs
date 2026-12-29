@@ -86,4 +86,28 @@ public sealed class TickerListViewModelEditFilterTests
         Assert.False(viewModel.HasSavedFilterNotice);
     }
 
+    [Fact]
+    public async Task SavedFilterWithAffectedMissingRules_ShowsNonBlockingMigrationWarningWithoutSettingRefusalNotice()
+    {
+        LocalizationManager.Instance.Initialize("en");
+        using var viewModel = CreateViewModel(new Mock<IDialogService>().Object);
+        var affected = new FilterNode(new FilterSettings
+        {
+            Name = "LegacyEmptySector",
+            Rules = new() { new FilterRule { Field = "Sector", Operator = "==", Value = "" } }
+        });
+        viewModel.Groups.Add(affected);
+
+        viewModel.SelectedNode = affected;
+        await viewModel.FilterRowLoad;
+
+        Assert.False(viewModel.HasSavedFilterNotice);
+        Assert.True(viewModel.HasSavedFilterMigrationWarning);
+        Assert.Contains("LegacyEmptySector", viewModel.SavedFilterMigrationWarning);
+        Assert.Contains("IsEmpty or IsNotEmpty", viewModel.SavedFilterMigrationWarning);
+
+        viewModel.SelectedNode = null;
+        Assert.False(viewModel.HasSavedFilterMigrationWarning);
+    }
+
 }

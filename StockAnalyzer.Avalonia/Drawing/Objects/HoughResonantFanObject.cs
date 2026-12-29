@@ -19,7 +19,7 @@ public readonly record struct HoughFanRay(
     double Strength
 );
 
-public class HoughResonantFanObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class HoughResonantFanObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

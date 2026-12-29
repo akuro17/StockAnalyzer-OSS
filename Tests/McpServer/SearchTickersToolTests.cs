@@ -375,7 +375,29 @@ public sealed class SearchTickersToolTests
         using JsonDocument advanced = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tickers",
             """{"query":"hybrid ONEAR/1 vehicles NOT computing","querySyntax":"advanced","searchFields":["longBusinessSummary"]}"""))!;
         Assert.False(McpTestSupport.IsError(advanced), advanced.RootElement.ToString());
-        Assert.Equal(new[] { "7203-T" }, MatchedSymbols(McpTestSupport.Structured(advanced)));
+        JsonElement advancedStructured = McpTestSupport.Structured(advanced);
+        Assert.Equal("advanced", advancedStructured.GetProperty("querySyntax").GetString());
+        Assert.Equal(new[] { "longBusinessSummary" }, advancedStructured.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("All", advancedStructured.GetProperty("matchMode").GetString());
+        Assert.Equal("matchCount", advancedStructured.GetProperty("sortBy").GetString());
+        Assert.Equal(new[] { "7203-T" }, MatchedSymbols(advancedStructured));
+
+        using JsonDocument presetDispatch = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tickers",
+            """{"savedQueryId":"preset:supply_chain_upstream"}"""))!;
+        Assert.False(McpTestSupport.IsError(presetDispatch), presetDispatch.RootElement.ToString());
+        JsonElement presetStructured = McpTestSupport.Structured(presetDispatch);
+        Assert.Equal("advanced", presetStructured.GetProperty("querySyntax").GetString());
+        Assert.Equal(new[] { "longBusinessSummary", "shortName", "longName", "sector", "industry", "tag" },
+            presetStructured.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("All", presetStructured.GetProperty("matchMode").GetString());
+        Assert.Equal("relevance", presetStructured.GetProperty("sortBy").GetString());
+
+        using JsonDocument nullFieldsDispatch = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tickers",
+            """{"savedQueryId":"preset:supply_chain_upstream","searchFields":null}"""))!;
+        Assert.True(McpTestSupport.IsError(nullFieldsDispatch), nullFieldsDispatch.RootElement.ToString());
+        JsonElement nullFieldsErr = McpTestSupport.Structured(nullFieldsDispatch);
+        Assert.Equal(ToolErrorCodes.InvalidArgument, nullFieldsErr.GetProperty("code").GetString());
+        Assert.Equal("searchFields", nullFieldsErr.GetProperty("param").GetString());
 
         // 1. sa_search_tickers with storeResult: true -> resultId -> sa_run_screener
         using JsonDocument searchResp = (await McpTestSupport.CallAsync(
@@ -384,6 +406,7 @@ public sealed class SearchTickersToolTests
             """{"query":"hybrid","storeResult":true,"includeMatches":false}"""))!;
         Assert.False(McpTestSupport.IsError(searchResp), searchResp.RootElement.ToString());
         JsonElement searchStructured = McpTestSupport.Structured(searchResp);
+        Assert.Equal("plain", searchStructured.GetProperty("querySyntax").GetString());
         Assert.Equal(1, searchStructured.GetProperty("totalMatchCount").GetInt32());
         Assert.False(searchStructured.TryGetProperty("matches", out _));
         string resultId = searchStructured.GetProperty("resultId").GetString()!;
@@ -714,8 +737,8 @@ public sealed class SearchTickersToolTests
     {
         var snapshot = CreateSnapshot(new[]
         {
-            MakeRecord("AAA", summary: "plain"),
-            MakeRecord("BBB", summary: "plain NOT denied"),
+            MakeRecord("AAA", summary: "plain", tag: "plain"),
+            MakeRecord("BBB", summary: "plain NOT denied", tag: "plain NOT denied"),
         });
         var saved = new SearchQueryTemplate
         {
@@ -723,7 +746,7 @@ public sealed class SearchTickersToolTests
             QuerySyntax = "advanced",
             QueryText = "plain NOT denied",
             SearchFields = new() { "tag" },
-            MatchMode = "Any",
+            MatchMode = "All",
             SortBy = "symbol",
             LastExecutionCoverage = new() { MatchedCount = 42 },
         };
@@ -739,10 +762,20 @@ public sealed class SearchTickersToolTests
 
         using JsonDocument scheduled = await InvokeJsonAsync(tool, """{"savedQueryId":"preset:good","searchFields":["longBusinessSummary"]}""");
         Assert.Equal(new[] { "AAA" }, MatchedSymbols(scheduled));
+        Assert.Equal("advanced", scheduled.RootElement.GetProperty("querySyntax").GetString());
+        Assert.Equal(new[] { "longBusinessSummary" }, scheduled.RootElement.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+
         using JsonDocument explicitPlain = await InvokeJsonAsync(tool, """{"savedQueryId":"preset:good","querySyntax":"plain"}""");
         Assert.Equal(new[] { "BBB" }, MatchedSymbols(explicitPlain));
+        Assert.Equal("plain", explicitPlain.RootElement.GetProperty("querySyntax").GetString());
+        Assert.Equal(new[] { "tag" }, explicitPlain.RootElement.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("All", explicitPlain.RootElement.GetProperty("matchMode").GetString());
+        Assert.Equal("symbol", explicitPlain.RootElement.GetProperty("sortBy").GetString());
+
         using JsonDocument inheritedPlain = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = defaultSyntax.Id }));
         Assert.Equal(new[] { "BBB" }, MatchedSymbols(inheritedPlain));
+        Assert.Equal("plain", inheritedPlain.RootElement.GetProperty("querySyntax").GetString());
+
         using JsonDocument overriddenInvalid = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = invalidSyntax.Id, querySyntax = "plain" }));
         Assert.Equal(2, MatchedSymbols(overriddenInvalid).Length);
 
@@ -761,6 +794,180 @@ public sealed class SearchTickersToolTests
         }
 
         Assert.Equal(42, saved.LastExecutionCoverage!.MatchedCount);
+    }
+
+    [Fact]
+    public async Task SavedQueries_ApplySearchFieldsMatchModeAndSortBy_WithExplicitPrecedenceAndFailClosedValidation()
+    {
+        var snapshot = CreateSnapshot(new[]
+        {
+            MakeRecord("7203-T", shortName: "Toyota Motor", summary: "Automotive maker"),
+            MakeRecord("AAA", shortName: "Alpha", summary: "alpha beta"),
+            MakeRecord("ZZZ", shortName: "Beta", summary: "beta alpha"),
+        });
+        var noteSource = new TestNoteSource(notes: new[]
+        {
+            new Note(Guid.Parse("00000000-0000-0000-0000-000000000101"), "\u70ba\u66ff\u30ea\u30b9\u30af \u6d77\u5916\u5c55\u958b", FixedUtc, FixedUtc)
+            {
+                RelatedTicker = "AAA",
+            },
+        });
+        var savedSymbolOnly = new SearchQueryTemplate
+        {
+            QuerySyntax = "plain",
+            QueryText = "Toyota alpha",
+            SearchFields = new() { "symbol" },
+            MatchMode = "Any",
+            SortBy = "symbol",
+        };
+        var savedPlainAny = new SearchQueryTemplate
+        {
+            QuerySyntax = "plain",
+            QueryText = "alpha gamma",
+            SearchFields = new() { "longBusinessSummary" },
+            MatchMode = "Any",
+            SortBy = "symbol",
+        };
+        var savedAdvancedAll = new SearchQueryTemplate
+        {
+            QuerySyntax = "advanced",
+            QueryText = "alpha beta",
+            SearchFields = new() { "longBusinessSummary" },
+            MatchMode = "All",
+            SortBy = "relevance",
+        };
+        var savedAdvancedAndAny = new SearchQueryTemplate
+        {
+            QuerySyntax = "advanced",
+            QueryText = "alpha beta",
+            SearchFields = new() { "longBusinessSummary" },
+            MatchMode = "Any",
+            SortBy = "symbol",
+        };
+        var savedEmptyDefaults = new SearchQueryTemplate
+        {
+            QuerySyntax = "",
+            QueryText = "alpha",
+            SearchFields = new(),
+            MatchMode = " ",
+            SortBy = "",
+        };
+        var savedFieldPrefixed = new SearchQueryTemplate
+        {
+            QuerySyntax = "advanced",
+            QueryText = "notes:\u70BA\u66FF",
+            SearchFields = new() { "notes" },
+        };
+        var invalidSavedField = new SearchQueryTemplate
+        {
+            QueryText = "alpha",
+            SearchFields = new() { "notesCache" },
+        };
+        var invalidSavedMatchMode = new SearchQueryTemplate
+        {
+            QueryText = "alpha",
+            MatchMode = "Some",
+        };
+        var invalidSavedSortBy = new SearchQueryTemplate
+        {
+            QueryText = "alpha",
+            SortBy = "date",
+        };
+
+        var gateway = new TestSearchGateway(new[] { "7203-T", "AAA", "ZZZ" }, snapshot);
+        var tool = new SearchTickersTool(
+            gateway,
+            new EmptyMetadataSearchSnapshotProvider(),
+            new EmptyTickerGroupResolver(),
+            noteSource,
+            new McpLimits(),
+            templateSource: new TestSavedQuerySource(
+                savedSymbolOnly, savedPlainAny, savedAdvancedAll, savedAdvancedAndAny,
+                savedEmptyDefaults, savedFieldPrefixed, invalidSavedField, invalidSavedMatchMode, invalidSavedSortBy),
+            presetCatalog: new EmbeddedRelationPresetCatalog());
+
+        // 1. Saved searchFields=["symbol"] must match 0 for "Toyota alpha" (7203-T has Toyota in shortName, not symbol)
+        using JsonDocument symbolOnlyResp = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedSymbolOnly.Id }));
+        Assert.Empty(MatchedSymbols(symbolOnlyResp));
+        Assert.Equal(new[] { "symbol" }, symbolOnlyResp.RootElement.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("Any", symbolOnlyResp.RootElement.GetProperty("matchMode").GetString());
+        Assert.Equal("symbol", symbolOnlyResp.RootElement.GetProperty("sortBy").GetString());
+        Assert.Equal("plain", symbolOnlyResp.RootElement.GetProperty("querySyntax").GetString());
+
+        // 2. Built-in preset (preset:fx_export_sensitivity) includes "notes" in searchFields and sorts by "relevance"
+        using JsonDocument fxPresetResp = await InvokeJsonAsync(tool, """{"savedQueryId":"preset:fx_export_sensitivity"}""");
+        Assert.Equal(new[] { "AAA" }, MatchedSymbols(fxPresetResp));
+        Assert.Equal(new[] { "longBusinessSummary", "tag", "notes" },
+            fxPresetResp.RootElement.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("All", fxPresetResp.RootElement.GetProperty("matchMode").GetString());
+        Assert.Equal("relevance", fxPresetResp.RootElement.GetProperty("sortBy").GetString());
+        Assert.Equal("advanced", fxPresetResp.RootElement.GetProperty("querySyntax").GetString());
+
+        // 3. Explicit overrides take precedence independently; scalar JSON null falls back to saved value
+        using JsonDocument explicitOverrides = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new
+        {
+            savedQueryId = savedSymbolOnly.Id,
+            searchFields = new[] { "shortName" },
+            matchMode = (string?)null,
+            sortBy = "matchCount",
+        }));
+        Assert.Equal(new[] { "7203-T", "AAA" }, MatchedSymbols(explicitOverrides));
+        Assert.Equal(new[] { "shortName" }, explicitOverrides.RootElement.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("Any", explicitOverrides.RootElement.GetProperty("matchMode").GetString());
+        Assert.Equal("matchCount", explicitOverrides.RootElement.GetProperty("sortBy").GetString());
+
+        // 4. Empty/whitespace saved options fall back to defaults (8 metadata fields, All, matchCount, plain)
+        using JsonDocument defaultsResp = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedEmptyDefaults.Id }));
+        Assert.Equal(TickerSearchFieldNames.DefaultFields.Select(TickerSearchFieldNames.ToJsonName).ToArray(),
+            defaultsResp.RootElement.GetProperty("searchFields").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal("All", defaultsResp.RootElement.GetProperty("matchMode").GetString());
+        Assert.Equal("matchCount", defaultsResp.RootElement.GetProperty("sortBy").GetString());
+        Assert.Equal("plain", defaultsResp.RootElement.GetProperty("querySyntax").GetString());
+
+        // 5. Direct searchFields: null fails closed with INVALID_ARGUMENT at "searchFields" (never falls back to saved.SearchFields)
+        ToolException directNullFields = await Assert.ThrowsAsync<ToolException>(() => InvokeAsync(tool,
+            $$$"""{"savedQueryId":"{{{savedSymbolOnly.Id}}}","searchFields":null}"""));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, directNullFields.Code);
+        Assert.Equal("searchFields", directNullFields.Parameter);
+
+        // 6. Deterministic 4-case param attribution for querySyntax="advanced" + matchMode="Any"
+        ToolException bothSaved = await Assert.ThrowsAsync<ToolException>(() =>
+            InvokeAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedAdvancedAndAny.Id })));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, bothSaved.Code);
+        Assert.Equal("savedQueryId", bothSaved.Parameter);
+
+        ToolException explicitAnySavedAdv = await Assert.ThrowsAsync<ToolException>(() =>
+            InvokeAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedAdvancedAll.Id, matchMode = "Any" })));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, explicitAnySavedAdv.Code);
+        Assert.Equal("matchMode", explicitAnySavedAdv.Parameter);
+
+        ToolException explicitAdvSavedAny = await Assert.ThrowsAsync<ToolException>(() =>
+            InvokeAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedPlainAny.Id, querySyntax = "advanced" })));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, explicitAdvSavedAny.Code);
+        Assert.Equal("querySyntax", explicitAdvSavedAny.Parameter);
+
+        ToolException bothExplicit = await Assert.ThrowsAsync<ToolException>(() =>
+            InvokeAsync(tool, """{"query":"alpha beta","querySyntax":"advanced","matchMode":"Any"}"""));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, bothExplicit.Code);
+        Assert.Equal("matchMode", bothExplicit.Parameter);
+
+        // 7. Invalid saved SearchFields / MatchMode / SortBy fail closed at "savedQueryId"
+        foreach (Guid badId in new[] { invalidSavedField.Id, invalidSavedMatchMode.Id, invalidSavedSortBy.Id })
+        {
+            ToolException badSaved = await Assert.ThrowsAsync<ToolException>(() =>
+                InvokeAsync(tool, JsonSerializer.Serialize(new { savedQueryId = badId })));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, badSaved.Code);
+            Assert.Equal("savedQueryId", badSaved.Parameter);
+        }
+
+        // 8. Saved advanced query with field:term overridden by explicit searchFields excluding that field -> param "searchFields"
+        using JsonDocument savedFieldIncluded = await InvokeJsonAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedFieldPrefixed.Id }));
+        Assert.Equal(new[] { "AAA" }, MatchedSymbols(savedFieldIncluded));
+
+        ToolException fieldOverrideExcluded = await Assert.ThrowsAsync<ToolException>(() =>
+            InvokeAsync(tool, JsonSerializer.Serialize(new { savedQueryId = savedFieldPrefixed.Id, searchFields = new[] { "symbol" } })));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, fieldOverrideExcluded.Code);
+        Assert.Equal("searchFields", fieldOverrideExcluded.Parameter);
     }
 
     private static string?[] MatchedSymbols(JsonDocument response) => MatchedSymbols(response.RootElement);

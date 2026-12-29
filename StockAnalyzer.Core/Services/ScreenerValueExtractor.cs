@@ -713,7 +713,7 @@ public class ScreenerValueExtractor : IScreenerValueExtractor
                         return 0m;
                     }
 
-                    var msShifts = MarketStructureDetector.Detect(portfolioCandles);
+                    var msShifts = MarketStructureDetector.DetectCausal(portfolioCandles);
                     if (msShifts != null && msShifts.Count > 0)
                     {
                         var lastShift = msShifts[msShifts.Count - 1];

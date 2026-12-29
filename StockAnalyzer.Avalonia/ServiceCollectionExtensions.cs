@@ -29,7 +29,8 @@ public static class ServiceCollectionExtensions
         resourceBudgetCoordinator: sp.GetService<IResourceBudgetCoordinator>(),
         limitSource: sp.GetService<ITrainingLimitSource>(),
         trainingBudgetCoordinator: sp.GetService<TrainingBudgetCoordinator>(),
-        executableFailureClassifier: isWindows ? null : new GuiSupervisedPythonFailureClassifier());
+        executableFailureClassifier: isWindows ? null : new GuiSupervisedPythonFailureClassifier(),
+        quarantineStore: sp.GetService<IOhlcQuarantineStore>());
     public static void AddCommonServices(this IServiceCollection services, IConfiguration configuration)
     {
         // Bridges ILogger<T> (used throughout ViewModels/Services) to the Serilog sinks configured
@@ -194,7 +195,8 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<Core.Services.ParquetDataService>(),
                 sp.GetService<Microsoft.Extensions.Logging.ILogger<Core.Services.ComparisonDataAligner>>()),
             sp.GetService<Microsoft.Extensions.Logging.ILogger<Core.Services.SyntheticSymbolDataService>>(),
-            sp.GetRequiredService<Core.Services.ISymbolLookupSnapshotProvider>()));
+            sp.GetRequiredService<Core.Services.ISymbolLookupSnapshotProvider>(),
+            sp.GetService<Core.Services.IOhlcQuarantineStore>()));
         services.AddSingleton<Core.Services.ITimeFrameManager>(sp => Core.Services.TimeFrameManager.CreateConfigured(
             sp.GetRequiredService<Core.Services.IDataService>(),
             sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>().Value.TimeFrameCacheMaxEntries,
@@ -225,6 +227,7 @@ public static class ServiceCollectionExtensions
             registry.Register(new FixedRangeVolumeProfileSettingsPanelDefinition());
             registry.Register(new TimeAtPriceSettingsPanelDefinition());
             registry.Register(new DistributionRangeSettingsPanelDefinition());
+            registry.Register(new RangeRegimeDiagnosticCardSettingsPanelDefinition());
             registry.Register(new AnchoredVwapSettingsPanelDefinition());
             registry.Register(new FftSpectrumSettingsPanelDefinition());
             registry.Register(new BarPatternSettingsPanelDefinition());
@@ -329,14 +332,20 @@ public static class ServiceCollectionExtensions
         _ = Core.Models.Settings.RlPortfolioSettingsValidator.Validate(portfolioSettings, Core.Models.ReinforcementLearning.RlTrainingValidation.FreezeLimits(continuous: true));
         services.AddSingleton<Core.Services.ReinforcementLearning.IRlPortfolioService>(sp =>
         {
-            var service = new Core.Services.ReinforcementLearning.RlPortfolioService(portfolioSettings, sp.GetRequiredService<Core.Services.TrainingJobGate>());
+            var service = new Core.Services.ReinforcementLearning.RlPortfolioService(
+                portfolioSettings,
+                sp.GetRequiredService<Core.Services.TrainingJobGate>(),
+                quarantineStore: sp.GetService<Core.Services.IOhlcQuarantineStore>());
             var portfolioLogger = sp.GetService<ILogger<Core.Services.ReinforcementLearning.RlPortfolioService>>();
             foreach (var warning in service.Warnings) portfolioLogger?.LogWarning("{SettingWarning}", warning);
             return service;
         });
         // Stored base models (fine-tune and evaluation without training) run on the same settings, the same data root and the same training gate as the portfolio service.
         services.AddSingleton<Core.Services.ReinforcementLearning.IRlPortfolioTransferService>(sp =>
-            new Core.Services.ReinforcementLearning.RlPortfolioTransferService(portfolioSettings, sp.GetRequiredService<Core.Services.TrainingJobGate>()));
+            new Core.Services.ReinforcementLearning.RlPortfolioTransferService(
+                portfolioSettings,
+                sp.GetRequiredService<Core.Services.TrainingJobGate>(),
+                quarantineStore: sp.GetService<Core.Services.IOhlcQuarantineStore>()));
         services.AddSingleton<Services.ITickerSourceResolver>(sp => new Services.TickerSourceResolver(
             sp.GetRequiredService<Core.Services.IMarketDataProvider>(), sp.GetRequiredService<Core.Interfaces.IWatchlistManager>(),
             sp.GetRequiredService<Services.ITickerStateStore>(),
@@ -406,12 +415,14 @@ public static class ServiceCollectionExtensions
                 sp.GetService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
                 sp.GetService<Core.ReadOnly.IReadOnlyFundamentalsSource>(),
                 sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
-                sp.GetService<TimeProvider>()));
+                sp.GetService<TimeProvider>(),
+                quarantineStore: sp.GetService<Core.Services.IOhlcQuarantineStore>()));
         services.AddSingleton<Core.Services.PairTrading.IPairTradingService>(sp =>
             new Core.Services.PairTrading.PairTradingService(
                 sp.GetRequiredService<Core.Services.PairTrading.IPairRawBarSource>(),
                 sp.GetService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
-                sp.GetService<TimeProvider>()));
+                sp.GetService<TimeProvider>(),
+                quarantineStore: sp.GetService<Core.Services.IOhlcQuarantineStore>()));
         services.AddSingleton<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(sp =>
             new Core.ReadOnly.ReadOnlyStockAnalyzerGateway(
                 sp.GetRequiredService<Core.ReadOnly.IReadOnlyMarketDataSource>(),
@@ -431,7 +442,8 @@ public static class ServiceCollectionExtensions
                 splitDividendSource: sp.GetService<Core.ReadOnly.ISplitDividendSource>(),
                 timeProvider: sp.GetService<TimeProvider>(),
                 pairTradingService: sp.GetService<Core.Services.PairTrading.IPairTradingService>(),
-                metadataSearchSnapshotProvider: sp.GetService<Core.Services.Search.IMetadataSearchSnapshotProvider>()));
+                metadataSearchSnapshotProvider: sp.GetService<Core.Services.Search.IMetadataSearchSnapshotProvider>(),
+                quarantineStore: sp.GetService<Core.Services.IOhlcQuarantineStore>()));
         services.AddSingleton<Core.ReadOnly.ITickerGroupResolver>(sp => new Core.ReadOnly.TickerGroupResolver(
             new Lazy<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(() => sp.GetRequiredService<Core.ReadOnly.IReadOnlyStockAnalyzerGateway>(), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication),
             sp.GetRequiredService<Core.ReadOnly.IReadOnlyWorkspaceSource>()));
@@ -452,6 +464,11 @@ public static class ServiceCollectionExtensions
 
         // Fast Screening (DuckDB/Parquet)
         services.AddSingleton<Core.Services.DuckDBConnectionManager>();
+        services.AddSingleton<Core.Services.IOhlcQuarantineStore>(sp => new Core.Services.OhlcQuarantineStore(
+            sp.GetRequiredService<Core.Services.DuckDBConnectionManager>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>(),
+            sp.GetService<Core.Common.IDataStorageState>(),
+            sp.GetService<ILogger<Core.Services.OhlcQuarantineStore>>()));
         services.AddSingleton<Core.Services.IMarketDataProvider, Core.Services.ParquetMarketDataProvider>();
         services.AddSingleton<Core.Interfaces.ITickerImportService, Core.Services.TickerImportService>();
         services.AddSingleton<Core.Services.Search.Indexing.KnowledgeImportService>();
@@ -474,7 +491,8 @@ public static class ServiceCollectionExtensions
             sp.GetService<Core.Services.Analysis.IMarketBreadthSeriesProvider>(),
             sp.GetService<Core.Common.IDataStorageState>(),
             sp.GetService<TimeProvider>(),
-            sp.GetService<ILogger<Core.Services.UserSeries.UserSeriesImportService>>()));
+            sp.GetService<ILogger<Core.Services.UserSeries.UserSeriesImportService>>(),
+            sp.GetService<Core.Services.IOhlcQuarantineStore>()));
 
         // Ticker Notes (SQLite)
         services.TryAddSingleton<Core.Services.Notes.INoteSchemaState, Core.Services.Notes.NoteSchemaState>();

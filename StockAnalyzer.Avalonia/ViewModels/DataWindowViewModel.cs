@@ -1991,7 +1991,7 @@ public partial class DataWindowViewModel : ViewModelBase,
             if (values.Count == 1)
             {
                 var val = values[0];
-                var item = UpdateOrAddDrawingItem(itemIndex++, $"{displayName} - {val.Label}", val.FormattedText, val.Color, false);
+                var item = UpdateOrAddDrawingItem(itemIndex++, $"{displayName} - {Drawing.DistributionRangeObject.DisplayMetricLabel(provider, in val, _localize)}", val.FormattedText, val.Color, false);
                 item.IsEnabled = obj.IsVisible;
                 item.AssociateId = obj.Id.ToString();
                 item.ShowCheckbox = false;
@@ -2006,7 +2006,7 @@ public partial class DataWindowViewModel : ViewModelBase,
                 int childIndex = 0;
                 foreach (var val in values)
                 {
-                    var child = UpdateOrAddDrawingChildItem(parentItem, childIndex++, val.Label, val.FormattedText, val.Color);
+                    var child = UpdateOrAddDrawingChildItem(parentItem, childIndex++, Drawing.DistributionRangeObject.DisplayMetricLabel(provider, in val, _localize), val.FormattedText, val.Color);
                     child.IsEnabled = obj.IsVisible;
                     child.AssociateId = obj.Id.ToString();
                     child.ShowCheckbox = false;

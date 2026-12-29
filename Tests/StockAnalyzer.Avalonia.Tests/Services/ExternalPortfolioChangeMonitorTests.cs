@@ -151,4 +151,34 @@ public sealed class ExternalPortfolioChangeMonitorTests : IDisposable
         Assert.Equal(2, Volatile.Read(ref received[0]));
         GC.KeepAlive(received);
     }
+
+    [Fact]
+    public async Task HighWaterSeq_PreventsRegressionWhenActiveEntriesArePruned_AndRejectsNegativeHighWaterSeq()
+    {
+        var received = CountMessages();
+        Directory.CreateDirectory(PortfolioDir);
+        File.WriteAllText(JournalPath, "{\"version\":1,\"entries\":[{\"seq\":1},{\"seq\":2},{\"seq\":3}]}");
+
+        await using var monitor = new ExternalPortfolioChangeMonitor(
+            PortfoliosLocation.FromDirectory(PortfolioDir), _dispatcher, _messenger, pollSeconds: 5);
+
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(1, Volatile.Read(ref received[0]));
+
+        // Pruned active journal retaining highWaterSeq=3 must not re-notify or regress.
+        File.WriteAllText(JournalPath, "{\"version\":1,\"entries\":[{\"seq\":3}],\"highWaterSeq\":3}");
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(1, Volatile.Read(ref received[0]));
+
+        // Even with empty entries, highWaterSeq=4 advances and notifies once.
+        File.WriteAllText(JournalPath, "{\"version\":1,\"entries\":[],\"highWaterSeq\":4}");
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, Volatile.Read(ref received[0]));
+
+        // Negative highWaterSeq fails validation without notifying.
+        File.WriteAllText(JournalPath, "{\"version\":1,\"entries\":[{\"seq\":5}],\"highWaterSeq\":-1}");
+        await Assert.ThrowsAsync<InvalidDataException>(() => monitor.PollOnceAsync(CancellationToken.None));
+        Assert.Equal(2, Volatile.Read(ref received[0]));
+        GC.KeepAlive(received);
+    }
 }

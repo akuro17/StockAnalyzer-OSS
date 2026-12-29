@@ -27,6 +27,7 @@ public class TickerSyncService : ITickerSyncService
     private readonly StorageFeatureGate _storageGate;
     private readonly IUserSeriesGuard? _userSeriesGuard;
     private readonly IMetadataSearchSnapshotInvalidator? _snapshotInvalidator;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
     private int _isPreflightRunning;
 
     public TickerSyncService(
@@ -40,10 +41,12 @@ public class TickerSyncService : ITickerSyncService
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
         StockAnalyzer.Core.Services.Analysis.IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null,
         IUserSeriesGuard? userSeriesGuard = null,
-        IMetadataSearchSnapshotInvalidator? snapshotInvalidator = null)
+        IMetadataSearchSnapshotInvalidator? snapshotInvalidator = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _userSeriesGuard = userSeriesGuard;
         _snapshotInvalidator = snapshotInvalidator;
+        _quarantineStore = quarantineStore;
         _storageGate = new StorageFeatureGate(dataStorageState);
         _pythonService = pythonService;
         _dialogService = dialogService;

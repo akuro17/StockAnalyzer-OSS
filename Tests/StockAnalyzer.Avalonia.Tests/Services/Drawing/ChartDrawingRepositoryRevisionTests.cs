@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models.Drawing;
 using System.Threading.Tasks;
@@ -141,7 +142,23 @@ public class ChartDrawingRepositoryRevisionTests : IClassFixture<IsolatedUiDataR
         await repo.SavePayloadAsync(TestTicker, Timeframe, PayloadWithLines(1));
 
         Assert.NotEqual(baseRevision, repo.GetRevision(TestTicker, Timeframe));
-        Assert.False(repo.SavePayloadIfCurrent(TestTicker, Timeframe, PayloadWithLines(2), baseRevision).IsAccepted);
+        var path = FilePath();
+        var original = File.ReadAllBytes(path);
+        var rejected = PayloadWithLines(2);
+        var stale = repo.SavePayloadIfCurrent(TestTicker, Timeframe, rejected, baseRevision);
+        await stale.Completion;
+
+        Assert.False(stale.IsAccepted);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        using var conflict = JsonDocument.Parse(File.ReadAllBytes(path + ChartDrawingRepository.ConflictFileSuffix));
+        var lines = conflict.RootElement.GetProperty(nameof(ChartDrawingPayload.Objects)).GetProperty(nameof(ChartDrawingContextType.Standard));
+        var expected = rejected.Objects[ChartDrawingContextType.Standard];
+        Assert.Equal(expected.Count, lines.GetArrayLength());
+        for (int i = 0; i < expected.Count; i++)
+        {
+            Assert.Equal(nameof(TrendLineObject), lines[i].GetProperty("$type").GetString());
+            Assert.Equal(expected[i].Points.ToArray(), lines[i].GetProperty("points").Deserialize<ChartPoint[]>());
+        }
     }
 
     [Fact]

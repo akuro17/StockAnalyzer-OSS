@@ -36,6 +36,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
     private readonly TimeProvider? _timeProvider;
     private readonly IOptions<CrossTickerAlignmentSettings>? _crossTickerAlignment;
     private readonly int _crossTickerMaxGapBars;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
     private Action<string, Exception>? _onSymbolFault; // set only on the copy ReportingSymbolFaults returns
 
     public ScreenerService(
@@ -50,7 +51,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         IReadOnlyFundamentalsSource? fundamentalsSource = null,
         ISplitDividendSource? splitDividendSource = null,
         TimeProvider? timeProvider = null,
-        IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment = null)
+        IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _crossTickerAlignment = crossTickerAlignment;
         _crossTickerMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerAlignment, logger);
@@ -65,6 +67,7 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         _fundamentalsSource = fundamentalsSource;
         _splitDividendSource = splitDividendSource;
         _timeProvider = timeProvider;
+        _quarantineStore = quarantineStore;
     }
 
     public IScreenerService CreateScreener(IDataService dataService)
@@ -91,7 +94,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             _fundamentalsSource,
             _splitDividendSource,
             _timeProvider,
-            _crossTickerAlignment)
+            _crossTickerAlignment,
+            _quarantineStore)
         {
             _onSymbolFault = _onSymbolFault,
         };
@@ -113,7 +117,8 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
             fundamentalsSource ?? _fundamentalsSource,
             splitDividendSource ?? _splitDividendSource,
             _timeProvider,
-            _crossTickerAlignment);
+            _crossTickerAlignment,
+            _quarantineStore);
 
     public async Task<ScreenerBarsResult> ScreenOnBarsAsync(
         List<string> symbols,
@@ -205,6 +210,14 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         if (ScreenerScanRules.GuiComparisonViolation(requirement) is { } violation)
             throw new ArgumentException(violation.Reason.ToString(), nameof(condition));
 
+        if (_quarantineStore is not null)
+        {
+            foreach (string comp in requirement.Symbols)
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(comp, ct).ConfigureAwait(false);
+            }
+        }
+
         var frames = ScreenerSideFrames.Collect(condition);
         foreach (TimeFrame frame in frames) RequireSupportedTimeFrame(frame);
         if (frames.Count == 1 || evaluationContext?.AsOfDate is not null)
@@ -277,6 +290,15 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         {
             List<string> plain = await ScreenAsync(symbols, condition, TimeFrame.D1, secondary: null, evaluationContext, progress, ct).ConfigureAwait(false);
             return noMatch with { Matched = plain };
+        }
+
+        if (_quarantineStore is not null)
+        {
+            var requirement = ScreenerComparisonSymbols.Inspect(condition);
+            foreach (string comp in requirement.Symbols)
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(comp, ct).ConfigureAwait(false);
+            }
         }
 
         IScreenerEvaluationContext? context = await ResolveEvaluationContextAsync(
@@ -364,6 +386,15 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
         {
             progress?.Report(100);
             return new List<string>();
+        }
+
+        if (_quarantineStore is not null)
+        {
+            var requirement = ScreenerComparisonSymbols.Inspect(condition);
+            foreach (string comp in requirement.Symbols)
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(comp, ct).ConfigureAwait(false);
+            }
         }
 
         IScreenerEvaluationContext? context = await ResolveEvaluationContextAsync(
@@ -636,12 +667,17 @@ public class ScreenerService : IScreenerService, IScreenerServiceFactory
 
                 try
                 {
+                    if (_quarantineStore is not null)
+                    {
+                        await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+                    }
+
                     if (await isMetAsync(symbol))
                     {
                         matchedSymbols.Add((index, symbol));
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException && ex is not CanonicalDailyHistoryLimitException && ex is not CanonicalDailyHistoryProofException)
+                catch (Exception ex) when (ex is not OperationCanceledException && ex is not CanonicalDailyHistoryLimitException && ex is not CanonicalDailyHistoryProofException && ex is not QuarantineManifestCorruptException && ex is not OhlcQuarantinedSymbolException)
                 {
                     // Log and continue is a key requirement
                     _logger.LogError(ex, "[ScreenerService] Error processing symbol '{Symbol}'", symbol);

@@ -451,35 +451,21 @@ public partial class IndicatorPropertiesViewModel : ObservableObject, IDisposabl
     private void Apply()
     {
         if (_isDisposed) return;
-        _periodEdit?.Stage(EditingSettings, new[] { EditingSettings });
+        // Stage consent against the exact object delivered, never the mutable editor.
+        var applied = EditingSettings.Snapshot();
+        _periodEdit?.Stage(applied, new[] { applied });
 
         if (OnApplyCallback != null)
-        {
-            OnApplyCallback.Invoke(EditingSettings);
-        }
+            OnApplyCallback(applied);
         else
-        {
-            _messenger.Send(
-                new SingleIndicatorSettingsChangedMessage(EditingSettings));
-        }
+            _messenger.Send(new SingleIndicatorSettingsChangedMessage(applied));
     }
 
     [RelayCommand]
     private void Ok()
     {
         if (_isDisposed) return;
-        _periodEdit?.Stage(EditingSettings, new[] { EditingSettings });
-
-        if (OnApplyCallback != null)
-        {
-            OnApplyCallback.Invoke(EditingSettings);
-        }
-        else
-        {
-            _messenger.Send(
-                new SingleIndicatorSettingsChangedMessage(EditingSettings));
-        }
-
+        Apply();
         DialogResult = true;
         RequestClose?.Invoke(true);
     }

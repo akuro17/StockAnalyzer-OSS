@@ -89,15 +89,18 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
     private readonly IDataService _dataService;
     private readonly MarketDataSettings _marketDataSettings;
     private readonly int _comparisonMaxGapBars;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public BacktestRunPreparationService(
         IDataService dataService,
         IOptions<MarketDataSettings>? marketDataSettings = null,
-        IOptions<CrossTickerAlignmentSettings>? crossTickerSettings = null)
+        IOptions<CrossTickerAlignmentSettings>? crossTickerSettings = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _marketDataSettings = marketDataSettings?.Value ?? new MarketDataSettings();
         _comparisonMaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerSettings);
+        _quarantineStore = quarantineStore;
     }
 
     public Task<PreparedBacktestRun> PrepareAsync(BacktestRunSnapshot snapshot, CancellationToken cancellationToken)
@@ -160,6 +163,15 @@ public sealed class BacktestRunPreparationService : IBacktestRunPreparationServi
 
         IReadOnlyList<BacktestComparisonInstrument> comparisonInstruments =
             BacktestComparisonRequests.Validate(activeRequests, snapshot.Frame);
+
+        if (_quarantineStore is not null)
+        {
+            await _quarantineStore.ThrowIfQuarantinedAsync(snapshot.Symbol, cancellationToken).ConfigureAwait(false);
+            foreach (BacktestComparisonInstrument comp in comparisonInstruments)
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(comp.Symbol, cancellationToken).ConfigureAwait(false);
+            }
+        }
 
         HashSet<TimeFrame> foreignFrames = activeRequests
             .Where(request => request.Frame is { } frame && frame != snapshot.Frame)

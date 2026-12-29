@@ -1,4 +1,5 @@
 using StockAnalyzer.Core.ReadOnly.SharedData;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using StockAnalyzer.Core.Models.Portfolio;
@@ -560,15 +561,19 @@ internal static class McpServerComposition
 
         if (enablePortfolioWrite)
         {
+            IConfigurationSection section = configuration.GetSection(PortfolioWriteSettings.SectionName);
+            PortfolioWriteSettings portfolioWriteSettings;
             try
             {
-                collection.AddSingleton(configuration.GetSection(PortfolioWriteSettings.SectionName).Get<PortfolioWriteSettings>() ?? new PortfolioWriteSettings());
+                portfolioWriteSettings = section.Get<PortfolioWriteSettings>() ?? new PortfolioWriteSettings();
+                PortfolioJournalLimits.Validate(portfolioWriteSettings);
             }
-            catch (InvalidOperationException error)
+            catch (Exception error) when (error is InvalidOperationException or ArgumentOutOfRangeException)
             {
-                throw new PortfolioWriteSettingsException(
-                    $"{PortfolioWriteSettings.SectionName}:{nameof(PortfolioWriteSettings.AllowModifyAppTransactions)} must be true or false.", error);
+                throw new PortfolioWriteSettingsException(FormatPortfolioWriteSettingsError(section, error), error);
             }
+
+            collection.AddSingleton(portfolioWriteSettings);
 
             collection.AddSingleton<ILogger<PortfolioExternalWriteService>>(new LogSinkLogger<PortfolioExternalWriteService>(log));
             if (portfolioWriteService is not null)
@@ -582,7 +587,8 @@ internal static class McpServerComposition
         // The portfolio preflight reads the same configured market-data folders as the other tools (not only the fixed Data folders).
         collection.AddSingleton<IRlPortfolioService>(sp => new RlPortfolioService(
             portfolioSettings,
-            sourceFolders: RlLocalSourceFolders.FromSettings(sp.GetRequiredService<IOptions<MarketDataSettings>>().Value)));
+            sourceFolders: RlLocalSourceFolders.FromSettings(sp.GetRequiredService<IOptions<MarketDataSettings>>().Value),
+            quarantineStore: sp.GetService<IOhlcQuarantineStore>()));
 
         if (templatesDirectory is not null || backtestTemplatesDirectory is not null)
         {
@@ -785,7 +791,7 @@ internal static class McpServerComposition
                 new CalculateCrossAssetStatsTool(gateway, symbols, groupResolver, limits, resultHandles, compactDefaults),
                 new CalculateMarketBreadthTool(gateway, symbols, groupResolver, limits, resultHandles),
                 new CheckPortfolioRlPreflightTool(symbols, sanitizer, services.GetService<IRlPortfolioService>(), gateway),
-                new CheckRlPlaybackPreflightTool(symbols, sanitizer, services.GetService<IRlModelGenerationRegistry>(), sourceFolders: rlSourceFolders, gateway: gateway),
+                new CheckRlPlaybackPreflightTool(symbols, sanitizer, services.GetService<IRlModelGenerationRegistry>(), sourceFolders: rlSourceFolders, gateway: gateway, quarantineStore: services.GetService<IOhlcQuarantineStore>()),
                 new ListModelsTool(symbols, modelRegistry, limits),
                 new GetModelExplanationTool(gateway, symbols, modelRegistry),
                 new GetSymbolCoverageTool(gateway, limits, dataIdentity),
@@ -831,7 +837,7 @@ internal static class McpServerComposition
                 tools.Add(new StartRlTrainingTool(execution, symbols));
                 tools.Add(new StartPortfolioRlTrainingTool(execution, symbols));
                 tools.Add(new RunOnnxPredictionTool(execution, gateway, symbols, new MLDataProcessor(), limits, executionSettings));
-                tools.Add(new GetRlPlaybackTool(symbols, services.GetService<IRlModelGenerationRegistry>(), sourceFolders: rlSourceFolders));
+                tools.Add(new GetRlPlaybackTool(symbols, services.GetService<IRlModelGenerationRegistry>(), sourceFolders: rlSourceFolders, quarantineStore: services.GetService<IOhlcQuarantineStore>()));
                 tools.Add(new GetModelAttentionTool(gateway, symbols, settings: settings, registry: modelRegistry, limits: limits, sanitizer: sanitizer));
             }
 
@@ -1121,5 +1127,43 @@ internal static class McpServerComposition
         yield return settings.MetadataPath;
         yield return settings.TickerListPath;
         yield return sharedDataRoot;
+    }
+
+    private static string FormatPortfolioWriteSettingsError(IConfigurationSection section, Exception error)
+    {
+        if (error is ArgumentOutOfRangeException)
+        {
+            return error.Message;
+        }
+
+        string? rawAllow = section[nameof(PortfolioWriteSettings.AllowModifyAppTransactions)];
+        if (rawAllow is not null && !bool.TryParse(rawAllow, out _))
+        {
+            return PortfolioJournalLimits.AllowModifyAppTransactionsErrorMessage;
+        }
+
+        string? rawMaxEntries = section[nameof(PortfolioWriteSettings.MaxJournalEntries)];
+        if (!string.IsNullOrEmpty(rawMaxEntries)
+            && !int.TryParse(rawMaxEntries, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return PortfolioJournalLimits.MaxJournalEntriesErrorMessage;
+        }
+
+        string? rawMaxBytes = section[nameof(PortfolioWriteSettings.MaxJournalBytes)];
+        if (!string.IsNullOrEmpty(rawMaxBytes)
+            && !long.TryParse(rawMaxBytes, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return PortfolioJournalLimits.MaxJournalBytesErrorMessage;
+        }
+
+        string? rawAction = section[nameof(PortfolioWriteSettings.JournalOverflowAction)];
+        if (rawAction is not null
+            && (!Enum.TryParse<PortfolioJournalOverflowAction>(rawAction, ignoreCase: true, out var parsedAction)
+                || !Enum.IsDefined(parsedAction)))
+        {
+            return PortfolioJournalLimits.JournalOverflowActionErrorMessage;
+        }
+
+        return $"{PortfolioWriteSettings.SectionName} configuration is invalid.";
     }
 }

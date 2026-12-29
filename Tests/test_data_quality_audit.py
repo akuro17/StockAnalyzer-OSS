@@ -497,6 +497,98 @@ class VerifyDataCliTests(unittest.TestCase):
         expected = (ROOT / "Data" / "Daily" / "AAPL.parquet").resolve()
         self.assertEqual(Path(verify_data.daily_parquet_path("AAPL")).resolve(), expected)
 
+    def test_audit_all_daily_dry_run_and_sync_quarantine(self):
+        import ohlc_quarantine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+            frame(daily_rows([10.0, 11.0])).write_parquet(daily_dir / "AAA.parquet")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "7203-T.parquet")
+            frame([(day(0), -5.0, -1.0, -6.0, -2.0, 10)]).write_parquet(daily_dir / "CL=F.parquet")
+
+            dry = audit.audit_all_daily(daily_dir, sync_quarantine=False)
+            self.assertEqual(dry["scanned_count"], 3)
+            self.assertEqual(dry["invalid_ticker_count"], 1)
+            self.assertFalse(dry["quarantine_synced"])
+            self.assertEqual([e["symbol"] for e in dry["entries"]], ["7203-T"])
+            m_path = Path(ohlc_quarantine.manifest_path(daily_dir))
+            self.assertFalse(m_path.exists())
+
+            synced = audit.audit_all_daily(daily_dir, sync_quarantine=True)
+            self.assertTrue(synced["quarantine_synced"])
+            self.assertTrue(m_path.exists())
+            self.assertIn("7203-T", ohlc_quarantine.load_manifest(m_path))
+
+            frame(daily_rows([100.0, 101.0])).write_parquet(daily_dir / "7203-T.parquet")
+            reconciled = audit.audit_all_daily(daily_dir, sync_quarantine=True)
+            self.assertEqual(reconciled["invalid_ticker_count"], 0)
+            self.assertEqual(ohlc_quarantine.load_manifest(m_path), {})
+
+    def test_verify_data_audit_all_cli(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+            frame(daily_rows([10.0, 11.0])).write_parquet(daily_dir / "AAA.parquet")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "BAD.parquet")
+
+            env = dict(os.environ)
+            env["SA_DATA_ROOT"] = str(daily_dir)
+            result = subprocess.run(
+                [sys.executable, str(PYTHON_DIR / "verify_data.py"), "--audit-all"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["scanned_count"], 2)
+            self.assertEqual(payload["invalid_ticker_count"], 1)
+            self.assertEqual(payload["entries"][0]["symbol"], "BAD")
+            self.assertFalse((Path(tmp) / "Quarantine" / "ohlc_quarantine.json").exists())
+
+    def test_quarantine_preserves_unsuffixed_numeric_symbol_key(self):
+        import ohlc_quarantine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "7203.parquet")
+
+            synced = audit.audit_all_daily(daily_dir, sync_quarantine=True)
+            self.assertEqual([e["symbol"] for e in synced["entries"]], ["7203"])
+            m_path = Path(ohlc_quarantine.manifest_path(daily_dir))
+            entries = ohlc_quarantine.load_manifest(m_path)
+            self.assertIn("7203", entries)
+            self.assertNotIn("7203-T", entries)
+
+    def test_verify_data_audit_all_with_data_dir_option(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "BAD.parquet")
+
+            env = dict(os.environ)
+            env.pop("SA_DATA_ROOT", None)
+            result = subprocess.run(
+                [sys.executable, str(PYTHON_DIR / "verify_data.py"), "--audit-all", "--data-dir", tmp],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["invalid_ticker_count"], 1)
+            self.assertEqual(payload["entries"][0]["symbol"], "BAD")
+
 
 if __name__ == "__main__":
     unittest.main()

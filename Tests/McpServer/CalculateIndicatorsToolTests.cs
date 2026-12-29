@@ -1124,4 +1124,27 @@ public sealed class CalculateIndicatorsToolTests : IDisposable
         Assert.Empty(plan.NonCausalSeries(downstreamMain, requestsSignal));
         Assert.Null(plan.NonCausalCauseOf(downstreamMain, requestsSignal));
     }
+
+    [Fact]
+    public async Task QuarantinedPrimaryAndComparisonSymbols_ReturnDataUnavailable()
+    {
+        StockAnalyzer.Core.Tests.TestHelpers.ParquetFixtureBuilder.SeedDailyOhlcvBars(
+            _fixture.DailyDirectory,
+            "MSFT",
+            (new DateTime(2026, 1, 5), 100.0m, 105.0m, 95.0m, -1.0m, 1000L));
+        using (var db = new DuckDBConnectionManager())
+        {
+            var store = new OhlcQuarantineStore(db, Microsoft.Extensions.Options.Options.Create(_fixture.Settings));
+            await store.ReconcileSymbolAsync("MSFT");
+        }
+
+        var dispatcher = await StartAsync();
+        using JsonDocument primary = await CallAsync(dispatcher, Args("""[{"id":"s","type":"SMA","parameters":{"Period":5}}]""", "MSFT"));
+        Assert.True(McpTestSupport.IsError(primary));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, McpTestSupport.ErrorCodeOf(primary));
+
+        using JsonDocument comparison = await CallAsync(dispatcher, Args("""[{"id":"c","type":"Correlation","parameters":{"ComparisonSymbol":"MSFT"}}]""", "AAPL"));
+        Assert.True(McpTestSupport.IsError(comparison));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, McpTestSupport.ErrorCodeOf(comparison));
+    }
 }

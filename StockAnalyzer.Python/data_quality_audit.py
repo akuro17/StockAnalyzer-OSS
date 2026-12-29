@@ -34,7 +34,15 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from update_daily import EXPECTED_DAILY_DTYPES, MAX_LOGGED_INVALID_BARS, count_invalid_bars
+from update_daily import (
+    EXPECTED_DAILY_DTYPES,
+    MAX_LOGGED_INVALID_BARS,
+    check_ohlc_invariants,
+    count_invalid_bars,
+    filter_invalid_bars,
+    vendor_bar_violations,
+)
+import ohlc_quarantine
 
 SCHEMA_VERSION = 1
 ERROR_FILE_NOT_FOUND = "file_not_found"
@@ -202,3 +210,83 @@ def run_json_diagnostics(ticker_is_well_formed: bool, file_path: str | Path, out
     report = audit_parquet(file_path) if ticker_is_well_formed else _error(ERROR_INVALID_TICKER)
     stream.write(render(report) + "\n")
     return EXIT_ERROR if "error" in report else EXIT_OK
+
+
+def inspect_daily_file_for_quarantine(canonical_symbol: str, file_path: str | Path) -> dict | None:
+    """Inspect one daily Parquet file using the canonical OHLCV + monotonicity contract; return a quarantine entry or None."""
+    path = Path(file_path)
+    if not path.is_file():
+        return None
+    try:
+        frame = pl.read_parquet(path)
+    except Exception:
+        return ohlc_quarantine.build_entry(canonical_symbol, path, 1, 0, None, ["MalformedColumns"])
+
+    if any(col not in frame.columns for col in OHLCV_COLUMNS) or "date" not in frame.columns:
+        return ohlc_quarantine.build_entry(canonical_symbol, path, 1, 0, None, ["MalformedColumns"])
+
+    if any(frame.schema[col] not in _NUMERIC_DTYPES for col in OHLCV_COLUMNS) or frame.schema["date"] not in _TEMPORAL_DTYPES:
+        return ohlc_quarantine.build_entry(canonical_symbol, path, 1, 0, None, ["MalformedColumns"])
+
+    date_section, _ = _date_section(frame)
+    non_monotonic = 0 if date_section["is_strictly_monotonic_increasing"] else max(1, int(date_section["duplicate_date_count"] or 1))
+
+    invalid_df = filter_invalid_bars(frame).sort("date")
+    invalid_count = 0
+    first_date: str | None = None
+    reasons: list[str] = []
+    if not invalid_df.is_empty():
+        for row in invalid_df.iter_rows(named=True):
+            codes = vendor_bar_violations(canonical_symbol, row)
+            if not codes:
+                continue
+            invalid_count += 1
+            if first_date is None and row.get("date") is not None:
+                first_date = _iso(row["date"])[:10] if hasattr(row["date"], "isoformat") else str(row["date"])[:10]
+            for code, _ in codes:
+                if code not in reasons:
+                    reasons.append(code)
+
+    if non_monotonic > 0:
+        if "NonMonotonicTimestamp" not in reasons:
+            reasons.append("NonMonotonicTimestamp")
+
+    if invalid_count == 0 and non_monotonic == 0:
+        return None
+
+    return ohlc_quarantine.build_entry(canonical_symbol, path, invalid_count, non_monotonic, first_date, reasons)
+
+
+def audit_all_daily(data_root: str | Path, *, sync_quarantine: bool = False) -> dict:
+    """Read-only batch audit across all *.parquet files under *data_root*. Optionally syncs Data/Quarantine/ohlc_quarantine.json."""
+    root = Path(data_root)
+    if not root.is_dir():
+        return {"schema_version": SCHEMA_VERSION, "error": ERROR_FILE_NOT_FOUND}
+
+    m_path = ohlc_quarantine.manifest_path(root)
+    existing_entries = ohlc_quarantine.load_manifest(m_path) if sync_quarantine else None
+
+    files = sorted(root.glob("*.parquet"), key=lambda p: p.name.lower())
+    quarantined: dict[str, dict] = {}
+    scanned = 0
+    for file_path in files:
+        canonical = ohlc_quarantine.validate_and_canonicalize_ticker(file_path.stem, auto_suffix_japanese_code=False)
+        if canonical is None:
+            continue
+        scanned += 1
+        entry = inspect_daily_file_for_quarantine(canonical, file_path)
+        if entry is not None:
+            quarantined[canonical] = entry
+
+    if sync_quarantine:
+        assert existing_entries is not None
+        if quarantined or Path(m_path).exists():
+            ohlc_quarantine.save_manifest(m_path, quarantined)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "scanned_count": scanned,
+        "invalid_ticker_count": len(quarantined),
+        "quarantine_synced": bool(sync_quarantine),
+        "entries": [quarantined[k] for k in sorted(quarantined)],
+    }

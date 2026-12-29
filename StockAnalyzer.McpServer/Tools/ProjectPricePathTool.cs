@@ -512,9 +512,12 @@ internal sealed class ProjectPricePathTool : IMcpTool, IDynamicExecutionProfileT
 
     private async Task<List<CandleData>> LoadBoundedAsync(string symbol, TimeFrame frame, DateOnly? endDate,
         int count, CancellationToken cancellationToken)
-        => (endDate is DateOnly date
+    {
+        await _loader.EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        return (endDate is DateOnly date
             ? await _gateway.GetCandlesUpToAsync(symbol, frame, date, count, cancellationToken).ConfigureAwait(false)
             : await _gateway.GetCandlesAsync(symbol, frame, count, cancellationToken).ConfigureAwait(false)).ToList();
+    }
 
     private static void WriteDerived(Utf8JsonWriter writer, string name, double? value)
         => ToolJson.WriteNullableNumber(writer, name, value is double d ? IndicatorCalculationHelper.ToDecimalOrNull(d) : null);

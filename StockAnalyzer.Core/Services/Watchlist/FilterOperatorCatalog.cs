@@ -119,6 +119,10 @@ public static class FilterOperatorCatalog
     private static readonly IReadOnlyList<string> TextAcceptedSpellings = BuildSpellingList(TextEntries);
     private static readonly IReadOnlyList<string> TagAcceptedSpellings = BuildSpellingList(TagEntries);
 
+    private static readonly HashSet<string> NumericAcceptedSet = BuildSpellingSet(NumericEntries);
+    private static readonly HashSet<string> TextAcceptedSet = BuildSpellingSet(TextEntries);
+    private static readonly HashSet<string> TagAcceptedSet = BuildSpellingSet(TagEntries);
+
     private static readonly Dictionary<string, string> NumericAliases = BuildAliasMap(NumericEntries);
     private static readonly Dictionary<string, string> TextAliases = BuildAliasMap(TextEntries);
     private static readonly Dictionary<string, string> TagAliases = BuildAliasMap(TagEntries);
@@ -135,6 +139,23 @@ public static class FilterOperatorCatalog
 
     private static readonly IReadOnlyList<string> NumericBinaryEditorOperators = OnlyFieldComparisons(NumericEditorOperators);
     private static readonly IReadOnlyList<string> TextBinaryEditorOperators = OnlyFieldComparisons(TextEditorOperators);
+
+    /// <summary>
+    /// True when <paramref name="op"/> (trimmed, case-insensitive) is an accepted operator spelling for <paramref name="kind"/>.
+    /// </summary>
+    internal static bool IsAcceptedOperator(string? op, FilterFieldKind kind)
+    {
+        HashSet<string> accepted = kind switch
+        {
+            FilterFieldKind.Numeric => NumericAcceptedSet,
+            FilterFieldKind.Text => TextAcceptedSet,
+            FilterFieldKind.Tag => TagAcceptedSet,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+        };
+
+        string trimmed = op?.Trim() ?? string.Empty;
+        return trimmed.Length > 0 && accepted.Contains(trimmed);
+    }
 
     /// <summary>
     /// Returns all accepted operator spellings (canonical symbols and aliases) for <paramref name="kind"/>.

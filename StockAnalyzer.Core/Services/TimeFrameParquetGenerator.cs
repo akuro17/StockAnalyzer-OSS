@@ -23,15 +23,18 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
     private readonly DuckDBConnectionManager _dbManager;
     private readonly MarketDataSettings _settings;
     private readonly ILogger<TimeFrameParquetGenerator> _logger;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public TimeFrameParquetGenerator(
         DuckDBConnectionManager dbManager,
         IOptions<MarketDataSettings> settings,
-        ILogger<TimeFrameParquetGenerator>? logger = null)
+        ILogger<TimeFrameParquetGenerator>? logger = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _dbManager = dbManager ?? throw new ArgumentNullException(nameof(dbManager));
         _settings = settings?.Value ?? new MarketDataSettings();
         _logger = logger ?? NullLogger<TimeFrameParquetGenerator>.Instance;
+        _quarantineStore = quarantineStore;
     }
 
     /// <inheritdoc/>
@@ -110,6 +113,31 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
             return false;
         }
 
+        if (_quarantineStore is not null)
+        {
+            try
+            {
+                OhlcQuarantineStatus status = await _quarantineStore.EvaluateSymbolAsync(symbol, cancellationToken).ConfigureAwait(false);
+                if (status.IsQuarantined)
+                {
+                    _logger.LogError("{Symbol}: QuarantinedInvalidOhlc — weekly and monthly generation aborted without modifying existing files.", symbol);
+                    return false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (QuarantineManifestCorruptException ex)
+            {
+                _logger.LogError(ex, "{Symbol}: Quarantine manifest is corrupt; failing closed without modifying weekly/monthly files.", symbol);
+                return false;
+            }
+        }
+
+        // Formal override of F1-A (priority-c U1=A): ALL symbols (ordinary/index, =X, and =F) read all 6 columns without
+        // SQL filtering or silent O/H/L/V clamping and fail closed before modifying W1/MN1 destinations. Only canonical =F
+        // continuous futures exempt finite NonPositivePrice.
         bool strictFutures = TickerSymbol.IsContinuousFuturesFormat(symbol.AsSpan(), TickerSymbolLimits.FileSafetyMaxLength);
         var dailyBars = new List<CandleData>();
         try
@@ -122,102 +150,55 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
                 }
 
                 using var cmd = dbConn.CreateCommand();
-                // Futures must validate every stored row before either derived destination can be touched.
-                string filter = strictFutures ? string.Empty : "WHERE date IS NOT NULL AND close IS NOT NULL AND isfinite(close) AND close > 0";
-                cmd.CommandText = $"SELECT date, open, high, low, close, volume FROM read_parquet('{FormatDuckDbPath(dailyPath)}') {filter} ORDER BY date ASC";
+                cmd.CommandText = $"SELECT date, open, high, low, close, volume FROM read_parquet('{FormatDuckDbPath(dailyPath)}') ORDER BY date ASC";
                 using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    if (strictFutures)
+                    for (int column = 0; column < reader.FieldCount; column++)
+                        if (reader.IsDBNull(column))
+                            throw new InvalidDataException($"Required column '{reader.GetName(column)}' is null.");
+
+                    object rawVolume = reader.GetValue(5);
+                    // Check the original numeric type: Convert.ToInt64 would round small negatives to zero.
+                    bool negativeVolume = rawVolume switch
                     {
-                        for (int column = 0; column < reader.FieldCount; column++)
-                            if (reader.IsDBNull(column))
-                                throw new InvalidDataException($"Required column '{reader.GetName(column)}' is null.");
+                        float value => value < 0f,
+                        double value => value < 0d,
+                        decimal value => value < 0m,
+                        long value => value < 0L,
+                        int value => value < 0,
+                        short value => value < 0,
+                        sbyte value => value < 0,
+                        _ => false
+                    };
+                    if (negativeVolume) throw new InvalidDataException("Required column 'volume' is negative.");
 
-                        object rawVolume = reader.GetValue(5);
-                        // Check the original numeric type: Convert.ToInt64 would round small negatives to zero.
-                        bool negativeVolume = rawVolume switch
-                        {
-                            float value => value < 0f,
-                            double value => value < 0d,
-                            decimal value => value < 0m,
-                            long value => value < 0L,
-                            int value => value < 0,
-                            short value => value < 0,
-                            sbyte value => value < 0,
-                            _ => false
-                        };
-                        if (negativeVolume) throw new InvalidDataException("Required column 'volume' is negative.");
-
-                        var bar = new CandleData(
-                            DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                            DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(1), "open"),
-                            DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(2), "high"),
-                            DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(3), "low"),
-                            DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(4), "close"),
-                            DuckDbParquetReadHelper.ReadRequiredVolumeInt64(rawVolume));
-                        if (!bar.IsValid()) throw new InvalidDataException("Daily futures row violates the OHLCV structure.");
-                        dailyBars.Add(bar);
-                        continue;
-                    }
-
-                    if (reader.IsDBNull(0) || reader.IsDBNull(4)) continue;
-
-                    var dt = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-                    var closeObj = reader.GetValue(4);
-                    if (closeObj is float cf && (!float.IsFinite(cf) || cf <= 0)) continue;
-                    if (closeObj is double cd && (!double.IsFinite(cd) || cd <= 0)) continue;
-                    var close = Convert.ToDecimal(closeObj);
-                    if (close <= 0m) continue;
-
-                    decimal open = close;
-                    if (!reader.IsDBNull(1))
-                    {
-                        var openObj = reader.GetValue(1);
-                        if (openObj is float of && float.IsFinite(of) && of > 0) open = Convert.ToDecimal(of);
-                        else if (openObj is double od && double.IsFinite(od) && od > 0) open = Convert.ToDecimal(od);
-                        else if (openObj is decimal om && om > 0m) open = om;
-                    }
-
-                    decimal high;
-                    if (!reader.IsDBNull(2))
-                    {
-                        var highObj = reader.GetValue(2);
-                        if (highObj is float hf && float.IsFinite(hf) && hf > 0) high = Convert.ToDecimal(hf);
-                        else if (highObj is double hd && double.IsFinite(hd) && hd > 0) high = Convert.ToDecimal(hd);
-                        else if (highObj is decimal hm && hm > 0m) high = hm;
-                        else high = Math.Max(open, close);
-                    }
-                    else
-                    {
-                        high = Math.Max(open, close);
-                    }
-
-                    decimal low;
-                    if (!reader.IsDBNull(3))
-                    {
-                        var lowObj = reader.GetValue(3);
-                        if (lowObj is float lf && float.IsFinite(lf) && lf > 0) low = Convert.ToDecimal(lf);
-                        else if (lowObj is double ld && double.IsFinite(ld) && ld > 0) low = Convert.ToDecimal(ld);
-                        else if (lowObj is decimal lm && lm > 0m) low = lm;
-                        else low = Math.Min(open, close);
-                    }
-                    else
-                    {
-                        low = Math.Min(open, close);
-                    }
-
-                    high = Math.Max(high, Math.Max(open, close));
-                    low = Math.Min(low, Math.Min(open, close));
-                    var volume = reader.IsDBNull(5) ? 0L : Math.Max(0L, Convert.ToInt64(reader.GetValue(5)));
-
-                    dailyBars.Add(new CandleData(dt, open, high, low, close, volume));
+                    var bar = new CandleData(
+                        DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                        DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(1), "open"),
+                        DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(2), "high"),
+                        DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(3), "low"),
+                        DuckDbParquetReadHelper.ReadRequiredPriceDecimal(reader.GetValue(4), "close"),
+                        DuckDbParquetReadHelper.ReadRequiredVolumeInt64(rawVolume));
+                    if (!bar.IsValid()) throw new InvalidDataException("Daily row violates the OHLCV structure.");
+                    if (!strictFutures && !CandleInvariant.IsValidBar(bar))
+                        throw new InvalidDataException($"Daily row for '{symbol}' violates positive price invariant.");
+                    dailyBars.Add(bar);
                 }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to read daily Parquet for {Symbol}", symbol);
+            if (_quarantineStore is not null)
+            {
+                try { await _quarantineStore.ReconcileSymbolAsync(symbol, cancellationToken).ConfigureAwait(false); }
+                catch (Exception qEx) when (qEx is not OperationCanceledException) { _logger.LogWarning(qEx, "Failed to record quarantine state for {Symbol}", symbol); }
+            }
             return false;
         }
 
@@ -242,6 +223,19 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         if (dailyBars.Count == 0)
         {
             _logger.LogError("{Symbol}: daily bars collection is empty; the weekly and monthly files were not changed", symbol);
+            return false;
+        }
+
+        var diagnostics = CandleInvariant.DiagnoseSeries(symbol, dailyBars);
+        if (diagnostics.HasIssues)
+        {
+            _logger.LogError(
+                "{Symbol}: daily bars contain {InvalidCount} invalid bar(s) and {NonMonotonicCount} non-monotonic timestamp(s) (first at {FirstDate:yyyy-MM-dd}: {Detail}); weekly and monthly files were not changed.",
+                symbol,
+                diagnostics.InvalidBarCount,
+                diagnostics.NonMonotonicBarCount,
+                diagnostics.FirstInvalidTimestamp,
+                diagnostics.FirstViolationDetail ?? string.Empty);
             return false;
         }
 

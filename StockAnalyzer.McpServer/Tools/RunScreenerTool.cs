@@ -938,9 +938,16 @@ internal sealed class RunScreenerTool : IMcpTool, IPreparedResultHandleTool
     }
 
     private async Task<IReadOnlyList<CandleData>> LoadBarsAsync(BarSource source, string symbol, int count, CancellationToken cancellationToken)
-        => source.Selection is { } selection
+    {
+        if (source.Selection is null && _gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            await concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        }
+
+        return source.Selection is { } selection
             ? await _gateway.GetScreenerBarsAsync(symbol, source.TimeFrame, selection, count, cancellationToken).ConfigureAwait(false)
             : await _gateway.GetCandlesAsync(symbol, source.TimeFrame, count, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// The value of the sort side for every matched symbol, each read from the bars the scan evaluated with the extractor the comparisons use (offset included);

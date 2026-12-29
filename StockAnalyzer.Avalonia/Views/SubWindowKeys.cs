@@ -12,6 +12,9 @@ namespace StockAnalyzer.Avalonia.Views;
 /// </summary>
 internal static class SubWindowKeys
 {
+    public static void BindEscape(Window window, System.Action cancel)
+        => window.KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.Escape), Command = new RelayCommand(() => { if (!HelpTip.HideOpenFlyout(window)) cancel(); }) });
+
     public static void CloseOnEscape(Window window)
         => window.KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.Escape), Command = new RelayCommand(() => { if (!HelpTip.HideOpenFlyout(window)) window.Close(); }) });
 }

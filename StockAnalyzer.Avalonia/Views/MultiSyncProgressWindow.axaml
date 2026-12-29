@@ -36,9 +36,90 @@
         <Style Selector="DataGrid DataGridCell">
             <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
         </Style>
-        <Style Selector="DataGrid DataGridColumnHeader">
+        <Style Selector="DataGrid.syncGrid DataGridColumnHeader">
             <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+            <Setter Property="AreSeparatorsVisible" Value="False"/>
+        </Style>
+        <Style Selector="DataGrid.syncGrid DataGridColumnHeader:pointerover">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        </Style>
+        <Style Selector="DataGrid.syncGrid DataGridColumnHeader:pressed">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Tertiary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        </Style>
+        <Style Selector="DataGrid.syncGrid DataGridColumnHeader:disabled">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Disabled}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        </Style>
+        <Style Selector="DataGrid.syncGrid DataGridColumnHeader:focus-visible">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Focus}"/>
+        </Style>
+        <Style Selector="DataGrid.syncGrid /template/ DataGridColumnHeadersPresenter#PART_ColumnHeadersPresenter">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+        </Style>
+
+        <!-- Scoped Expander styling so FluentTheme header/hover/pressed/disabled/focus states match Brush.Background.Primary -->
+        <Style Selector="Expander.syncAdvanced">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="4"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader /template/ Path#ExpandCollapseChevron">
+            <Setter Property="Stroke" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pointerover /template/ Border#ToggleButtonBackground">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Hover}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pointerover /template/ Border#ExpandCollapseChevronBorder">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pointerover /template/ Path#ExpandCollapseChevron">
+            <Setter Property="Stroke" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pressed /template/ Border#ToggleButtonBackground">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Tertiary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pressed /template/ Border#ExpandCollapseChevronBorder">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:pressed /template/ Path#ExpandCollapseChevron">
+            <Setter Property="Stroke" Value="{DynamicResource Brush.Text.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:disabled /template/ Border#ToggleButtonBackground">
+            <Setter Property="Background" Value="{DynamicResource Brush.Background.Primary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Primary}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Disabled}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:disabled /template/ Path#ExpandCollapseChevron">
+            <Setter Property="Stroke" Value="{DynamicResource Brush.Text.Disabled}"/>
+        </Style>
+        <Style Selector="Expander.syncAdvanced /template/ ToggleButton#ExpanderHeader:focus-visible /template/ Border#ToggleButtonBackground">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Focus}"/>
         </Style>
     </Window.Styles>
 
@@ -87,7 +168,7 @@
                 </Grid>
 
                 <!-- Advanced Settings Expander -->
-                <Expander Grid.Row="1" Header="{l:Localize SyncWindow_AdvancedSettings}" AutomationProperties.AutomationId="SyncWindow_AdvancedSettings" ExpandDirection="Down" Margin="0,0,0,12" HorizontalAlignment="Stretch" IsExpanded="True" Background="{DynamicResource Brush.Background.Primary}">
+                <Expander Grid.Row="1" Classes="syncAdvanced" Header="{l:Localize SyncWindow_AdvancedSettings}" AutomationProperties.AutomationId="SyncWindow_AdvancedSettings" ExpandDirection="Down" Margin="0,0,0,12" HorizontalAlignment="Stretch" IsExpanded="True">
                     <Grid ColumnDefinitions="*,*" Margin="4">
                         <!-- CheckBoxes Column (Left) -->
                         <StackPanel Grid.Column="0" Spacing="8" VerticalAlignment="Center">
@@ -154,14 +235,24 @@
                 </Expander>
 
                 <!-- Main Progress Grid -->
-                <Border Grid.Row="2" Classes="card" Padding="0" MinHeight="180">
-                    <DataGrid ItemsSource="{Binding Items}"
+                <Border Grid.Row="2" Classes="card" Padding="0" MinHeight="180" ClipToBounds="True">
+                    <DataGrid Classes="syncGrid"
+                              ItemsSource="{Binding Items}"
                               SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               ScrollViewer.AllowAutoHide="False"
                               GridLinesVisibility="Horizontal"
+                              HorizontalGridLinesBrush="{DynamicResource Brush.Border.Primary}"
                               Background="Transparent">
+                        <DataGrid.Resources>
+                            <SolidColorBrush x:Key="DataGridColumnHeaderBackgroundBrush" Color="{DynamicResource Color.Background.Primary}"/>
+                            <SolidColorBrush x:Key="DataGridColumnHeaderHoveredBackgroundBrush" Color="{DynamicResource Color.Background.Hover}"/>
+                            <SolidColorBrush x:Key="DataGridColumnHeaderPressedBackgroundBrush" Color="{DynamicResource Color.Background.Tertiary}"/>
+                            <SolidColorBrush x:Key="DataGridColumnHeaderDraggedBackgroundBrush" Color="{DynamicResource Color.Background.Hover}"/>
+                            <SolidColorBrush x:Key="DataGridColumnHeaderForegroundBrush" Color="{DynamicResource Color.Text.Primary}"/>
+                            <SolidColorBrush x:Key="DataGridGridLinesBrush" Color="{DynamicResource Color.Border.Primary}"/>
+                        </DataGrid.Resources>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="{l:Localize SyncWindow_Symbol}" Binding="{Binding Symbol}" Width="*"/>
                             <DataGridTextColumn Header="{l:Localize SyncWindow_Period}" Binding="{Binding Period}" Width="80"/>

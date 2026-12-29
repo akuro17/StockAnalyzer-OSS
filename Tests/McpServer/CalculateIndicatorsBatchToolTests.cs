@@ -4,8 +4,10 @@ using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Protocol;
+using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
 
 namespace StockAnalyzer.Tests.McpServer;
@@ -311,5 +313,33 @@ public sealed class CalculateIndicatorsBatchToolTests : IDisposable
         Assert.Equal(single.GetProperty("derived").GetProperty("items").GetRawText(), batch.GetProperty("derived").GetProperty("items").GetRawText());
         Assert.Equal(5, batch.GetProperty("outputTailCount").GetProperty("maximum").GetInt32());
         Assert.False(batch.GetProperty("includeSeries").TryGetProperty("default", out _));
+    }
+
+    [Fact]
+    public async Task QuarantinedSymbol_FailsOnlyItsBatchItem_AndCorruptManifestFailsWholeBatch()
+    {
+        StockAnalyzer.Core.Tests.TestHelpers.ParquetFixtureBuilder.SeedDailyOhlcvBars(
+            _fixture.DailyDirectory,
+            "MSFT",
+            (new DateTime(2026, 1, 5), 100.0m, 105.0m, 95.0m, -1.0m, 1000L));
+        using (var db = new DuckDBConnectionManager())
+        {
+            var store = new OhlcQuarantineStore(db, Microsoft.Extensions.Options.Options.Create(_fixture.Settings));
+            await store.ReconcileSymbolAsync("MSFT");
+        }
+
+        McpMessageDispatcher dispatcher = await StartAsync();
+        using JsonDocument batch = await BatchAsync(dispatcher, Batch("""["MSFT","AAPL"]""", Sma, ""));
+        Assert.False(McpTestSupport.IsError(batch), McpTestSupport.Structured(batch).GetRawText());
+        JsonElement[] items = Items(batch).ToArray();
+        Assert.Equal(2, items.Length);
+        Assert.False(items[0].GetProperty("isSuccessful").GetBoolean());
+        Assert.Equal(ToolErrorCodes.DataUnavailable, items[0].GetProperty("errorCode").GetString());
+        Assert.True(items[1].GetProperty("isSuccessful").GetBoolean());
+
+        await File.WriteAllTextAsync(Path.Combine(_fixture.Root, "Quarantine", "ohlc_quarantine.json"), "{corrupt-json");
+        using JsonDocument corruptBatch = await BatchAsync(dispatcher, Batch("""["AAPL"]""", Sma, ""));
+        Assert.True(McpTestSupport.IsError(corruptBatch));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, McpTestSupport.ErrorCodeOf(corruptBatch));
     }
 }

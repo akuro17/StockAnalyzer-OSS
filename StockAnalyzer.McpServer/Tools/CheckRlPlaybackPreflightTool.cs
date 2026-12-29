@@ -25,6 +25,7 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
     private readonly RlLocalSourceFolders? _sourceFolders;
     private readonly ErrorMessageSanitizer _sanitizer;
     private readonly IReadOnlyStockAnalyzerGateway? _gateway;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public CheckRlPlaybackPreflightTool(
         SymbolResolver symbols,
@@ -32,7 +33,8 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
         IRlModelGenerationRegistry? registry = null,
         RlDialogDataService? dataService = null,
         RlLocalSourceFolders? sourceFolders = null,
-        IReadOnlyStockAnalyzerGateway? gateway = null)
+        IReadOnlyStockAnalyzerGateway? gateway = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _symbols = symbols ?? throw new ArgumentNullException(nameof(symbols));
         _sanitizer = sanitizer ?? throw new ArgumentNullException(nameof(sanitizer));
@@ -40,10 +42,16 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
         _dataService = dataService;
         _sourceFolders = sourceFolders;
         _gateway = gateway;
+        _quarantineStore = quarantineStore;
     }
 
     private RlDialogDataService GetDataService()
-        => _dataService ?? new RlDialogDataService(_registry, new QValueService(_registry, dataRoot: EphemeralSandbox.Root, sourceFolders: _sourceFolders), EphemeralSandbox.Root, _sourceFolders);
+        => _dataService ?? new RlDialogDataService(
+            _registry,
+            new QValueService(_registry, dataRoot: EphemeralSandbox.Root, sourceFolders: _sourceFolders, quarantineStore: _quarantineStore),
+            EphemeralSandbox.Root,
+            _sourceFolders,
+            _quarantineStore);
 
     public string Name => "sa_check_rl_playback_preflight";
 
@@ -116,7 +124,9 @@ internal sealed class CheckRlPlaybackPreflightTool : IMcpTool
             earliestAnchor = ex.EarliestAnchor;
             latestAnchor = ex.LatestAnchor;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException
+            and not OhlcQuarantinedSymbolException
+            and not QuarantineManifestCorruptException)
         {
             canReplay = false;
             reason = await TryEnrichInvalidOhlcvReasonAsync(symbol, ex.Message, isSourceUnavailable: false, cancellationToken).ConfigureAwait(false);

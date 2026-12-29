@@ -864,6 +864,7 @@ public static partial class ExpressionCalculator
     .Concat(CreateV13FunctionInfos())
     // DSL v14 Excel-compatible stock-analysis functions (append-only at indices 1092..1119).
     .Concat(CreateV14FunctionInfos())
+    .Concat(CreateV15FunctionInfos())
     .ToArray();
 
     /// <summary>Input item for sequential batch evaluation in <see cref="EvaluateBatch"/>.</summary>

@@ -23,10 +23,16 @@ namespace StockAnalyzer.Avalonia.Tests.ViewModels.Dialogs;
 /// UpdateReferenceOptions() clearing AvailableDynamicPeriodDrivers transiently nulled the bound
 /// ComboBox selection back into the model.
 /// </summary>
-[Collection("MessengerSharedState")]
+[Collection("LocalizationSharedState")]
 public class IndicatorSettingsDialogViewModelTests : IDisposable
 {
     private readonly List<IDisposable> _disposables = new();
+
+    public IndicatorSettingsDialogViewModelTests()
+    {
+        // Both the localization and messenger collections disable parallel execution.
+        LocalizationManager.Instance.Initialize("en");
+    }
 
     private IndicatorSettingsDialogViewModel CreateViewModel(IIndicatorUserDefaultService? userDefaultService = null)
     {
@@ -512,7 +518,7 @@ public class IndicatorSettingsDialogViewModelTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task UserDefaultCommands_UntaggedInvalidOperation_StillPropagates(bool save)
+    public async Task UserDefaultCommands_UntaggedInvalidOperation_ShowsOnlyOperationFailure(bool save)
     {
         var service = new Mock<IIndicatorUserDefaultService>();
         var error = new InvalidOperationException("Unrelated persistence failure.");
@@ -522,8 +528,76 @@ public class IndicatorSettingsDialogViewModelTests : IDisposable
         vm.IsLibraryMode = true;
         vm.SelectedCatalogItem = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.SMA);
 
-        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(
-            () => (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null)));
+        await (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null);
+        var toast = Mock.Get(vm.ToastService);
+        var reason = LocalizationManager.Instance["Msg_IndicatorDefaultOperationFailed"];
+        toast.Verify(t => t.ShowNotification(reason), Times.Once);
+        toast.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(true, "en")]
+    [InlineData(false, "en")]
+    [InlineData(true, "ja")]
+    [InlineData(false, "ja")]
+    public async Task UserDefaultCommands_PersistenceFailureKeepsCachedDefaultAndShowsOnlyLocalizedFailure(bool save, string language)
+    {
+        var service = new Mock<IIndicatorUserDefaultService>();
+        service.Setup(s => s.LoadUserDefaults()).Returns(new Dictionary<IndicatorType, CoreIndicatorSettings>
+        {
+            [IndicatorType.SMA] = CreateSmaSettings("saved", 42)
+        });
+        var error = new System.IO.IOException("Private file information must not be displayed.");
+        service.Setup(s => s.SaveUserDefaultAsync(It.IsAny<CoreIndicatorSettings>())).ThrowsAsync(error);
+        service.Setup(s => s.ResetToSystemDefaultAsync(IndicatorType.SMA)).ThrowsAsync(error);
+        var locale = LocalizationManager.Instance;
+        var previous = locale.CurrentLanguage;
+        try
+        {
+            locale.Initialize(language);
+            var vm = CreateViewModel(service.Object);
+            vm.IsLibraryMode = true;
+            vm.SelectedCatalogItem = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.SMA);
+            var editor = vm.SelectedLibraryIndicatorSettings!;
+            Assert.IsType<CoreSmaParameter>(editor.ParameterObject).Period = 99;
+            await (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null);
+            Assert.Same(editor, vm.SelectedLibraryIndicatorSettings);
+            Assert.Equal(99, Assert.IsType<CoreSmaParameter>(editor.ParameterObject).Period);
+            Assert.Equal(42, Assert.IsType<CoreSmaParameter>(vm.GetEffectiveDefaultSettings(IndicatorType.SMA).ParameterObject).Period);
+            Assert.True(locale.TryGet("Msg_IndicatorDefaultOperationFailed", out var failure));
+            Assert.False(string.IsNullOrWhiteSpace(failure));
+            var toast = Mock.Get(vm.ToastService);
+            toast.Verify(t => t.ShowNotification(failure!), Times.Once);
+            toast.VerifyNoOtherCalls();
+        }
+        finally { locale.Initialize(previous); }
+    }
+
+
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UserDefaultCommands_RealStoreNoCommitKeepsTheEditorAndDoesNotNotify(bool save)
+    {
+        using var root = StockAnalyzer.TestSupport.ReadOnlyDataRootFixture.Create(readOnly: false);
+        using var scope = root.UseAsBaseDirectory();
+        const string name = "user_indicator_defaults.json";
+        var path = StockAnalyzer.Core.Common.PathDiscovery.ResolveIndicatorDefaultsPathWithoutCreating(name);
+        Assert.Equal(System.IO.Path.Combine(root.DataRoot, StockAnalyzer.Core.Common.PathDiscovery.IndicatorDefaultsFolderName, name), path);
+        using var service = new StockAnalyzer.Core.Services.IndicatorUserDefaultService();
+        var vm = CreateViewModel(service);
+        vm.IsLibraryMode = true;
+        vm.SelectedCatalogItem = vm.FilteredCatalogItems.First(i => i.Type == IndicatorType.SMA);
+        var editor = vm.SelectedLibraryIndicatorSettings!;
+        var baseline = Assert.IsType<CoreSmaParameter>(vm.GetEffectiveDefaultSettings(IndicatorType.SMA).ParameterObject).Period;
+        Assert.IsType<CoreSmaParameter>(editor.ParameterObject).Period = 99;
+        if (save) editor.TypeEnum = null;
+        await (save ? vm.SetAsDefaultCommand : vm.ResetCommand).ExecuteAsync(null);
+        Assert.False(System.IO.File.Exists(path));
+        Assert.Same(editor, vm.SelectedLibraryIndicatorSettings);
+        Assert.Equal(99, Assert.IsType<CoreSmaParameter>(editor.ParameterObject).Period);
+        Assert.Equal(baseline, Assert.IsType<CoreSmaParameter>(vm.GetEffectiveDefaultSettings(IndicatorType.SMA).ParameterObject).Period);
         Mock.Get(vm.ToastService).VerifyNoOtherCalls();
     }
 

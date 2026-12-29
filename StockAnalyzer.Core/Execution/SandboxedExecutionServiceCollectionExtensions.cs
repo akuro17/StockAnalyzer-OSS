@@ -43,7 +43,8 @@ public static class SandboxedExecutionServiceCollectionExtensions
             sp.GetService<ILogger<TrainingOrchestrator>>(),
             executableResolver: sp.GetRequiredService<IPythonExecutableResolver>(),
             limitSource: sp.GetService<ITrainingLimitSource>(),
-            trainingBudgetCoordinator: SandboxTrainingBudget(sp.GetService<ITrainingLimitSource>())));
+            trainingBudgetCoordinator: SandboxTrainingBudget(sp.GetService<ITrainingLimitSource>()),
+            quarantineStore: sp.GetService<IOhlcQuarantineStore>()));
         services.TryAddSingleton<ISandboxedExecutionGateway>(sp => new SandboxedExecutionGateway(
             sp.GetRequiredService<ITrainingOrchestrator>(),
             sp.GetRequiredService<IPythonExecutableResolver>(),
@@ -52,7 +53,8 @@ public static class SandboxedExecutionServiceCollectionExtensions
             sp.GetRequiredService<IOptions<MarketDataSettings>>().Value,
             modelRegistry: sp.GetService<IModelGenerationRegistry>(),
             portfolioSettings: sp.GetService<RlPortfolioSettings>(),
-            limitSource: sp.GetService<ITrainingLimitSource>()));
+            limitSource: sp.GetService<ITrainingLimitSource>(),
+            quarantineStore: sp.GetService<IOhlcQuarantineStore>()));
         return services;
     }
 

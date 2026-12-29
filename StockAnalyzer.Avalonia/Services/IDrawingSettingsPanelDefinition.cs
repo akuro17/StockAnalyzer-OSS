@@ -1,3 +1,4 @@
+using System;
 using Avalonia.Controls;
 using System.Collections.Generic;
 using StockAnalyzer.Avalonia.Drawing;
@@ -16,6 +17,12 @@ public sealed class DrawingSettingsWindowHint
 }
 
 /// <summary>
+/// Optional sidebar sub-category entry displayed below "Specific" when a drawing tool's
+/// specific settings are organized across multiple pages.
+/// </summary>
+public sealed record DrawingSettingsSubCategory(string TitleKey, string PanelControlName);
+
+/// <summary>
 /// A drawing tool's settings-dialog behavior, resolved by <see cref="IDrawingSettingsPanelRegistry"/>
 /// from the concrete <see cref="IChartObject"/> type instead of a hardcoded branch inside
 /// DrawingSettingsDialog. New tools plug in by implementing this interface and registering an
@@ -31,6 +38,9 @@ public interface IDrawingSettingsPanelDefinition
 
     DrawingSettingsWindowHint? WindowHint { get; }
 
+    /// <summary>Optional sub-categories shown under Specific in the dialog sidebar; the first item activates when Specific is selected.</summary>
+    IReadOnlyList<DrawingSettingsSubCategory> SpecificSubCategories => Array.Empty<DrawingSettingsSubCategory>();
+
     /// <summary>Requests the shared metadata-driven editor in addition to the generic controls.</summary>
     bool UsesDynamicSettings => false;
 
@@ -39,6 +49,9 @@ public interface IDrawingSettingsPanelDefinition
 
     /// <summary>Whether this tool uses the shared stroke Color control (GenericColorPanel). Default: true.</summary>
     bool SupportsStrokeColor => true;
+
+    /// <summary>Opt out when a panel supplies a separate opacity editor.</summary>
+    bool SupportsStrokeOpacity => SupportsStrokeColor;
 
     /// <summary>Whether this tool uses the shared Line Thickness control (ThicknessPanel). Default: true.</summary>
     bool SupportsStrokeThickness => true;

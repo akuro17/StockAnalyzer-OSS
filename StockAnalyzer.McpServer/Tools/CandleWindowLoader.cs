@@ -24,10 +24,22 @@ internal sealed class CandleWindowLoader
     internal const int DaysBeforePeriodStart = 1;
 
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
+    private readonly bool _allowQuarantined;
 
-    public CandleWindowLoader(IReadOnlyStockAnalyzerGateway gateway)
+    public CandleWindowLoader(IReadOnlyStockAnalyzerGateway gateway, bool allowQuarantined = false)
     {
         _gateway = gateway;
+        _allowQuarantined = allowQuarantined;
+    }
+
+    public Task EnsureNotQuarantinedAsync(string symbol, CancellationToken cancellationToken)
+    {
+        if (_allowQuarantined || string.IsNullOrWhiteSpace(symbol) || _gateway is not ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            return Task.CompletedTask;
+        }
+
+        return concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken);
     }
 
     /// <summary>
@@ -36,6 +48,7 @@ internal sealed class CandleWindowLoader
     /// </summary>
     public async Task<(List<CandleData> Bars, bool DroppedLeadingBar)> LoadAsync(string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken)
     {
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
         bool aggregated = TimeFrameAggregator.IsPeriodFrame(timeFrame);
         int request = aggregated ? count + 1 : count;
         List<CandleData> bars = (await _gateway.GetCandlesAsync(symbol, timeFrame, request, cancellationToken).ConfigureAwait(false)).ToList();
@@ -53,7 +66,10 @@ internal sealed class CandleWindowLoader
     /// stored history for the call, which <see cref="LoadAsync"/> does not).
     /// </summary>
     public async Task<List<CandleData>> LoadUpToAsync(string symbol, TimeFrame timeFrame, DateOnly endDate, int count, CancellationToken cancellationToken)
-        => (await _gateway.GetCandlesUpToAsync(symbol, timeFrame, endDate, count, cancellationToken).ConfigureAwait(false)).ToList();
+    {
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        return (await _gateway.GetCandlesUpToAsync(symbol, timeFrame, endDate, count, cancellationToken).ConfigureAwait(false)).ToList();
+    }
 
     /// <summary>
     /// The date the bars are known up to: <paramref name="end"/>, but never later than the last stored daily bar; null when nothing is stored.
@@ -63,6 +79,7 @@ internal sealed class CandleWindowLoader
     /// </summary>
     public async Task<DateTime?> ReferenceDateAsync(string symbol, DateOnly? end, CancellationToken cancellationToken)
     {
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<CandleData> latest = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
         if (latest.Count == 0)
         {
@@ -96,6 +113,7 @@ internal sealed class CandleWindowLoader
     /// </summary>
     public async Task<DateOnly?> GetLatestDailyDateAsync(string symbol, CancellationToken cancellationToken)
     {
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<CandleData> latest = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
         if (latest.Count == 0 && IsSyntheticCandidate(symbol))
         {
@@ -148,6 +166,8 @@ internal sealed class CandleWindowLoader
                 $"'startDate' ({startDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}) must be on or before 'endDate' ({endDate.Value.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}).",
                 "startDate");
         }
+
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
 
         // Stage 1: resolve latest stored daily bar BEFORE loading full range.
         DateOnly lastStoredDaily;

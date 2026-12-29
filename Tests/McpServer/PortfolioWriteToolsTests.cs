@@ -922,6 +922,24 @@ public sealed class PortfolioWriteToolsTests : IDisposable
         Assert.Equal($"{PortfolioWriteSettings.SectionName}:AllowModifyAppTransactions must be true or false.", error.Message);
     }
 
+    [Theory]
+    [InlineData("MaxJournalEntries", "0")]
+    [InlineData("MaxJournalEntries", "not-an-int")]
+    [InlineData("MaxJournalBytes", "4095")]
+    [InlineData("MaxJournalBytes", "not-a-long")]
+    [InlineData("JournalOverflowAction", "99")]
+    [InlineData("JournalOverflowAction", "Drop")]
+    public async Task InvalidRetentionSettings_AreReportedAsPortfolioWriteSettingsException(string key, string rawValue)
+    {
+        await InitializeProtocolAsync();
+
+        Exception error = await Assert.ThrowsAnyAsync<Exception>(
+            () => StartAsync(settings: ($"{PortfolioWriteSettings.SectionName}:{key}", rawValue)));
+
+        Assert.Equal("PortfolioWriteSettingsException", error.GetType().Name);
+        Assert.Contains($"{PortfolioWriteSettings.SectionName}:{key}", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task AWriteThatTimesOut_ReturnsExactTimeoutHint()
     {

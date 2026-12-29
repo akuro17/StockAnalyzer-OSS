@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Drawing.Values;
@@ -63,5 +65,35 @@ public sealed class DistributionRangeValuesTests
         Assert.Equal("40", values[DistributionRangeValues.SampleCountIndex].FormattedText);
         Assert.Equal("12", values[DistributionRangeValues.BinCountIndex].FormattedText);
         Assert.Contains("Pareto", values[DistributionRangeValues.ReferenceDistributionIndex].FormattedText);
+    }
+
+    [Fact]
+    public void CanvasCatalog_DefaultsExtendedMetricsOff_AndFiltersWithoutMutatingFromResult()
+    {
+        var defaultLayout = CanvasMetricLayoutHelper.CreateDefaultLayout(DistributionRangeValues.CanvasCatalog);
+        Assert.Equal(21, defaultLayout.Count);
+        Assert.Equal(8, defaultLayout.Count(x => x.IsVisible));
+        Assert.True(CanvasMetricLayoutHelper.IsDefaultLayout(defaultLayout, DistributionRangeValues.CanvasCatalog));
+        Assert.True(CanvasMetricLayoutHelper.IsDefaultLayout(Array.Empty<StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord>(), DistributionRangeValues.CanvasCatalog));
+
+        var normalized = CanvasMetricLayoutHelper.NormalizeLayout(new[]
+        {
+            new StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord { Key = "UnknownKey", IsVisible = true },
+            new StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord { Key = "Skewness", IsVisible = false },
+            new StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord { Key = "Skewness", IsVisible = true },
+            new StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord { Key = "Mean", IsVisible = true }
+        }, DistributionRangeValues.CanvasCatalog);
+        Assert.Equal(21, normalized.Count);
+        Assert.Equal("Skewness", normalized[0].Key);
+        Assert.False(normalized[0].IsVisible);
+        Assert.Equal("Mean", normalized[1].Key);
+
+        var candles = DrawingValueTestCandles.Daily(40);
+        var p = DistributionRangeParameters.Default;
+        var res = DistributionRangeCalculator.Calculate(candles, candles[0].Timestamp, candles[^1].Timestamp, p);
+        var canvasRows = DistributionRangeValues.BuildCanvasRows(res, extended: null, p, normalized);
+        Assert.DoesNotContain(canvasRows, r => r.Key == "Skewness");
+        Assert.Equal("Mean", canvasRows[0].Key);
+        Assert.Equal(DistributionRangeValues.ValueCount, DistributionRangeValues.FromResult(res, p, Color).Count);
     }
 }

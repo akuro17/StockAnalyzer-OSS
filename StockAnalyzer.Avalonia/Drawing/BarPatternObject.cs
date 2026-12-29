@@ -9,7 +9,7 @@ using System.Linq;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
-public class BarPatternObject : IChartObject
+public class BarPatternObject : IChartObject, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

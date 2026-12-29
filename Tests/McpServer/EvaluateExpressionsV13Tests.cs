@@ -56,7 +56,7 @@ public sealed class EvaluateExpressionsV13Tests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(15, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(6, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -123,11 +123,11 @@ public sealed class EvaluateExpressionsV13Tests
         }
 
         string text = Encoding.ASCII.GetString(rawBytes);
-        Assert.Contains("calculatorVersion: 14", text, StringComparison.Ordinal);
+        Assert.Contains("calculatorVersion: 15", text, StringComparison.Ordinal);
         Assert.Contains("100 * sqrt(idx_vix_interp(...))", text, StringComparison.Ordinal);
 
         IReadOnlyList<CalculatorFunctionInfo> functions = ExpressionCalculator.Functions;
-        Assert.Equal(1120, functions.Count);
+        Assert.Equal(1136, functions.Count);
         for (int i = 1080; i < 1092; i++)
         {
             Assert.Contains(functions[i].Signature, text, StringComparison.Ordinal);

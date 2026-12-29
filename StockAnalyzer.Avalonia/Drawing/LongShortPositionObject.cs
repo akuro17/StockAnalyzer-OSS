@@ -9,7 +9,7 @@ using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
-public class LongShortPositionObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider
+public class LongShortPositionObject : IChartObject, IDisposable, IDrawingCalculatedValuesProvider, IIndependentStrokeAlpha
 {
     public string? CustomName { get; set; }
     public DrawingMoveAxisMode MoveAxisMode { get; set; } = DrawingMoveAxisMode.XY;

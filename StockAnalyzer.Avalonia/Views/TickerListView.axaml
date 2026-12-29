@@ -591,10 +591,16 @@
                            IsVisible="{Binding TickerTagFilter.HasStatusText}" Text="{Binding TickerTagFilter.StatusText}"/>
             </Grid>
 
-            <TextBlock Grid.Row="1" Margin="4,0,4,4" TextWrapping="Wrap"
-                       FontSize="{DynamicResource DetailFontSize}"
-                       Foreground="{DynamicResource Brush.Semantic.Warning}"
-                       IsVisible="{Binding HasSavedFilterNotice}" Text="{Binding SavedFilterNotice}"/>
+            <StackPanel Grid.Row="1" Spacing="2">
+                <TextBlock Margin="4,0,4,4" TextWrapping="Wrap"
+                           FontSize="{DynamicResource DetailFontSize}"
+                           Foreground="{DynamicResource Brush.Semantic.Warning}"
+                           IsVisible="{Binding HasSavedFilterNotice}" Text="{Binding SavedFilterNotice}"/>
+                <TextBlock Margin="4,0,4,4" TextWrapping="Wrap"
+                           FontSize="{DynamicResource DetailFontSize}"
+                           Foreground="{DynamicResource Brush.Semantic.Warning}"
+                           IsVisible="{Binding HasSavedFilterMigrationWarning}" Text="{Binding SavedFilterMigrationWarning}"/>
+            </StackPanel>
             <TreeDataGrid x:Name="MainGrid"
                           Grid.Row="2"
                           FontSize="{DynamicResource DetailFontSize}"

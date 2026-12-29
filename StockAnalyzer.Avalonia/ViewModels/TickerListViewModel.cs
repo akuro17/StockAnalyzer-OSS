@@ -4025,6 +4025,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         if (_isInternalChange) return;
         _filterRowLoadCts?.Cancel();
         SavedFilterNotice = string.Empty;
+        SavedFilterMigrationWarning = string.Empty;
 
 
         OnPropertyChanged(nameof(SelectedWatchlist));
@@ -4598,6 +4599,12 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
     public bool HasSavedFilterNotice => !string.IsNullOrEmpty(SavedFilterNotice);
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSavedFilterMigrationWarning))]
+    private string _savedFilterMigrationWarning = string.Empty;
+
+    public bool HasSavedFilterMigrationWarning => !string.IsNullOrEmpty(SavedFilterMigrationWarning);
+
     private void ApplyFilter() => ApplyFilterCore(null);
 
     private void ApplyFilterCore(IReadOnlyDictionary<Guid, FilterSettings>? admitted, QuickFilterApplication? quickFilter = null)
@@ -4611,6 +4618,9 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             admitted = captured;
         }
         SavedFilterNotice = refusal is null ? string.Empty : TickerSourceResolver.FormatSavedRefusal(refusal, key => LocalizationManager.Instance[key]);
+        SavedFilterMigrationWarning = refusal is null && SelectedNode is FilterNode && admitted is not null
+            ? FormatSavedFilterMigrationWarning(admitted)
+            : string.Empty;
         if (SelectedNode is not FilterNode || refusal is not null)
         {
             _filterRowLoadCts?.Cancel();
@@ -5022,6 +5032,27 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             admitted.Add(filter.Id, result.Snapshot!);
         }
         return null;
+    }
+
+    private static string FormatSavedFilterMigrationWarning(IReadOnlyDictionary<Guid, FilterSettings> admitted)
+    {
+        var messages = new List<string>();
+        string template = LocalizationManager.Instance["SavedFilter_MissingValueMigrationWarning"];
+        foreach (FilterSettings settings in admitted.Values)
+        {
+            foreach (FilterRuleMissingMigrationWarning warning in FilterRuleValidator.FindMissingValueAffectedRules(settings.Rules))
+            {
+                messages.Add(string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    template,
+                    settings.Name,
+                    warning.RuleIndex,
+                    warning.Field,
+                    warning.Operator));
+            }
+        }
+
+        return messages.Count == 0 ? string.Empty : string.Join(Environment.NewLine, messages);
     }
 
     public async Task<bool> LoadFilterRowsAsync(TickerGroupNode? node, IReadOnlyDictionary<Guid, FilterSettings> admitted,

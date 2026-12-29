@@ -270,6 +270,18 @@ internal sealed class CalculateIndicatorsTool : IMcpTool
         CancellationToken cancellationToken,
         Func<string, TimeFrame, DateOnly, CancellationToken, Task<IReadOnlyList<CandleData>>>? loadOwnFrameComparisonAsync = null)
     {
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            await concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+            foreach (string comp in comparisonSymbols)
+            {
+                if (!string.IsNullOrWhiteSpace(comp))
+                {
+                    await concreteGateway.ThrowIfQuarantinedAsync(comp, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
         bool needsFullHistory = requests.Any(r => ScreenerHistoryRequirements.NeedsVerifiedHistory(r.Settings.TypeEnum));
         DateOnly? fullHistoryCutoff = endDate;
         if (needsFullHistory && fullHistoryCutoff is null)

@@ -22,18 +22,32 @@ public sealed class SyntheticSymbolDataService : IDataService, IDataReadStatusSo
     private readonly bool _hasCustomAligner;
     private readonly ILogger<SyntheticSymbolDataService> _logger;
     private readonly ISymbolLookupSnapshotProvider? _snapshotProvider;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public SyntheticSymbolDataService(
         IDataService inner,
         IComparisonDataAligner? aligner = null,
         ILogger<SyntheticSymbolDataService>? logger = null,
-        ISymbolLookupSnapshotProvider? snapshotProvider = null)
+        ISymbolLookupSnapshotProvider? snapshotProvider = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _hasCustomAligner = aligner is not null && aligner.GetType() != typeof(ComparisonDataAligner);
         _aligner = aligner ?? ComparisonDataAligner.CreateStrict(inner);
         _logger = logger ?? NullLogger<SyntheticSymbolDataService>.Instance;
         _snapshotProvider = snapshotProvider;
+        _quarantineStore = quarantineStore;
+    }
+
+    private async Task ThrowIfSyntheticLegsQuarantinedAsync(SyntheticSymbolExpression expr, CancellationToken cancellationToken)
+    {
+        if (_quarantineStore is null)
+        {
+            return;
+        }
+
+        await _quarantineStore.ThrowIfQuarantinedAsync(expr.LeftSymbol, cancellationToken).ConfigureAwait(false);
+        await _quarantineStore.ThrowIfQuarantinedAsync(expr.RightSymbol, cancellationToken).ConfigureAwait(false);
     }
 
     public Task<IReadOnlyList<CandleData>> LoadCandlesAsync(string symbol, TimeFrame timeFrame, int count = 100)
@@ -90,6 +104,8 @@ public sealed class SyntheticSymbolDataService : IDataService, IDataReadStatusSo
             _logger.LogWarning("Synthetic symbol '{Symbol}' uses unsupported operator '{OperatorChar}'. Returning empty candles.", symbol, expr.OperatorChar);
             return Array.Empty<CandleData>();
         }
+
+        await ThrowIfSyntheticLegsQuarantinedAsync(expr, cancellationToken).ConfigureAwait(false);
 
         if (expr.Operation == MathUtils.SeriesOperation.Multiply)
         {
@@ -207,6 +223,14 @@ public sealed class SyntheticSymbolDataService : IDataService, IDataReadStatusSo
         {
             throw;
         }
+        catch (OhlcQuarantinedSymbolException)
+        {
+            throw;
+        }
+        catch (QuarantineManifestCorruptException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to load/compute candles for synthetic symbol '{Symbol}'. Returning empty candles.", symbol);
@@ -258,6 +282,8 @@ public sealed class SyntheticSymbolDataService : IDataService, IDataReadStatusSo
                 SyntheticCandleStatus.UnsupportedOperator,
                 0, 0, 0, 0, 0, null, null, null);
         }
+
+        await ThrowIfSyntheticLegsQuarantinedAsync(expr, cancellationToken).ConfigureAwait(false);
 
         if (expr.Operation == MathUtils.SeriesOperation.Multiply)
         {

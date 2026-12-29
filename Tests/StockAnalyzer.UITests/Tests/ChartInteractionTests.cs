@@ -13,28 +13,30 @@ namespace StockAnalyzer.UITests.Tests
     {
         public ChartInteractionTests(ITestOutputHelper output) : base(output) { }
 
+#if AI2_T10_DESKTOP_EVIDENCE
+        private StockAnalyzer.Tests.E2E.T10DesktopSession? _t10;
+
+        protected override void OnTimeLimitExceeded()
+        {
+            try { _t10?.StopOwnedChild(); }
+            finally { base.OnTimeLimitExceeded(); }
+        }
+
         [Fact]
         public void ChangeChartType_Renko_VerifiesContentChange()
         {
-            try
-            {
-                LaunchApplication();
-                var mainPage = new MainWindowPage(MainWindow!, this);
-                mainPage.ChangeChartType("Renko");
-
-                // Content change verification is difficult via UI Auto for SkiaSharp charts.
-                // We assume that if the RadioButton selection succeeded (verified in ChangeChartType),
-                // the binding triggered and logic executed.
-                // Assert.NotEqual(initialCount, finalCount); // Removed unreliable check
-
-                Assert.True(true, "Chart type changed successfully.");
-            }
-            catch
-            {
-                CaptureScreenshotOnFailure(nameof(ChangeChartType_Renko_VerifiesContentChange));
-                throw;
-            }
+            var session = new StockAnalyzer.Tests.E2E.T10DesktopSession(StockAnalyzer.Tests.E2E.T10DesktopSession.RenkoCase);
+            _t10 = session;
+            StartTimeLimit();
+            try { session.Run(); }
+            finally { try { session.Dispose(); } finally { _t10 = null; } }
         }
+#else
+        [Fact(Skip = "Requires an isolated EnableAI2T10DesktopEvidence=true build and an explicitly authorized desktop run.")]
+        public void ChangeChartType_Renko_VerifiesContentChange()
+            => throw new System.InvalidOperationException("Desktop evidence is not compiled.");
+#endif
+
 
         [Fact]
         public void ChangeTimeFrame_Weekly_VerifiesStructuralChange()

@@ -16,9 +16,85 @@ public class PortfolioFactoryTests
 {
     private readonly Mock<IMarketDataProvider> _mockProvider;
 
-    public PortfolioFactoryTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public PortfolioFactoryTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _mockProvider = new Mock<IMarketDataProvider>();
+    }
+
+    private static WatchlistProfile Profile(params string[] symbols) =>
+        new(Guid.NewGuid(), "Test", IndicatorColor.Gray, true,
+            items: Array.ConvertAll(symbols, t => new WatchlistItem(t, DateTimeOffset.UnixEpoch)));
+
+    [Theory]
+    [InlineData(50000, 29500)]
+    [InlineData(100, 0)]
+    public async Task Strict_RequestsOnlyDistinctRequiredPrices_AndPreservesQuantities(int initial, int expectedCash)
+    {
+        var profiles = new[] { Profile("aapl", "abc", "zero"), Profile("Abc") };
+        string[] requested = Array.Empty<string>();
+        _mockProvider.Setup(p => p.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()))
+            .Callback<IEnumerable<string>>(symbols => requested = System.Linq.Enumerable.ToArray(symbols))
+            .ReturnsAsync(new Dictionary<string, decimal> { ["ABC"] = 12.5m, ["ZERO"] = 0m });
+
+        var result = await PortfolioFactory.CreateFromProfilesStrictAsync(profiles, _mockProvider.Object, initial);
+        Assert.Equal(new[] { "ABC", "ZERO" }, requested);
+        Assert.Equal(3, result.Positions.Count);
+        Assert.Equal((100m, 180m), (result.Positions["AAPL"].Quantity, result.Positions["AAPL"].AverageCostPerUnit));
+        Assert.Equal((200m, 12.5m), (result.Positions["ABC"].Quantity, result.Positions["ABC"].AverageCostPerUnit));
+        Assert.Equal((100m, 0m), (result.Positions["ZERO"].Quantity, result.Positions["ZERO"].AverageCostPerUnit));
+        Assert.Equal(expectedCash, result.CashBalance); // 18000 + 2500 + 0 = 20500.
+        _output.WriteLine($"initial={initial}; requested={string.Join(",", requested)}; AAPL={result.Positions["AAPL"].Quantity}x{result.Positions["AAPL"].AverageCostPerUnit}; ABC={result.Positions["ABC"].Quantity}x{result.Positions["ABC"].AverageCostPerUnit}; ZERO={result.Positions["ZERO"].Quantity}x{result.Positions["ZERO"].AverageCostPerUnit}; invested={System.Linq.Enumerable.Sum(result.Positions.Values, p => p.Quantity * p.AverageCostPerUnit)}; cash={result.CashBalance}");
+        Assert.Empty(result.History);
+        _mockProvider.Verify(p => p.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Strict_EmptyAndPredefinedOnly_NeverConsultProvider()
+    {
+        var empty = await PortfolioFactory.CreateFromProfilesStrictAsync(Array.Empty<WatchlistProfile>(), _mockProvider.Object, 90000m);
+        Assert.Same(PortfolioFactory.Empty, empty);
+        var selected = await PortfolioFactory.CreateFromProfilesStrictAsync(new[] { Profile() }, _mockProvider.Object, 90000m);
+        Assert.Equal(90000m, selected.CashBalance);
+        var predefined = await PortfolioFactory.CreateFromProfilesStrictAsync(new[] { Profile("AAPL", "msft") }, _mockProvider.Object, 90000m);
+        Assert.Equal(60000m, predefined.CashBalance);
+        _mockProvider.Verify(p => p.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Strict_RejectsPartialNullAndProviderFailure_LegacyRetainsZeroFallback()
+    {
+        var list = new[] { Profile("AAPL", "OK", "GONE") };
+        var provider = _mockProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()));
+        provider.ReturnsAsync(new Dictionary<string, decimal> { ["OK"] = 14m });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PortfolioFactory.CreateFromProfilesStrictAsync(list, _mockProvider.Object));
+        var legacy = await PortfolioFactory.CreateFromProfilesAsync(list, _mockProvider.Object, 50000m);
+        Assert.Equal(0m, legacy.Positions["GONE"].AverageCostPerUnit);
+        Assert.Equal(30600m, legacy.CashBalance);
+        provider.ReturnsAsync((IReadOnlyDictionary<string, decimal>)null!);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PortfolioFactory.CreateFromProfilesStrictAsync(list, _mockProvider.Object));
+        provider.ThrowsAsync(new TimeoutException("private-path"));
+        await Assert.ThrowsAsync<TimeoutException>(() => PortfolioFactory.CreateFromProfilesStrictAsync(list, _mockProvider.Object));
+        legacy = await PortfolioFactory.CreateFromProfilesAsync(list, _mockProvider.Object, 50000m);
+        Assert.Equal(32000m, legacy.CashBalance);
+    }
+
+    [Fact]
+    public async Task Strict_PropagatesProviderAndCallerCancellation()
+    {
+        var list = new[] { Profile("NEEDS") };
+        var provider = _mockProvider.Setup(m => m.GetLatestPricesAsync(It.IsAny<IEnumerable<string>>()));
+        provider.ThrowsAsync(new OperationCanceledException());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PortfolioFactory.CreateFromProfilesStrictAsync(list, _mockProvider.Object));
+        var gate = new TaskCompletionSource<IReadOnlyDictionary<string, decimal>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Returns(gate.Task);
+        using var cancel = new System.Threading.CancellationTokenSource();
+        var pending = PortfolioFactory.CreateFromProfilesStrictAsync(list, _mockProvider.Object, cancellationToken: cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        gate.SetResult(new Dictionary<string, decimal> { ["NEEDS"] = 1m });
     }
 
     [Fact]

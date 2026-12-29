@@ -59,10 +59,11 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         EphemeralExecutionPolicy? policy = null,
         IModelGenerationRegistry? modelRegistry = null,
         RlPortfolioSettings? portfolioSettings = null,
-        ITrainingLimitSource? limitSource = null)
+        ITrainingLimitSource? limitSource = null,
+        IOhlcQuarantineStore? quarantineStore = null)
         : this(orchestrator, resolver, settings, logger, EphemeralSandbox.Root, TimeSpan.FromSeconds(ExecutionLimits.CancelGraceSeconds),
-            SourceFoldersOf(marketData, out var folders) ? new EphemeralRlRunner(folders, resourceSettings: limitSource?.ResourceSettings) : null, policy, modelRegistry,
-            new EphemeralPortfolioRlRunner(portfolioSettings, folders), limitSource)
+            SourceFoldersOf(marketData, out var folders) ? new EphemeralRlRunner(folders, resourceSettings: limitSource?.ResourceSettings, quarantineStore: quarantineStore) : null, policy, modelRegistry,
+            new EphemeralPortfolioRlRunner(portfolioSettings, folders, quarantineStore: quarantineStore), limitSource)
     {
     }
 

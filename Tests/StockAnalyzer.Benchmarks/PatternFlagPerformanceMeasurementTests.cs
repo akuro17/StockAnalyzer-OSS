@@ -85,26 +85,29 @@ namespace StockAnalyzer.Benchmarks
         {
             CoreCandleData[] candles = CreateCandles(SeriesLength);
             var factory = new IndicatorFactory();
-            IndicatorType[] types = PatternFlagIndicatorCatalog.Rows.Select(r => r.Type).ToArray();
-            Assert.NotEmpty(types);
+            var daily = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(candles, candles, TimeFrame.D1);
+            var inputs = PatternFlagIndicatorCatalog.Rows
+                .Select(r => (r.Type, Bars: CanonicalDailyIndicatorInput<CoreCandleData>.ForIndicator(daily, r.Type)))
+                .ToArray();
+            Assert.NotEmpty(inputs);
 
-            IndicatorType single = types[0];
+            var (single, singleBars) = inputs[0];
             var (singleMs, singleBytes) = Measure(() =>
             {
-                var result = factory.Create(single)!.Calculate(candles);
+                var result = factory.Create(single)!.Calculate(singleBars);
                 Assert.True(result.IsSuccessful);
             });
             _output.WriteLine($"MEASURE one flag ({single}), {SeriesLength} bars: median {singleMs:F2} ms, {singleBytes / 1024.0:F1} KiB allocated");
 
             var (allMs, allBytes) = Measure(() =>
             {
-                foreach (IndicatorType type in types)
+                foreach (var (type, bars) in inputs)
                 {
-                    var result = factory.Create(type)!.Calculate(candles);
+                    var result = factory.Create(type)!.Calculate(bars);
                     Assert.True(result.IsSuccessful);
                 }
             });
-            _output.WriteLine($"MEASURE all {types.Length} flags, {SeriesLength} bars: median {allMs:F2} ms ({allMs / types.Length:F2} ms per flag), {allBytes / 1024.0:F1} KiB allocated");
+            _output.WriteLine($"MEASURE all {inputs.Length} flags, {SeriesLength} bars: median {allMs:F2} ms ({allMs / inputs.Length:F2} ms per flag), {allBytes / 1024.0:F1} KiB allocated");
         }
 
         [Fact]
@@ -251,6 +254,7 @@ namespace StockAnalyzer.Benchmarks
         {
             var factory = new IndicatorFactory();
             CoreCandleData[] candles = CreateCandles(SeriesLength);
+            var daily = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(candles, candles, TimeFrame.D1);
             PatternFlagSpec[] nonCandles = PatternFlagIndicatorCatalog.Rows
                 .Where(r => r.Category != CoreIndicatorCategory.CandlestickPatterns)
                 .ToArray();
@@ -258,15 +262,16 @@ namespace StockAnalyzer.Benchmarks
                 .Where(r => r.Category == CoreIndicatorCategory.CandlestickPatterns)
                 .ToArray();
 
-            Assert.Equal(20, nonCandles.Length);
+            Assert.Equal(25, nonCandles.Length);
             Assert.Equal(43, candlesAll.Length);
 
             var nonCandleResults = new List<(IndicatorType Type, double Ms, double KiB)>(nonCandles.Length);
             foreach (PatternFlagSpec spec in nonCandles)
             {
+                var bars = CanonicalDailyIndicatorInput<CoreCandleData>.ForIndicator(daily, spec.Type);
                 var (ms, bytes) = Measure(() =>
                 {
-                    var result = factory.Create(spec.Type)!.Calculate(candles);
+                    var result = factory.Create(spec.Type)!.Calculate(bars);
                     Assert.True(result.IsSuccessful);
                 });
                 double kib = bytes / 1024.0;
@@ -277,9 +282,10 @@ namespace StockAnalyzer.Benchmarks
             var candleResults = new List<(IndicatorType Type, double Ms, double KiB)>(candlesAll.Length);
             foreach (PatternFlagSpec spec in candlesAll)
             {
+                var bars = CanonicalDailyIndicatorInput<CoreCandleData>.ForIndicator(daily, spec.Type);
                 var (ms, bytes) = Measure(() =>
                 {
-                    var result = factory.Create(spec.Type)!.Calculate(candles);
+                    var result = factory.Create(spec.Type)!.Calculate(bars);
                     Assert.True(result.IsSuccessful);
                 });
                 candleResults.Add((spec.Type, ms, bytes / 1024.0));

@@ -1288,7 +1288,7 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
         // Apply live-commits the dialog's current values without closing it, so the chart must be
         // redrawn and persisted immediately -- the same steps taken below for a "Changed" close.
         var dtwSnapshot = (editTarget as StockAnalyzer.Avalonia.Drawing.Objects.DtwProjectionObject)?.CaptureSearchSettings();
-        var result = await dialogService.ShowDrawingSettingsDialogAsync(editTarget, onApply: obj =>
+        var result = await dialogService.ShowDrawingSettingsWithPreviewAsync(editTarget, onApply: obj =>
         {
             if (_chartViewModel?.Candles != null)
             {
@@ -1307,7 +1307,14 @@ public partial class DrawingObjectsViewModel : ViewModelBase, IDisposable
             SyncFromManager();
         }, coordinator: _chartViewModel?.DrawingEditCoordinator, candles: _chartViewModel?.Candles,
            transformResolver: panelIndex => _chartViewModel?.ResolvePanelTransform(panelIndex), layerService: LayerService,
-           eligibilityContext: _chartViewModel?.CreateViewportEligibilityContext());
+           eligibilityContext: _chartViewModel?.CreateViewportEligibilityContext(),
+           redrawPreview: () => _chartViewModel?.RequestRender(RenderReason.DataChanged),
+           resolveTarget: id =>
+           {
+               var live = ObjectManager?.GetObject(id);
+               if (live == null || live.GetType() != editTarget.GetType()) return null;
+               return editTarget = live;
+           });
         if (result == DrawingSettingsResult.Deleted)
         {
             var coord = _chartViewModel?.DrawingEditCoordinator;

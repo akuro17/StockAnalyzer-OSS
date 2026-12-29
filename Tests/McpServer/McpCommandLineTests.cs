@@ -394,6 +394,8 @@ public sealed class McpCommandLineTests : IDisposable
         // sa_calculate_volume_profile.rankingLimit: absent = the whole ranking (every ranked bin); a number would not state that (it needs includeRanking true, and the most it can cut is MaxVolumeProfileBins).
         var withoutNumericDefaultPairs = new HashSet<string>(StringComparer.Ordinal)
         {
+            // Legacy and explicitly bounded SSA use different lookback limits; omission has no single numeric default.
+            "sa_project_price_path.lookbackBars",
             "sa_get_portfolio_summary.limit",
             "sa_calculate_volume_profile.rankingLimit",
             $"sa_calculate_indicators.{SeriesOutputOptions.SummaryBarsArgument}",

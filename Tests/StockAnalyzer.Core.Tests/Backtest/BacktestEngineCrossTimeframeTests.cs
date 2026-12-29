@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Threading.Tasks;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Services.Backtest.Engine;
 using Xunit;
 
@@ -28,39 +28,6 @@ public class BacktestEngineCrossTimeframeTests
 
     private static CandleData WeeklyBar(int weekOffset, decimal close)
         => new(DailyStart.AddDays(weekOffset * 7), close, close, close, close, 1000);
-
-    /// <summary>Deterministic fake: "computes" an indicator by returning each candle's own Close price
-    /// unchanged. Makes the resulting indicator series trivially comparable against the input bars in
-    /// assertions, without depending on any specific real indicator's math.</summary>
-    private sealed class CloseValueIndicator : ICoreIndicator
-    {
-        public string Name => "CloseValue";
-        public IReadOnlyList<decimal?> Values { get; private set; } = Array.Empty<decimal?>();
-        public void Configure(CoreIndicatorParameterBase parameters) { }
-
-        public IIndicatorResult Calculate(IReadOnlyList<CoreCandleData> candles)
-        {
-            var values = new List<decimal?>(candles.Count);
-            foreach (CoreCandleData candle in candles) values.Add(candle.Close);
-            Values = values;
-            return IndicatorResult.Success(values);
-        }
-
-        public IIndicatorResult CalculateSeries(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
-            => IndicatorResult.Success(series);
-
-        public Task<IIndicatorResult> CalculateAsync(IReadOnlyList<CoreCandleData> candles, IExecutionContext context)
-            => Task.FromResult(Calculate(candles));
-
-        public CoreIndicatorSettings GetDefaultSettings() => new();
-    }
-
-    private sealed class FakeIndicatorFactory : IIndicatorFactory
-    {
-        public ICoreIndicator? Create(IndicatorType type, CoreIndicatorParameterBase? parameters = null) => new CloseValueIndicator();
-        public bool IsRegistered(IndicatorType type) => true;
-        public IEnumerable<IndicatorType> GetRegisteredTypes() => new[] { IndicatorType.SMA };
-    }
 
     /// <summary>Never trades; only records each bar's indicator reading so the test can assert on timing.</summary>
     private sealed class RecordingStrategy : IBacktestStrategy
@@ -97,10 +64,10 @@ public class BacktestEngineCrossTimeframeTests
         var input = new BacktestInput(dailyBars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion,
             DailyStart, DailyStart.AddDays(10), 0, 0);
 
-        var requests = new[] { new StrategyIndicatorRequest("close", IndicatorType.SMA, null) }; // Frame omitted -> null
+        var requests = new[] { new StrategyIndicatorRequest("close", IndicatorType.SMA, new CoreSmaParameter { Period = 1 }) }; // Frame omitted -> null
         var strategy = new RecordingStrategy(requests);
 
-        new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         // The regression guard: a null-Frame request is untouched by any alignment logic and must equal
         // the bar's own Close exactly, bar-for-bar, exactly as PrepareIndicators behaved before Task 2b.
@@ -115,10 +82,10 @@ public class BacktestEngineCrossTimeframeTests
         var input = new BacktestInput(dailyBars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion,
             DailyStart, DailyStart.AddDays(10), 0, 0);
 
-        var requests = new[] { new StrategyIndicatorRequest("close", IndicatorType.SMA, null, TimeFrame.D1) };
+        var requests = new[] { new StrategyIndicatorRequest("close", IndicatorType.SMA, new CoreSmaParameter { Period = 1 }, TimeFrame.D1) };
         var strategy = new RecordingStrategy(requests);
 
-        new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         Assert.Equal(new decimal?[] { 10m, 20m, 30m }, strategy.Recorded);
     }
@@ -130,11 +97,11 @@ public class BacktestEngineCrossTimeframeTests
         var input = new BacktestInput(dailyBars, "TEST", TimeFrame.D1, BacktestInput.CurrentDataVersion,
             DailyStart, DailyStart.AddDays(10), 0, 0); // AdditionalTimeframeBars omitted -> null
 
-        var requests = new[] { new StrategyIndicatorRequest("weekly-close", IndicatorType.SMA, null, TimeFrame.W1) };
+        var requests = new[] { new StrategyIndicatorRequest("weekly-close", IndicatorType.SMA, new CoreSmaParameter { Period = 1 }, TimeFrame.W1) };
         var strategy = new RecordingStrategy(requests);
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
-            () => new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy));
+            () => new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy));
 
         Assert.Contains("W1", ex.Message);
         Assert.Contains("weekly-close", ex.Message);
@@ -155,10 +122,10 @@ public class BacktestEngineCrossTimeframeTests
             DailyStart, DailyStart.AddDays(30), 0, 0,
             additionalTimeframeBars: new Dictionary<TimeFrame, ImmutableArray<CandleData>> { [TimeFrame.W1] = weeklyBars });
 
-        var requests = new[] { new StrategyIndicatorRequest("weekly-close", IndicatorType.SMA, null, TimeFrame.W1) };
+        var requests = new[] { new StrategyIndicatorRequest("weekly-close", IndicatorType.SMA, new CoreSmaParameter { Period = 1 }, TimeFrame.W1) };
         var strategy = new RecordingStrategy(requests);
 
-        new BacktestEngine(new FakeIndicatorFactory()).Run(input, MakeConfig(), strategy);
+        new BacktestEngine(IndicatorFactory.Default).Run(input, MakeConfig(), strategy);
 
         // Week 1 is still forming for its own 3 daily bars -> null (never week 1's own 111m leaking early).
         Assert.Null(strategy.Recorded[0]);

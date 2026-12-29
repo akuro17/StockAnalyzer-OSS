@@ -46,6 +46,18 @@ public interface IDialogService
         Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
         StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService)
         => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles);
+    Task<DrawingSettingsResult> ShowDrawingSettingsWithPreviewAsync(
+        StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
+        Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        IReadOnlyList<CoreCandleData>? candles,
+        Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService,
+        StockAnalyzer.Avalonia.Drawing.DrawingViewportEligibilityContext? eligibilityContext,
+        Action? redrawPreview = null,
+        Func<Guid, StockAnalyzer.Avalonia.Drawing.IChartObject?>? resolveTarget = null)
+        => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles, transformResolver, layerService, eligibilityContext);
+
     Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
         StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
         Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,

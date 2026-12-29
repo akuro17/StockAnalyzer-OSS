@@ -192,7 +192,7 @@ public sealed class FilterTickersToolTests : IDisposable
     [InlineData("""{"field":"Close","operator":"Between","value":"55","secondaryValue":"110"}""", "MSFT,NVDA")]
     [InlineData("""{"field":"Close","operator":"NotBetween","value":"55","secondaryValue":"110"}""", "AAPL")]
     [InlineData("""{"field":"Sector","operator":"In","value":"semiconductors; Energy"}""", "NVDA")]
-    [InlineData("""{"field":"Tag","operator":"NotIn","value":"AI"}""", "AAPL,NOBARS")]
+    [InlineData("""{"field":"Tag","operator":"NotIn","value":"AI"}""", "AAPL")]
     public async Task UnaryAndAffixOperators_FilterThroughTheTool(string rule, string expected)
     {
         await SeedMetadataAsync();
@@ -202,6 +202,24 @@ public sealed class FilterTickersToolTests : IDisposable
 
         Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
         Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), Symbols(McpTestSupport.Structured(response)));
+    }
+
+    [Theory]
+    [InlineData("""{"field":"Tag","operator":"NotIn","value":"AI"}""", "AAPL")]
+    [InlineData("""{"field":"Tag","operator":"NotContains","value":"AI"}""", "AAPL")]
+    [InlineData("""{"field":"Sector","operator":"==","value":""}""", "")]
+    public async Task MissingTagAndEmptyTextRules_EmitMigrationWarningAndDoNotMatchMissing(string rule, string expected)
+    {
+        await SeedMetadataAsync();
+        var dispatcher = await StartAsync();
+
+        using var response = await CallAsync(dispatcher, $$"""{"symbols":["MSFT","AAPL","NVDA","NOBARS"],"rules":[{{rule}}]}""");
+
+        Assert.False(McpTestSupport.IsError(response), McpTestSupport.Structured(response).ToString());
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), Symbols(result));
+        string warning = Assert.Single(result.GetProperty("warnings").EnumerateArray().Select(w => w.GetString()!).ToArray());
+        Assert.Contains("IsEmpty or IsNotEmpty", warning, StringComparison.Ordinal);
     }
 
     [Theory]

@@ -109,6 +109,7 @@ public sealed class PortfolioLedgerInitializerTests : IDisposable
     [InlineData("cash.parquet")]
     [InlineData("cash_balances.parquet")]
     [InlineData("external_changes.json")]
+    [InlineData("external_changes.archive.jsonl")]
     [InlineData("portfolio.swap")]
     public async Task AnyLedgerFileWithoutMarker_IsLedgerExists_AndNothingIsWritten(string ledgerFile)
     {

@@ -719,6 +719,31 @@ public static class DrawingDocumentCodec
                 throw new InvalidOperationException($"Failed to extract property '{prop.Name}' from '{type.Name}'.", ex);
             }
 
+            // An untouched distribution keeps its pre-extension V2 parameter dictionary. Omitted values restore their exact Core defaults.
+            if (obj is Objects.RangeRegimeDiagnosticCardObject card && (prop.Name, value) switch
+            {
+                (nameof(Objects.RangeRegimeDiagnosticCardObject.VisibleSections), StockAnalyzer.Core.Drawing.Values.RegimeCardSection.None) => true,
+                (nameof(Objects.RangeRegimeDiagnosticCardObject.PAdjustMethod), StockAnalyzer.Core.MathUtils.MultipleTestingMethod.Holm) => true,
+                (nameof(Objects.RangeRegimeDiagnosticCardObject.StatsPlacement), StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.InsideTop) => true,
+                (nameof(Objects.RangeRegimeDiagnosticCardObject.StatsFontColorArgb), null) => true,
+                (nameof(Objects.RangeRegimeDiagnosticCardObject.StatsBackgroundColorArgb), null) => true,
+                (nameof(Objects.RangeRegimeDiagnosticCardObject.MetricLayout), _) => StockAnalyzer.Core.Drawing.Values.CanvasMetricLayoutHelper.IsDefaultLayout(card.MetricLayout, StockAnalyzer.Core.Drawing.Values.RangeRegimeDiagnosticCardValues.CanvasCatalog),
+                _ => false
+            }) continue;
+            if (obj is DistributionRangeObject dist && (prop.Name, value) switch
+                {
+                    (nameof(DistributionRangeObject.OverlayFlags), StockAnalyzer.Core.Analysis.DistributionOverlayFlags.None) => true,
+                    (nameof(DistributionRangeObject.ShowExtendedStatistics), false) => true,
+                    (nameof(DistributionRangeObject.TrimFraction), StockAnalyzer.Core.Analysis.DistributionRangeParameters.DefaultTrimFraction) => true,
+                    (nameof(DistributionRangeObject.TailConfidence), StockAnalyzer.Core.Analysis.DistributionRangeParameters.DefaultTailConfidence) => true,
+                    (nameof(DistributionRangeObject.ReferenceLineMode), StockAnalyzer.Core.Analysis.DistributionReferenceLineMode.Zero) => true,
+                    (nameof(DistributionRangeObject.StatsPlacement), StockAnalyzer.Core.Drawing.Values.RangeStatsBoxPlacement.InsideTop) => true,
+                    (nameof(DistributionRangeObject.StatsFontColorArgb), null) => true,
+                    (nameof(DistributionRangeObject.StatsBackgroundColorArgb), null) => true,
+                    (nameof(DistributionRangeObject.MetricLayout), _) => StockAnalyzer.Core.Drawing.Values.CanvasMetricLayoutHelper.IsDefaultLayout(dist.MetricLayout, StockAnalyzer.Core.Drawing.Values.DistributionRangeValues.CanvasCatalog),
+                    _ => false
+                }) continue;
+
             // Deep clone GhostCandle collections to prevent shared mutable state (R01)
             if (value is IEnumerable<GhostCandle> candles)
             {
@@ -747,6 +772,18 @@ public static class DrawingDocumentCodec
                     }
                 }
                 value = clonedItems;
+            }
+            else if (value is IEnumerable<MetricLayoutItemRecord> metricLayoutItems)
+            {
+                var clonedMetrics = new List<MetricLayoutItemRecord>();
+                foreach (var item in metricLayoutItems)
+                {
+                    if (item != null)
+                    {
+                        clonedMetrics.Add(item.Clone());
+                    }
+                }
+                value = clonedMetrics;
             }
 
             var camelName = JsonNamingPolicy.CamelCase.ConvertName(prop.Name);
@@ -802,7 +839,13 @@ public static class DrawingDocumentCodec
             }
 
             var setter = prop.GetSetMethod(nonPublic: true)!;
-            object? converted = ConvertPropertyValue(rawValue, prop.PropertyType);
+            object? converted = instance is DistributionRangeObject && prop.Name == nameof(DistributionRangeObject.OverlayFlags)
+                ? StockAnalyzer.Core.Drawing.DrawingStoredOptions.ReadDistributionFlags(rawValue)
+                : instance is Objects.RangeRegimeDiagnosticCardObject && prop.Name == nameof(Objects.RangeRegimeDiagnosticCardObject.VisibleSections)
+                    ? StockAnalyzer.Core.Drawing.DrawingStoredOptions.ReadRegimeSections(rawValue)
+                : instance is Objects.RangeRegimeDiagnosticCardObject && prop.Name == nameof(Objects.RangeRegimeDiagnosticCardObject.PAdjustMethod)
+                    ? StockAnalyzer.Core.Drawing.DrawingStoredOptions.ReadRegimeMethod(rawValue)
+                : ConvertPropertyValue(rawValue, prop.PropertyType);
 
             // If property is List<GhostCandle>, ensure fresh instance with deep copied elements
             if (converted is IEnumerable<GhostCandle> ghostCandles)
@@ -832,6 +875,18 @@ public static class DrawingDocumentCodec
                     }
                 }
                 converted = freshList;
+            }
+            else if (converted is IEnumerable<MetricLayoutItemRecord> metricLayoutItems)
+            {
+                var freshMetrics = new List<MetricLayoutItemRecord>();
+                foreach (var item in metricLayoutItems)
+                {
+                    if (item != null)
+                    {
+                        freshMetrics.Add(item.Clone());
+                    }
+                }
+                converted = freshMetrics;
             }
 
             try
@@ -953,6 +1008,28 @@ public static class DrawingDocumentCodec
                     else if (item is JsonElement el)
                     {
                         var deserialized = JsonSerializer.Deserialize<InformationLayoutItemRecord>(el.GetRawText(), SerializerOptions);
+                        if (deserialized != null) list.Add(deserialized);
+                    }
+                }
+                return list;
+            }
+        }
+
+        // Handle List<MetricLayoutItemRecord> deep conversion
+        if (targetType == typeof(List<MetricLayoutItemRecord>))
+        {
+            if (rawValue is System.Collections.IEnumerable enumerable)
+            {
+                var list = new List<MetricLayoutItemRecord>();
+                foreach (var item in enumerable)
+                {
+                    if (item is MetricLayoutItemRecord rec)
+                    {
+                        list.Add(rec.Clone());
+                    }
+                    else if (item is JsonElement el)
+                    {
+                        var deserialized = JsonSerializer.Deserialize<MetricLayoutItemRecord>(el.GetRawText(), SerializerOptions);
                         if (deserialized != null) list.Add(deserialized);
                     }
                 }

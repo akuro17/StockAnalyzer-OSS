@@ -21,6 +21,16 @@ public enum DistributionDisplayStyle
 }
 
 /// <summary>
+/// Statistical vertical reference line displayed on vertical <c>DistributionRange</c> plots.
+/// </summary>
+public enum DistributionReferenceLineMode
+{
+    None = 0,
+    Zero = 1,
+    Mean = 2
+}
+
+/// <summary>
 /// Histogram bin-count selection rule used by <see cref="DistributionRangeCalculator"/>.
 /// </summary>
 public enum DistributionBinningRule
@@ -49,7 +59,19 @@ public enum ReferenceDistributionType
     Gamma = 9,
     Weibull = 10,
     Exponential = 11,
-    Pareto = 12
+    Pareto = 12,
+    Beta = 13,
+    Levy = 14
+}
+
+[Flags]
+public enum DistributionOverlayFlags
+{
+    None = 0,
+    RobustLocations = 1,
+    TailLines = 2,
+    ZScoreMarker = 4,
+    CdfCurve = 8
 }
 
 /// <summary>

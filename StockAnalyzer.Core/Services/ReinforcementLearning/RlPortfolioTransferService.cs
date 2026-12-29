@@ -58,15 +58,17 @@ public sealed class RlPortfolioTransferService : IRlPortfolioTransferService
     private readonly TrainingJobGate _gate;
     private readonly string? _dataRoot;
     private readonly TrainingResourceLimits _limits;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     /// <summary>Validates the settings against the frozen resource limits at construction, like <see cref="RlPortfolioService"/>.</summary>
-    public RlPortfolioTransferService(RlPortfolioSettings settings, TrainingJobGate? gate = null, string? dataRoot = null)
+    public RlPortfolioTransferService(RlPortfolioSettings settings, TrainingJobGate? gate = null, string? dataRoot = null, IOhlcQuarantineStore? quarantineStore = null)
     {
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _limits = RlTrainingValidation.FreezeLimits(continuous: true);
         _ = RlPortfolioSettingsValidator.Validate(settings, _limits);
         _gate = gate ?? new TrainingJobGate();
         _dataRoot = dataRoot;
+        _quarantineStore = quarantineStore;
     }
 
     public RlPortfolioSettings Settings { get; }
@@ -116,6 +118,16 @@ public sealed class RlPortfolioTransferService : IRlPortfolioTransferService
         var outputStore = isTemp ? new RlPortfolioArtifactStore(StockAnalyzer.Core.Execution.EphemeralSandbox.Root) : baseStore;
         // A stored panel (request.PanelId) is loaded and fully re-verified; otherwise a new one is captured, and only then is it this call's own to remove on a rejection.
         bool captured = request.PanelId is null;
+        if (captured && _quarantineStore is not null)
+        {
+            foreach (string symbol in request.Symbols)
+            {
+                if (!string.IsNullOrWhiteSpace(symbol))
+                {
+                    await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
         var panel = request.PanelId is { } stored
             ? await Task.Run(() => RlPanelSnapshot.Load(baseStore.ExistingPanelDirectory(stored), _limits, settings, request.Mode, plan, cancellationToken), cancellationToken).ConfigureAwait(false)
             : await RlPanelSnapshotFactory.PrepareAsync(request.Symbols, request.Start, request.EndExclusive, outputStore.PanelDirectory(Guid.NewGuid()),

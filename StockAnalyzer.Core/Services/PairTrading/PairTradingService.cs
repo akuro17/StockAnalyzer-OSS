@@ -57,13 +57,14 @@ public sealed class PairTradingService : IPairTradingService
     public PairTradingService(
         IPairRawBarSource rawBarSource,
         IReadOnlyMarketDataSource? marketDataSource = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _rawBarSource = rawBarSource ?? throw new ArgumentNullException(nameof(rawBarSource));
         _marketDataSource = marketDataSource;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _multivariateService = new MultivariateStatArbService(
-            new PairMarketDataLoader(_rawBarSource, _marketDataSource, _timeProvider));
+            new PairMarketDataLoader(_rawBarSource, _marketDataSource, _timeProvider, quarantineStore: quarantineStore));
     }
 
     /// <summary>

@@ -99,6 +99,10 @@ internal sealed class GetModelAttentionTool : IMcpTool
 
         int requestedBars = Math.Min(_limits.MaxCandlesPerRequest, AttentionContract.MaxWindow);
         DateOnly? asOf = ToolArgs.Date(arguments, AsOfDateArgument);
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            await concreteGateway.ThrowIfQuarantinedAsync(resolvedSymbol, cancellationToken).ConfigureAwait(false);
+        }
         IReadOnlyList<CandleData> candles = asOf.HasValue
             ? await _gateway.GetCandlesUpToAsync(resolvedSymbol, modelFrame.Frame, asOf.Value, requestedBars, cancellationToken).ConfigureAwait(false)
             : await _gateway.GetCandlesAsync(resolvedSymbol, modelFrame.Frame, requestedBars, cancellationToken).ConfigureAwait(false);

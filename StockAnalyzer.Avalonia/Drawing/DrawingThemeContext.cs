@@ -1,5 +1,7 @@
+using System;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Core.Drawing.Values;
 using StockAnalyzer.Core.Theme;
 
 namespace StockAnalyzer.Avalonia.Drawing;
@@ -89,21 +91,26 @@ public static class DrawingThemeContext
 
     /// <summary>
     /// Resets the active drawing color back to the settings/theme appearance default.
-    /// Used by the Reset button in DrawingSettingsDialog.
     /// </summary>
     public static void ResetDefaultColor()
     {
+        if (TryGetConfiguredColor(out var configured)) SetDefaultColor(configured);
+    }
+
+    private static bool TryGetConfiguredColor(out SKColor configured)
+    {
         var settings = _chartSettingsManager?.Current;
-        var defColorStr = !string.IsNullOrWhiteSpace(settings?.DrawingDefaultColor)
+        var text = !string.IsNullOrWhiteSpace(settings?.DrawingDefaultColor)
             ? settings.DrawingDefaultColor
             : StockAnalyzer.Core.Models.Settings.ChartSettingsConstants.DefaultDrawingColor;
-
-        if (SKColor.TryParse(defColorStr, out var defSk))
-        {
-            DefaultSkColor = defSk;
-            DefaultColor = global::Avalonia.Media.Color.FromArgb(defSk.Alpha, defSk.Red, defSk.Green, defSk.Blue);
-        }
+        return SKColor.TryParse(text, out configured);
     }
+
+    /// <summary>Read the appearance default without changing the eyedropper or palette selection.</summary>
+    internal static global::Avalonia.Media.Color GetConfiguredDrawingColor() =>
+        TryGetConfiguredColor(out var color)
+            ? global::Avalonia.Media.Color.FromArgb(color.Alpha, color.Red, color.Green, color.Blue)
+            : DefaultColor;
 
     public static void Initialize(
         IThemeManager themeManager,
@@ -221,4 +228,98 @@ public static class DrawingThemeContext
         DrawingToolContinuationMode = settings.DrawingToolContinuationMode;
         DrawingLinkMode = settings.DrawingLinkMode;
     }
+
+    internal static SKColor GetCardBackgroundColor(uint? customArgb, byte fixedAlpha = 240)
+    {
+        if (customArgb is { } argb)
+        {
+            byte r = (byte)((argb >> 16) & 0xFF);
+            byte g = (byte)((argb >> 8) & 0xFF);
+            byte b = (byte)(argb & 0xFF);
+            return new SKColor(r, g, b, fixedAlpha);
+        }
+
+        return ChartBackground.WithAlpha(fixedAlpha);
+    }
+
+    internal static SKColor ResolveCardFontColor(uint? customArgb)
+    {
+        if (customArgb is { } argb)
+        {
+            byte a = (byte)((argb >> 24) & 0xFF);
+            byte r = (byte)((argb >> 16) & 0xFF);
+            byte g = (byte)((argb >> 8) & 0xFF);
+            byte b = (byte)(argb & 0xFF);
+            return new SKColor(r, g, b, a == 0 ? (byte)255 : a);
+        }
+
+        return MainTextSkColor;
+    }
+
+    internal static SKColor ResolveCardLabelColor(uint? customFontArgb, SKColor effectiveBackground, bool hasCustomBackground)
+    {
+        if (customFontArgb.HasValue)
+        {
+            return ResolveCardFontColor(customFontArgb);
+        }
+
+        if (!hasCustomBackground)
+        {
+            return TextColor;
+        }
+
+        return IsDarkBackground(effectiveBackground)
+            ? new SKColor(226, 232, 240, 255)
+            : new SKColor(51, 65, 85, 255);
+    }
+
+    internal static SKColor ResolveCardNeutralValueColor(uint? customFontArgb, SKColor effectiveBackground, bool hasCustomBackground)
+    {
+        if (customFontArgb.HasValue)
+        {
+            return ResolveCardFontColor(customFontArgb);
+        }
+
+        if (!hasCustomBackground)
+        {
+            return MainTextSkColor;
+        }
+
+        return IsDarkBackground(effectiveBackground)
+            ? new SKColor(248, 250, 252, 255)
+            : new SKColor(15, 23, 42, 255);
+    }
+
+    internal static SKColor GetCardHairlineColor(byte alpha = 42)
+        => IsDark ? new SKColor(255, 255, 255, alpha) : new SKColor(15, 23, 42, alpha);
+
+    internal static SKColor GetMetricSeverityTextColor(MetricDisplaySeverity severity)
+        => GetMetricSeverityTextColor(severity, ChartBackground, customNeutralArgb: null, hasCustomBackground: false);
+
+    internal static SKColor GetMetricSeverityTextColor(
+        MetricDisplaySeverity severity,
+        SKColor effectiveBackground,
+        uint? customNeutralArgb = null,
+        bool hasCustomBackground = false)
+    {
+        if (severity == MetricDisplaySeverity.Neutral)
+        {
+            return ResolveCardNeutralValueColor(customNeutralArgb, effectiveBackground, hasCustomBackground);
+        }
+
+        bool darkBg = IsDarkBackground(effectiveBackground);
+
+        return severity switch
+        {
+            MetricDisplaySeverity.Alert => darkBg ? new SKColor(213, 94, 0, 255) : new SKColor(180, 70, 0, 255),
+            MetricDisplaySeverity.Caution => darkBg ? new SKColor(230, 159, 0, 255) : new SKColor(180, 83, 9, 255),
+            _ => ResolveCardNeutralValueColor(customNeutralArgb, effectiveBackground, hasCustomBackground)
+        };
+    }
+
+    private static bool IsDarkBackground(SKColor background)
+        => ((0.299 * background.Red) + (0.587 * background.Green) + (0.114 * background.Blue)) < 128.0;
+
+    internal static SKColor GetDistributionReferenceLineColor()
+        => IsDark ? new SKColor(203, 213, 225, 140) : new SKColor(71, 85, 105, 150);
 }

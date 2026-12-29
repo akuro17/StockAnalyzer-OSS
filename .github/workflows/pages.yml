@@ -1,3 +1,7 @@
+# Artifact-only documentation site build & SEO/security validation for akuro17/StockAnalyzer-OSS.
+# Auto-deployment is intentionally disabled here; the uploaded artifact (stockanalyzer-oss-docs-site)
+# is published manually/externally to https://akuro17.github.io/ while preserving existing subpaths
+# such as I-ant-I-Investigates/.
 name: Build Documentation Site (akuro17.github.io)
 
 on:
@@ -49,3 +53,14 @@ jobs:
           name: stockanalyzer-oss-docs-site
           path: ./site
           retention-days: 7
+
+      - name: Write publication summary
+        run: |
+          {
+            echo "## Documentation Site Build Summary"
+            echo "- Repository: \`${{ github.repository }}\`"
+            echo "- Commit SHA: \`${{ github.sha }}\`"
+            echo "- Event: \`${{ github.event_name }}\`"
+            echo "- Artifact: \`stockanalyzer-oss-docs-site\` (retention: 7 days)"
+            echo "- Publication Path: Artifact-only build & SEO validation; auto-deploy is disabled in \`StockAnalyzer-OSS\`. Publish manually/externally to \`https://akuro17.github.io/\` without overwriting or deleting existing subpaths (such as \`I-ant-I-Investigates/\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -81,7 +81,7 @@ public class DrawingToolSettingsVisibilityTests
         Assert.True(hidden.Count == 0, "hidden in the generic dialog: " + string.Join(", ", hidden));
     }
 
-    [Theory]
+    [AvaloniaTheory]
     [InlineData("en")]
     [InlineData("ja")]
     public void RangeAnalysisCurveAndPolygonTools_LabelAndLocaliseEveryParameter(string language)
@@ -99,6 +99,10 @@ public class DrawingToolSettingsVisibilityTests
                     {
                         problems.Add(name + ": no [DisplayName]");
                     }
+
+                    if (tool == typeof(RangeRegimeDiagnosticCardObject) &&
+                        meta.Prop.Name is nameof(RangeRegimeDiagnosticCardObject.VisibleSections) or nameof(RangeRegimeDiagnosticCardObject.PAdjustMethod))
+                        continue; // These controls are verified on their dedicated panel below.
 
                     if (!IsLocalised("Param_" + meta.Prop.Name))
                     {
@@ -120,11 +124,45 @@ public class DrawingToolSettingsVisibilityTests
             }
 
             Assert.True(problems.Count == 0, language + ": " + string.Join("; ", problems.Distinct()));
+            AssertRegimePanelLabels();
         }
         finally
         {
             LocalizationManager.Instance.Initialize("en");
         }
+    }
+
+    private static void AssertRegimePanelLabels()
+    {
+        var registry = new DrawingSettingsPanelRegistry();
+        registry.Register(new RangeRegimeDiagnosticCardSettingsPanelDefinition());
+        using var card = new RangeRegimeDiagnosticCardObject(new ChartPoint(new DateTime(2026, 1, 1), 100m), new ChartPoint(new DateTime(2026, 1, 2), 101m));
+        var dialog = new DrawingSettingsDialog(card, registry);
+        try
+        {
+            dialog.Show();
+            dialog.FindControl<ListBox>("CategoryListBox")!.SelectedIndex = 1;
+            var advanced = dialog.FindControl<Expander>("RegimeAdvancedExpander")!;
+            advanced.IsExpanded = true;
+            dialog.UpdateLayout();
+            var sections = advanced.GetVisualDescendants().OfType<CheckBox>().ToArray();
+            var keys = new[] { "RegimeNormality", "RegimeSerial", "RegimeRisk" };
+            Assert.All(keys, key => Assert.True(IsLocalised(key), key));
+            Assert.Equal(keys.Select(LocalizationManager.Instance.Get), sections.Select(c => c.Content?.ToString()));
+            Assert.All(sections, c => Assert.True(c.IsEffectivelyVisible && c.Bounds.Width > 0));
+            var method = dialog.FindControl<ComboBox>("RegimeMethodCombo")!;
+            Assert.True(method.IsEffectivelyVisible && method.Bounds.Width > 0);
+            Assert.True(IsLocalised("RegimeCorrection"));
+            Assert.Contains(advanced.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == LocalizationManager.Instance["RegimeCorrection"]);
+            Assert.Equal(new[] { "Holm", "Benjamini\u2013Yekutieli" }, method.Items.Cast<ComboBoxItem>().Select(i => i.Content?.ToString()));
+            Assert.Equal(0, method.SelectedIndex);
+            sections[0].IsChecked = sections[2].IsChecked = true;
+            method.SelectedIndex = 1;
+            dialog.FindControl<Button>("OkButton")!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(Core.Drawing.Values.RegimeCardSection.NormalityAndMean | Core.Drawing.Values.RegimeCardSection.RiskAndJumps, card.VisibleSections);
+            Assert.Equal(Core.MathUtils.MultipleTestingMethod.BenjaminiYekutieli, card.PAdjustMethod);
+        }
+        finally { dialog.Close(); }
     }
 
     [Theory]

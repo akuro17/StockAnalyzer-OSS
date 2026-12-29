@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Execution;
@@ -65,7 +66,7 @@ public sealed class McpCatalogContractTests
             string f = (await full.Dispatcher.DispatchAsync(ListRequest, CancellationToken.None))!;
             string l = (await lean.Dispatcher.DispatchAsync(ListRequest, CancellationToken.None))!;
             bool expectRender = c.Profile.Split(',').Any(profile => profile is "all" or "technical");
-            string legacyWire = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(f)), expectRender, expectExport: (c.Mask & 16) != 0);
+            string legacyWire = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(ProjectAnalysisCatalog(f, c.Format == McpResponseFormat.Dual))), expectRender, expectExport: (c.Mask & 16) != 0);
             using JsonDocument rawDirect = JsonDocument.Parse(f);
             var fd = JsonNode.Parse(f)!; var ld = JsonNode.Parse(l)!;
             JsonArray ft = fd["result"]!["tools"]!.AsArray(); JsonArray lt = ld["result"]!["tools"]!.AsArray();
@@ -194,7 +195,8 @@ public sealed class McpCatalogContractTests
             File.WriteAllText(Path.Combine(output, "identity.json"), JsonSerializer.Serialize(new { semanticDigest, searchDigest, runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, mcp = typeof(McpServerComposition).Assembly.Location, mvid = typeof(McpServerComposition).Module.ModuleVersionId }));
         }
         Assert.Equal(ExpectedSemanticDigest, semanticDigest);
-        Assert.Equal(ExpectedSearchDigest, searchDigest);
+        Assert.Equal(398, search.Count);
+        Assert.Equal(ExpectedSearchDigest, LegacySearchDigest(search));
         Assert.Equal(120, scopedSearch.Count);
         Assert.Equal(ExpectedScopedSearchDigest, Sha(scopedSearch.ToJsonString()));
     }
@@ -306,7 +308,7 @@ public sealed class McpCatalogContractTests
     {
         string temp = Path.Combine(Path.GetTempPath(), "mpd-budget-" + Guid.NewGuid().ToString("N"));
         var config = McpTestSupport.EmptyDataConfiguration(temp);
-        foreach (bool leanMode in new[] { false, true })
+        foreach (bool leanMode in new[] { true, false })
         {
             using var runtime = McpServerComposition.Create(config, new LogSink(TextWriter.Null),
                 enableExecution: (mask & 1) != 0, enableDiscussion: (mask & 2) != 0,
@@ -329,17 +331,22 @@ public sealed class McpCatalogContractTests
             else
             {
                 Assert.Equal(count, tools.GetArrayLength());
-                string legacy = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(response)), expectRender: true, expectExport: (mask & 16) != 0);
+                string legacy = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(ProjectAnalysisCatalog(response, expectOutput: true))), expectRender: true, expectExport: (mask & 16) != 0);
                 int legacyBytes = Encoding.UTF8.GetByteCount(legacy);
                 using JsonDocument legacyDocument = JsonDocument.Parse(legacy);
                 JsonElement legacyTools = legacyDocument.RootElement.GetProperty("result").GetProperty("tools");
                 Assert.Equal(count, legacyTools.GetArrayLength());
                 int legacyDescriptions = legacyTools.EnumerateArray()
                     .Sum(t => Encoding.UTF8.GetByteCount(t.GetProperty("description").GetString()!));
-                Assert.Equal(descriptions, legacyDescriptions);
+                Assert.Equal(legacyDescriptions + Encoding.UTF8.GetByteCount(", Kalman"), descriptions);
                 Assert.True(legacyBytes <= fullBytes, $"mask {mask} legacy: {legacyBytes} > {fullBytes}");
                 Assert.True(legacyDescriptions <= descriptionBytes);
-                // The current policy is deliberately applied to the unmodified server response.
+                if (Environment.GetEnvironmentVariable("MPD_MATRIX_OUTPUT") is { Length: > 0 } output)
+                {
+                    await AtomicFileWriter.WriteAllBytesAsync(Path.Combine(output, $"mask-{mask:D2}.json"), Encoding.UTF8.GetBytes(response));
+                    await AtomicFileWriter.WriteAllBytesAsync(Path.Combine(output, $"mask-{mask:D2}-counts.json"),
+                        JsonSerializer.SerializeToUtf8Bytes(new { mask, count, legacyBytes, fullBytes, legacyDescriptions, descriptionBytes }));
+                }
                 McpTestSupport.AssertDirectCatalogWithinBudget(response, tools, $"mask {mask} raw");
             }
         }
@@ -423,6 +430,135 @@ public sealed class McpCatalogContractTests
         ("atrMultiplier", "number"), ("roundingMode", "string"), ("fallbackMode", "string"), ("reversal", "integer"),
         ("initialColumn", "integer"), ("lineCount", "integer"), ("minimumMove", "number"), ("tolerance", "number"),
     ];
+
+    // Only the approved T10 price and range-statistics extensions are absent from the frozen catalog.
+    private const string PriceName = "sa_project_price_path";
+    private const string DrawingName = "sa_calculate_drawing_values";
+    private const string ModelList = "(Arima, Fft, Ssa, Hmm)";
+    private const string ExtendedModelList = "(Arima, Fft, Ssa, Hmm, Kalman)";
+
+    private static string ProjectAnalysisCatalog(string raw, bool expectOutput)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(raw);
+        int Child(int start, string name) => ReadWireObject(bytes, start).Single(p => p.Name == name).ValueStart;
+        int start = Child(Child(0, "result"), "tools");
+        var reader = new Utf8JsonReader(bytes.AsSpan(start));
+        Assert.True(reader.Read() && reader.TokenType == JsonTokenType.StartArray);
+        using var dest = new MemoryStream(bytes.Length);
+        int cursor = 0;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            int from = checked(start + (int)reader.TokenStartIndex);
+            reader.Skip();
+            int end = checked(start + (int)reader.BytesConsumed);
+            using var doc = JsonDocument.Parse(bytes.AsMemory(from, end - from));
+            string name = doc.RootElement.GetProperty("name").GetString()!;
+            if (name is not (PriceName or DrawingName)) continue;
+
+            var tool = JsonNode.Parse(doc.RootElement.GetRawText())!.AsObject();
+            Assert.Equal(doc.RootElement.GetRawText(), tool.ToJsonString()); // No accidental canonicalization.
+            var schema = tool["inputSchema"]!;
+            var props = schema["properties"]!.AsObject();
+            void RemoveBlock(string before, string after, string[] added, string signature)
+            {
+                string[] keys = props.Select(p => p.Key).ToArray();
+                Assert.Equal(new[] { before }.Concat(added).Append(after),
+                    keys.SkipWhile(k => k != before).Take(added.Length + 2));
+                string block = string.Join(",", added.Select(k => $"\"{k}\":{props[k]!.ToJsonString()}"));
+                Assert.Equal(signature, Sha(block)); // Exact schema bytes, including nested defaults and enums.
+                foreach (string key in added)
+                {
+                    Assert.DoesNotContain(schema["required"]!.AsArray(), r => r!.GetValue<string>() == key);
+                    Assert.True(props.Remove(key));
+                }
+            }
+            if (name == DrawingName)
+            {
+                RemoveBlock("points", "evaluationDates",
+                    ["regimeCardSections", "pAdjustMethod", "regimeCardPeriodsPerYear", "distributionOverlayFlags",
+                     "showExtendedStatistics", "trimFraction", "tailConfidence", "distributionReferenceDistribution",
+                     "distributionDataMode", "distributionPriceSource"],
+                    "93D525C1A5DC830A74289DD78DA936A3ED86F7B34FDE362CDDE554AA51BD0E8F");
+            }
+            else
+            {
+                RemoveBlock("ssaEmbeddingDimension", "ssaNumComponents",
+                    ["ssaDetrendMode", "ssaForecastMode", "kalmanProcessNoise", "kalmanMeasurementNoise"],
+                    "E23870CB260C0C62D40453797393137AC77C4E7D7697956331C7BF04032D12D9");
+                string description = tool["description"]!.GetValue<string>();
+                Assert.Equal(2, description.Split(ExtendedModelList, StringSplitOptions.None).Length);
+                tool["description"] = description.Replace(ExtendedModelList, ModelList, StringComparison.Ordinal);
+                var methods = props["method"]!["enum"]!.AsArray();
+                Assert.Equal(new[] { "Arima", "Fft", "Ssa", "Hmm", "Kalman" }, methods.Select(m => m!.GetValue<string>()));
+                methods.RemoveAt(methods.Count - 1);
+                var embedding = props["ssaEmbeddingDimension"]!.AsObject();
+                Assert.Equal("SSA L; >100 or either explicit mode selects bounded SSA.", embedding["description"]!.GetValue<string>());
+                Assert.Equal(256, embedding["maximum"]!.GetValue<int>());
+                embedding["description"] = "SSA lag dimension.";
+                embedding["maximum"] = 100;
+                var lookback = props["lookbackBars"]!;
+                int max = lookback["maximum"]!.GetValue<int>();
+                var expected = new JsonObject { ["type"] = "integer",
+                    ["description"] = $"Default/max {max}; bounded SSA default/max {Math.Min(max, 2500)} when either mode is supplied (even default) or requested L>100.",
+                    ["minimum"] = 1, ["maximum"] = max };
+                Assert.Equal(expected.ToJsonString(), lookback.ToJsonString());
+                props["lookbackBars"] = new JsonObject { ["type"] = "integer", ["description"] = "Stored bars loaded up to endDate.",
+                    ["default"] = max, ["minimum"] = 1, ["maximum"] = max };
+                Assert.Equal(expectOutput, tool.ContainsKey("outputSchema"));
+                if (expectOutput)
+                {
+                    Assert.Equal(new[] { "inputSchema", "outputSchema", "annotations" },
+                        tool.Select(p => p.Key).SkipWhile(k => k != "inputSchema").Take(3));
+                    Assert.Equal("B19ED1E59E0A8F3882766837181644BFA782AE07B1EF561932FE0CADFB4752C1",
+                        Sha(tool["outputSchema"]!.ToJsonString()));
+                    Assert.True(tool.Remove("outputSchema"));
+                }
+            }
+            dest.Write(bytes.AsSpan(cursor, from - cursor));
+            dest.Write(Encoding.UTF8.GetBytes(tool.ToJsonString()));
+            cursor = end;
+        }
+        dest.Write(bytes.AsSpan(cursor));
+        return Encoding.UTF8.GetString(dest.GetBuffer(), 0, checked((int)dest.Length));
+    }
+
+    // Assert the full modern answers before removing precisely the new match from each frozen search.
+    private static string LegacySearchDigest(JsonObject actual)
+    {
+        var prior = actual.DeepClone().AsObject();
+        void Match(string query, params string[] result)
+        {
+            var matches = prior[query]!.AsArray();
+            Assert.Equal(result, matches.Select(n => n!.GetValue<string>()));
+            matches.RemoveAt(matches.Count - 1);
+        }
+        Match("flag", "sa_detect_chart_patterns", "sa_analyze_multivariate_stat_arb", DrawingName);
+        Match("kalman", "sa_calculate_indicators", PriceName);
+        Match("statistics", "sa_evaluate_expressions", DrawingName);
+        return Sha(prior.ToJsonString());
+    }
+
+    [Fact]
+    public async Task AnalysisProjectionRejectsUnapprovedChangesAndPreservesOutsideBytes()
+    {
+        string temp = Path.Combine(Path.GetTempPath(), "analysis-contract-" + Guid.NewGuid().ToString("N"));
+        using var runtime = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(temp), new LogSink(TextWriter.Null));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        string raw = (await runtime.Dispatcher.DispatchAsync(ListRequest, CancellationToken.None))!;
+        string old = ProjectAnalysisCatalog(raw, true);
+        const string version = "\"jsonrpc\":\"2.0\"";
+        const string witness = version + ", \"witness\":{\"kalmanProcessNoise\":true,\"regimeCardPeriodsPerYear\":7}";
+        Assert.Equal(old.Replace(version, witness), ProjectAnalysisCatalog(raw.Replace(version, witness), true));
+        foreach (var (expected, mutated) in new[] {
+            ("Kalman Q; default 0.01.", "Kalman Q; default 1."),
+            ("periods per year.\",\"default\":252", "periods per year.\",\"default\":250"),
+            ("\"terminalGainVelocity\":", "\"unapprovedMember\":"),
+            ("\"symbol\",\"timeFrame\",\"method\"]", "\"symbol\",\"timeFrame\",\"method\",\"ssaForecastMode\"]") })
+        {
+            Assert.Contains(expected, raw);
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => ProjectAnalysisCatalog(raw.Replace(expected, mutated), true));
+        }
+    }
 
     // This transforms only the test's comparison copy. Reader offsets keep all other UTF-8 bytes
     // (including escape spelling, whitespace and property order) exactly as the server sent them.
@@ -604,17 +740,22 @@ public sealed class McpCatalogContractTests
             if (names[index] == QueryKnowledgeTool.ToolName)
             {
                 const string added = "includeReachedEntityDetails";
+                const string addedEntity = "includeEntityRegistrationDetails";
                 var input = entries[index].GetProperty("inputSchema");
-                Assert.DoesNotContain(input.GetProperty("required").EnumerateArray(), key => key.GetString() == added);
+                Assert.DoesNotContain(input.GetProperty("required").EnumerateArray(), key => key.GetString() is added or addedEntity);
                 int start = toolProperties.Single(p => p.Name == "inputSchema").ValueStart;
                 int fields = ReadWireObject(bytes, start).Single(p => p.Name == "properties").ValueStart;
                 var props = ReadWireObject(bytes, fields);
                 int i = props.FindIndex(p => p.Name == added);
-                Assert.InRange(i, 1, props.Count - 2);
+                Assert.InRange(i, 1, props.Count - 3);
                 Assert.Equal("resolveUnregisteredSymbols", props[i - 1].Name);
-                Assert.Equal("symbol", props[i + 1].Name);
-                Assert.Equal("""{"type":"boolean"}""", input.GetProperty("properties").GetProperty(added).GetRawText());
+                Assert.Equal(addedEntity, props[i + 1].Name);
+                Assert.Equal("symbol", props[i + 2].Name);
+                var schemaProps = input.GetProperty("properties");
+                Assert.Equal("""{"type":"boolean"}""", schemaProps.GetProperty(added).GetRawText());
+                Assert.Equal("""{"type":"boolean"}""", schemaProps.GetProperty(addedEntity).GetRawText());
                 AddMemberRemoval(bytes, props[i - 1], props[i], ranges);
+                AddMemberRemoval(bytes, props[i], props[i + 1], ranges);
             }
             if (names[index] is RenderToolName or ExportToolName)
             {
@@ -752,10 +893,16 @@ public sealed class McpCatalogContractTests
         string projected = ProjectLegacyChartCatalog(raw, expectRender: true, expectExport: false);
         const string detailName = "includeReachedEntityDetails";
         const string detailMember = ""","includeReachedEntityDetails":{"type":"boolean"}""";
+        const string entityDetailName = "includeEntityRegistrationDetails";
+        const string entityDetailMember = ""","includeEntityRegistrationDetails":{"type":"boolean"}""";
         Assert.Contains(detailMember, raw);
+        Assert.Contains(entityDetailMember, raw);
         Assert.DoesNotContain(detailName, projected);
+        Assert.DoesNotContain(entityDetailName, projected);
         Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => ProjectLegacyChartCatalog(
             raw.Replace(detailMember, detailMember.Replace("boolean", "integer"), StringComparison.Ordinal), true, false));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => ProjectLegacyChartCatalog(
+            raw.Replace(entityDetailMember, entityDetailMember.Replace("boolean", "integer"), StringComparison.Ordinal), true, false));
         const string envelopeKey = "\"jsonrpc\":\"2.0\"";
         const string witness = """{"description":"\u0041","chartType":"keep","parameters":{"required":[]}}""";
         string marker = envelopeKey + ", \"witness\": " + witness;
@@ -782,10 +929,13 @@ public sealed class McpCatalogContractTests
             + left3 + "," + right3 + raw[(seriesComma + 1)..];
         string expectedSpaced = raw[..typeComma] + left1 + right1 + left2 + right2 + left3 + "," + right3
             + raw[(seriesComma + 1)..];
-        // The expected string above removed chart fields only. LC05's distinct, compact
-        // knowledge property must also be absent in the expected legacy wire.
+        // The expected string above removed chart fields only. The distinct, compact
+        // knowledge properties must also be absent in the expected legacy wire.
         Assert.Equal(1, expectedSpaced.Split(detailMember, StringSplitOptions.None).Length - 1);
-        Assert.Equal(expectedSpaced.Replace(detailMember, string.Empty, StringComparison.Ordinal), ProjectLegacyChartCatalog(spaced, expectRender: true, expectExport: false));
+        Assert.Equal(1, expectedSpaced.Split(entityDetailMember, StringSplitOptions.None).Length - 1);
+        Assert.Equal(
+            expectedSpaced.Replace(detailMember, string.Empty, StringComparison.Ordinal).Replace(entityDetailMember, string.Empty, StringComparison.Ordinal),
+            ProjectLegacyChartCatalog(spaced, expectRender: true, expectExport: false));
 
         Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => ProjectLegacyChartCatalog(raw, expectRender: true, expectExport: true));
         Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => ProjectLegacyChartCatalog(raw, expectRender: false, expectExport: false));

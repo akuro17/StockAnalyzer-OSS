@@ -93,7 +93,7 @@ public static class FilterRuleExtendedEvaluator
 
     private static bool EvaluateList(object? value, FilterRule rule, FilterFieldKind kind, string canonical)
     {
-        if (rule.IsCompareToField)
+        if (rule.IsCompareToField || FilterRuleEvaluator.IsMissingValue(value))
         {
             return false;
         }
@@ -107,18 +107,11 @@ public static class FilterRuleExtendedEvaluator
         bool matched;
         if (kind == FilterFieldKind.Tag)
         {
-            // Tag comes first: a missing Tag is an empty tag list, so NotIn holds for it.
             string tags = FilterRuleEvaluator.ToFilterText(value);
             matched = candidates.Any(candidate => TagMatcher.Contains(tags, candidate));
         }
         else
         {
-            // Any other missing value satisfies neither operator.
-            if (value is null || IsNonFinite(value))
-            {
-                return false;
-            }
-
             string text = FilterRuleEvaluator.ToFilterText(value);
             matched = candidates.Any(candidate => string.Equals(text, candidate, StringComparison.OrdinalIgnoreCase));
         }
@@ -128,14 +121,21 @@ public static class FilterRuleExtendedEvaluator
 
     private static bool EvaluateAffix(IFilterableSymbol item, object? value, FilterRule rule, FilterFieldKind kind, string canonical)
     {
-        if (value is null || IsNonFinite(value))
+        if (FilterRuleEvaluator.IsMissingValue(value))
         {
             return false;
         }
 
-        string? pattern = rule.IsCompareToField
-            ? (FilterRuleEvaluator.GetPropertyValue(item, rule.Value) is { } target ? FilterRuleEvaluator.ToFilterText(target) : null)
-            : rule.Value;
+        string? pattern;
+        if (rule.IsCompareToField)
+        {
+            object? target = FilterRuleEvaluator.GetPropertyValue(item, rule.Value);
+            pattern = FilterRuleEvaluator.IsMissingValue(target) ? null : FilterRuleEvaluator.ToFilterText(target);
+        }
+        else
+        {
+            pattern = rule.Value;
+        }
         if (string.IsNullOrWhiteSpace(pattern))
         {
             return false;

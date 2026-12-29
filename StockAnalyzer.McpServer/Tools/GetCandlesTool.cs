@@ -25,13 +25,15 @@ internal sealed class GetCandlesTool : IMcpTool
     private static readonly string[] CandleColumns = { "timestamp", "open", "high", "low", "close", "volume" };
 
     private readonly CandleWindowLoader _loader;
+    private readonly IReadOnlyStockAnalyzerGateway _gateway;
     private readonly SymbolResolver _symbols;
     private readonly McpLimits _limits;
     private readonly bool _compactDefaults;
 
     public GetCandlesTool(IReadOnlyStockAnalyzerGateway gateway, SymbolResolver symbols, McpLimits limits, bool compactDefaults = false)
     {
-        _loader = new CandleWindowLoader(gateway);
+        _gateway = gateway;
+        _loader = new CandleWindowLoader(gateway, allowQuarantined: true);
         _symbols = symbols;
         _limits = limits;
         _compactDefaults = compactDefaults;
@@ -209,6 +211,29 @@ internal sealed class GetCandlesTool : IMcpTool
             && loaded.Count >= loadCount
             && DateOnly.FromDateTime(loaded[0].Timestamp) > start;
 
+        var warnings = new List<string>();
+        if (isOffList)
+        {
+            warnings.Add(SymbolResolver.OffListWarning(new[] { symbol }));
+        }
+
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            OhlcQuarantineStatus quarantineStatus = await concreteGateway.EvaluateQuarantineAsync(symbol, cancellationToken).ConfigureAwait(false);
+            if (quarantineStatus.IsQuarantined && quarantineStatus.Entry is { } entry)
+            {
+                warnings.Add(
+                    $"{OhlcQuarantinedSymbolException.ReasonCode}: Symbol '{entry.Symbol}' is quarantined due to invalid stored OHLCV bars (invalid={entry.InvalidBarCount}, nonMonotonic={entry.NonMonotonicBarCount}, first={entry.FirstInvalidDate ?? "unknown"}). Re-fetch before evaluation or trading.");
+            }
+        }
+
+        CandleInvariant.CandleSeriesDiagnostics windowDiag = CandleInvariant.DiagnoseSeries(symbol, selected);
+        if (windowDiag.HasIssues && warnings.All(w => !w.StartsWith(OhlcQuarantinedSymbolException.ReasonCode, StringComparison.Ordinal)))
+        {
+            warnings.Add(
+                $"OHLCV warning: returned window for '{symbol}' contains {windowDiag.InvalidBarCount} invalid bar(s) and {windowDiag.NonMonotonicBarCount} non-monotonic timestamp(s) (first at {windowDiag.FirstInvalidTimestamp:yyyy-MM-dd}).");
+        }
+
         return ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
@@ -279,9 +304,9 @@ internal sealed class GetCandlesTool : IMcpTool
                 writer.WriteEndArray();
             }
 
-            if (isOffList)
+            if (warnings.Count > 0)
             {
-                ToolJson.WriteStringArray(writer, "warnings", new[] { SymbolResolver.OffListWarning(new[] { symbol }) });
+                ToolJson.WriteStringArray(writer, "warnings", warnings);
             }
 
             writer.WriteEndObject();

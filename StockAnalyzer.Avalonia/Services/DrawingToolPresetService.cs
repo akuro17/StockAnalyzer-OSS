@@ -110,6 +110,10 @@ public sealed class DrawingToolPresetService : IDrawingToolPresetService
                     }
                     val = clonedList;
                 }
+                else if (val is IReadOnlyList<StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord> metricList)
+                {
+                    val = StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord.CloneList(metricList);
+                }
                 prop.SetValue(target, val);
             }
             catch

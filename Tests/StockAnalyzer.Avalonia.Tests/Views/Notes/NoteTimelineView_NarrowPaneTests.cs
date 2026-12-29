@@ -94,6 +94,22 @@ public sealed class NoteTimelineView_NarrowPaneTests(ITestOutputHelper output)
             $"child={child.Name} origin={top}, bounds={child.Bounds}; viewport={viewport.Bounds}");
     }
 
+    private static double Horizontal(Thickness value) => value.Left + value.Right;
+
+    private static double RequiredRowWidth(params Button[] row)
+    {
+        var frame = row[0].GetVisualAncestors().OfType<Border>().First();
+        double cell = row.Max(button =>
+        {
+            var face = new Typeface(button.FontFamily, button.FontStyle, button.FontWeight, button.FontStretch);
+            var label = new FormattedText(Assert.IsType<string>(button.Content), CultureInfo.CurrentUICulture,
+                button.FlowDirection, face, button.FontSize, Brushes.Black);
+            return Horizontal(button.Margin) + Math.Max(button.MinWidth,
+                label.Width + Horizontal(button.Padding) + Horizontal(button.BorderThickness));
+        });
+        return row.Length * cell + Horizontal(frame.Margin) + Horizontal(frame.Padding) + Horizontal(frame.BorderThickness);
+    }
+
     [AvaloniaFact]
     public async Task NarrowRightTabPreservesPagingSelectionDraftAndKeyboardAccessAcrossWidthChanges()
     {
@@ -181,8 +197,19 @@ public sealed class NoteTimelineView_NarrowPaneTests(ITestOutputHelper output)
                 Assert.False(panelButtons.IsEffectivelyVisible);
                 Assert.True(leftSplit.IsEffectivelyVisible);
                 Assert.True(rightSplit.IsEffectivelyVisible);
-                Assert.Equal(250, paneGrid.ColumnDefinitions[0].ActualWidth);
-                Assert.Equal(250, paneGrid.ColumnDefinitions[4].ActualWidth);
+                var actionsPane = view.FindControl<Grid>("NotesActionsPane")!;
+                double actionsMin = Horizontal(actionsPane.Margin) + Math.Max(
+                    RequiredRowWidth(view.FindControl<Button>("NewTimelineNoteButton")!),
+                    RequiredRowWidth(view.FindControl<Button>("SaveTimelineNoteButton")!, view.FindControl<Button>("CancelTimelineNoteButton")!,
+                        view.FindControl<Button>("AttachTimelineNoteButton")!));
+                double searchMin = Horizontal(right.Margin) + RequiredRowWidth(previous, next);
+                foreach (var (column, measuredMin) in new[] { (paneGrid.ColumnDefinitions[0], actionsMin), (paneGrid.ColumnDefinitions[4], searchMin) })
+                {
+                    Assert.Equal(new GridLength(250), column.Width);
+                    double expectedPixels = Math.Max(250, measuredMin) * window.RenderScaling;
+                    output.WriteLine($"Sidebar default={column.Width}, measured minimum={measuredMin}, arranged={column.ActualWidth} DIP.");
+                    Assert.InRange(column.ActualWidth * window.RenderScaling, Math.Floor(expectedPixels), Math.Ceiling(expectedPixels));
+                }
                 Assert.True(editor.IsEffectivelyVisible);
                 Assert.Same(editing, timeline.EditingNote);
                 Assert.Equal("\u307e\u3060\u4fdd\u5b58\u3057\u3066\u3044\u306a\u3044\u672c\u6587", editor.Text);

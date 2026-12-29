@@ -11,6 +11,47 @@ namespace StockAnalyzer.Core.Tests.Services;
 
 public sealed class PythonIpcBoundsTests
 {
+    [Theory]
+    [InlineData(0L, false)]
+    [InlineData(1L, true)]
+    [InlineData(268435456L, true)]
+    [InlineData(268435457L, false)]
+    public void ArrowBytes_AreIndependentOfRows(long bytes, bool valid)
+    {
+        if (valid) PythonIpcLimits.ValidateTransferSize(bytes);
+        else Assert.Throws<ArgumentOutOfRangeException>(() => PythonIpcLimits.ValidateTransferSize(bytes));
+    }
+
+    [Fact]
+    public async Task NullList_IsRejectedBeforeAdmission()
+    {
+        await using var service = new PythonService(new DummySettings());
+        await Assert.ThrowsAsync<ArgumentNullException>(() => service.SendCandlesAsync(null!));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task RequestBytes_ExcludeLfAndRejectBeforeOpeningWire(int delta)
+    {
+        var wire = new PythonIpcSafetyTests.ProtocolStream();
+        int opens = 0;
+        await using var manager = new PythonProcessManager(() => { opens++; return wire; }, new DummySettings());
+        int overhead = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { method = "ping", args = "" }).Length;
+        var arg = new string('x', PythonIpcLimits.MaxRequestBytes - overhead + delta);
+        if (delta > 0)
+        {
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => manager.SendCommandAsync("ping", arg));
+            Assert.Equal(0, opens);
+        }
+        else
+        {
+            Assert.Contains("pong", await manager.SendCommandAsync("ping", arg));
+            Assert.Equal(PythonIpcLimits.MaxRequestBytes + delta, wire.CommandBytes);
+        }
+    }
+
     private sealed class DummySettings : PythonIpcTestSettingsBase
     {
         public override string PipeName => "ipcboundsunusedpipe";

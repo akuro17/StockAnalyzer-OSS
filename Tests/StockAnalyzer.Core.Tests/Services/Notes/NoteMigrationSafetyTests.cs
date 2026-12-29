@@ -15,6 +15,7 @@ using Xunit.Abstractions;
 namespace StockAnalyzer.Core.Tests.Services.Notes;
 
 [Collection("ChildProcess")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public sealed class NoteMigrationSafetyTests
 {
     private readonly ITestOutputHelper _output;

@@ -235,6 +235,25 @@ public class MarketStructureConditionTests
 
     #endregion
 
+    [Fact]
+    public void IsMet_PreservesWarmupAndPassesTheOriginalThreshold()
+    {
+        decimal[] prices = [100, 90, 110, 80, 80, 80, 80, 80, 80, 80];
+        var bars = prices.Select((p, i) => Candle(p, p, p, p, i)).ToArray();
+        foreach (decimal threshold in new[] { -1m, 0m, 1e-28m, 5m, 10m, 10.0000000000000000000000001m, 25m, decimal.MaxValue })
+        {
+            var condition = new MarketStructureCondition(MarketStructureType.BearishCHoCH, threshold);
+            Assert.False(condition.IsMet(null!));
+            for (int n = 0; n < 10; n++)
+                Assert.False(condition.IsMet(bars[..n]));
+
+            if (threshold <= 0m)
+                Assert.Throws<ArgumentOutOfRangeException>("thresholdPercent", () => condition.IsMet(bars));
+            else
+                Assert.Equal(threshold <= 10m, condition.IsMet(bars));
+        }
+    }
+
     #region ToString
 
     [Fact]

@@ -1098,9 +1098,10 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private int _appliedCatalystPageSize;
     private DateOnly? _catalystsMonth;
     private DateOnly? _selectedCatalystDay;
-    private CatalystReadState _catalystReadState;
-
-    private enum CatalystReadState { Unknown, Confirmed, Failed, Canceled }
+    private PagedListReadState _catalystReadState;
+    private readonly HashSet<Guid> _acceptedMatchedIds = new();
+    private int? _timelineMatchedTotalCount;
+    private PagedListReadState _timelineReadState;
 
     [ObservableProperty]
     private bool _isCatalystCalendarOpen;
@@ -1147,13 +1148,19 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         }
     }
 
-    public string CatalystReadStatus => _catalystReadState switch
-    {
-        CatalystReadState.Unknown => LocalizationManager.Instance["Note_CatalystsCalendar_CountUnknown"],
-        CatalystReadState.Failed => LocalizationManager.Instance["Note_CatalystsCalendar_ReadFailed"],
-        CatalystReadState.Canceled => LocalizationManager.Instance["Note_CatalystsCalendar_ReadCanceled"],
-        _ => string.Empty,
-    };
+    /// <summary>Shared N-08 summary for Upcoming Catalysts (`PagedListSummary`).</summary>
+    public PagedListSummary UpcomingCatalystsSummary => PagedListSummary.Create(
+        _catalystReadState,
+        _upcomingCatalystsOffset,
+        UpcomingCatalysts.Count,
+        _catalystSnapshot is null ? null : _catalystSelection.Count,
+        HasNextCatalystsPage);
+
+    public string CatalystReadStatus => PagedListSummary.FormatStatusText(
+        _catalystReadState,
+        LocalizationManager.Instance["Note_CatalystsCalendar_CountUnknown"],
+        LocalizationManager.Instance["Note_CatalystsCalendar_ReadFailed"],
+        LocalizationManager.Instance["Note_CatalystsCalendar_ReadCanceled"]);
 
     private int ReadCatalystPageSize() => Math.Clamp(_notesSettingsManager.UpcomingCatalystsLimit,
         NotesSettingsConstants.MinUpcomingCatalystsLimit, NotesSettingsConstants.MaxUpcomingCatalystsLimit);
@@ -1165,13 +1172,39 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         _catalystsMonth is { } month && month < MonthStart(DateOnly.MaxValue);
     public bool CanClearCatalystDay => !_isDisposed && IsCatalystCalendarOpen && _selectedCatalystDay.HasValue;
 
-    public string UpcomingCatalystsPageCount => _catalystSnapshot switch
+    public string UpcomingCatalystsPageCount => UpcomingCatalystsSummary.FormatCountText(
+        LocalizationManager.Instance["Note_CatalystsPage_Count"],
+        LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"]);
+
+    public bool HasConfirmedTimelineSummary => _timelineReadState == PagedListReadState.Confirmed && _timelineMatchedTotalCount.HasValue;
+    public int? TimelineMatchedTotalCount => HasConfirmedTimelineSummary ? _timelineMatchedTotalCount : null;
+    public int TimelineDisplayedMatchedCount => DisplayedNotes.Count(item => _acceptedMatchedIds.Contains(item.Note.Id));
+
+    /// <summary>
+    /// Shared N-08 summary for the main timeline (<c>0 &lt;= ReturnedCount &lt;= TotalMatched</c> unconditionally
+    /// because <c>ReturnedCount</c> counts only displayed cards belonging to <see cref="_acceptedMatchedIds"/>,
+    /// excluding appended replies and deleted-parent tombstones expanded by <c>ComputeSafeRevealCount</c>).
+    /// </summary>
+    public PagedListSummary TimelineSummary => PagedListSummary.Create(
+        _timelineReadState,
+        0,
+        TimelineDisplayedMatchedCount,
+        _timelineMatchedTotalCount,
+        HasMoreVisibleNotes,
+        IsSearchTruncated);
+
+    public string TimelinePageCount => TimelineSummary.FormatCountText(
+        LocalizationManager.Instance["Note_CatalystsPage_Count"],
+        LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"]);
+
+    private void NotifyTimelineSummaryChanged()
     {
-        null => string.Empty,
-        _ when UpcomingCatalystsTotalCount == 0 => LocalizationManager.Instance["Note_CatalystsPage_EmptyCount"],
-        _ => string.Format(LocalizationManager.Instance["Note_CatalystsPage_Count"],
-            _upcomingCatalystsOffset + 1, (long)_upcomingCatalystsOffset + UpcomingCatalysts.Count, UpcomingCatalystsTotalCount),
-    };
+        OnPropertyChanged(nameof(HasConfirmedTimelineSummary));
+        OnPropertyChanged(nameof(TimelineMatchedTotalCount));
+        OnPropertyChanged(nameof(TimelineDisplayedMatchedCount));
+        OnPropertyChanged(nameof(TimelineSummary));
+        OnPropertyChanged(nameof(TimelinePageCount));
+    }
 
     [RelayCommand(CanExecute = nameof(HasPreviousCatalystsPage))]
     private void PreviousCatalystsPage()
@@ -1315,6 +1348,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         OnPropertyChanged(nameof(HasConfirmedCatalystSnapshot));
         OnPropertyChanged(nameof(UpcomingCatalystsTotalCount));
         OnPropertyChanged(nameof(UpcomingCatalystsOffset));
+        OnPropertyChanged(nameof(UpcomingCatalystsSummary));
         OnPropertyChanged(nameof(UpcomingCatalystsPageCount));
         OnPropertyChanged(nameof(HasPreviousCatalystsPage));
         OnPropertyChanged(nameof(HasNextCatalystsPage));
@@ -1332,7 +1366,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 return;
 
             _catalystSnapshot = snapshot;
-            _catalystReadState = CatalystReadState.Confirmed;
+            _catalystReadState = PagedListReadState.Confirmed;
             Interlocked.Exchange(ref _metadataAppliedRevision, metadataRevision);
         }
 
@@ -1341,7 +1375,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     }
 
     // Failure/cancellation never erase a previously accepted page or acknowledge a metadata revision.
-    private Task ReportCatalystReadIssueAsync(long generation, long metadataRevision, CatalystReadState state) =>
+    private Task ReportCatalystReadIssueAsync(long generation, long metadataRevision, PagedListReadState state) =>
         _dispatcherService.PostAsync(static args =>
         {
             var (self, gen, revision, failedState) = args;
@@ -1352,9 +1386,24 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                     return Task.CompletedTask;
                 self._catalystReadState = failedState;
             }
+            self.OnPropertyChanged(nameof(UpcomingCatalystsSummary));
             self.OnPropertyChanged(nameof(CatalystReadStatus));
             return Task.CompletedTask;
         }, (this, generation, metadataRevision, state));
+
+    private Task ReportTimelineReadIssueAsync(long generation, PagedListReadState state) =>
+        _dispatcherService.PostAsync(static args =>
+        {
+            var (self, gen, nextState) = args;
+            lock (self._refreshStateLock)
+            {
+                if (self._isDisposed || gen != self._refreshGeneration || self._timelineReadState == nextState)
+                    return Task.CompletedTask;
+                self._timelineReadState = nextState;
+            }
+            self.NotifyTimelineSummaryChanged();
+            return Task.CompletedTask;
+        }, (this, generation, state));
 
     private static CatalystSnapshot CaptureCatalysts(IEnumerable<Note> notes, DateTime today, DateOnly fromDate, long generation)
     {
@@ -1918,8 +1967,10 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     {
         OnPropertyChanged(nameof(TrashButtonToolTip));
         OnPropertyChanged(nameof(OrphanedButtonToolTip));
+        OnPropertyChanged(nameof(UpcomingCatalystsSummary));
         OnPropertyChanged(nameof(UpcomingCatalystsPageCount));
         OnPropertyChanged(nameof(CatalystReadStatus));
+        NotifyTimelineSummaryChanged();
         RenderCatalystCalendar();
     }
 
@@ -2124,19 +2175,24 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         }
         catch (OperationCanceledException)
         {
-            await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Canceled).ConfigureAwait(false);
+            await ReportCatalystReadIssueAsync(generation, metadataRevision, PagedListReadState.Canceled).ConfigureAwait(false);
+            await ReportTimelineReadIssueAsync(generation, PagedListReadState.Canceled).ConfigureAwait(false);
         }
         catch (NoteSchemaUnsupportedException ex)
         {
             _logger.LogWarning(ex, "Notes database schema is unsupported; switching to degraded read-only mode.");
             _schemaState?.MarkDegradedReadOnly(ex.Message);
+            await ReportTimelineReadIssueAsync(generation, PagedListReadState.Failed).ConfigureAwait(false);
         }
         finally
         {
             try
             {
                 if (cts.IsCancellationRequested)
-                    await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Canceled).ConfigureAwait(false);
+                {
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, PagedListReadState.Canceled).ConfigureAwait(false);
+                    await ReportTimelineReadIssueAsync(generation, PagedListReadState.Canceled).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -2182,7 +2238,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             TextMatchMode = NoteTextMatchMode.All,
             DeletionScope = NoteDeletionScope.ActiveOnly,
             SortOrder = NoteQuerySortOrder.PinnedThenNewest,
-            CountMode = NoteCountMode.None,
+            CountMode = NoteCountMode.ExactTotal,
             ContextMode = NoteContextMode.TimelineRootsWithDescendants,
             PageSize = Math.Max(1, pageSize),
             ShortKeywordScanRowLimit = NoteQueryService.DefaultShortKeywordScanRowLimit
@@ -2233,30 +2289,42 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         var isSearchTruncated = false;
         var isSearchTermsOmitted = false;
         IReadOnlyList<Note> queryThreadInputs = Array.Empty<Note>();
+        Guid[] matchedIds = Array.Empty<Guid>();
+        int? totalMatchedCount = null;
 
         if (_noteQueryService is not null)
         {
             activeQueryCriteria = BuildQueryCriteria(Math.Max(1, _notesSettingsManager.TimelinePageSize));
-            var page = await _noteQueryService.QueryPageAsync(activeQueryCriteria, ct).ConfigureAwait(false);
-            nextQueryCursor = page.NextCursor;
-            hasMoreFromQuery = page.HasMore && page.NextCursor is not null;
-            isSearchTruncated = page.IsSearchTruncated;
-            isSearchTermsOmitted = NoteQueryService.HasOmittedEffectiveSearchTerms(activeQueryCriteria.NormalizedSearchTerms);
-            var deletedReferencedNotes = await _noteQueryService.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var page = await _noteQueryService.QueryPageAsync(activeQueryCriteria, ct).ConfigureAwait(false);
+                matchedIds = page.Items.Select(static n => n.Id).ToArray();
+                totalMatchedCount = page.TotalMatchedCount;
+                nextQueryCursor = page.NextCursor;
+                hasMoreFromQuery = page.HasMore && page.NextCursor is not null;
+                isSearchTruncated = page.IsSearchTruncated;
+                isSearchTermsOmitted = NoteQueryService.HasOmittedEffectiveSearchTerms(activeQueryCriteria.NormalizedSearchTerms);
+                var deletedReferencedNotes = await _noteQueryService.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
 
-            queryThreadInputs = MergeQueryThreadInputs(page.Items, page.Descendants, deletedReferencedNotes).ToList();
-            var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
-                queryThreadInputs,
-                _notesSettingsManager.ThreadCollapseThreshold,
-                _notesSettingsManager.TailVisibleCount);
-            visible = threadedOrder.Notes;
-            collapsedCounts = threadedOrder.CollapsedReplyCountAfterNoteId;
-            tombstoneIds = threadedOrder.TombstoneNoteIds;
-            leafIds = threadedOrder.LeafNoteIds;
+                queryThreadInputs = MergeQueryThreadInputs(page.Items, page.Descendants, deletedReferencedNotes).ToList();
+                var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
+                    queryThreadInputs,
+                    _notesSettingsManager.ThreadCollapseThreshold,
+                    _notesSettingsManager.TailVisibleCount);
+                visible = threadedOrder.Notes;
+                collapsedCounts = threadedOrder.CollapsedReplyCountAfterNoteId;
+                tombstoneIds = threadedOrder.TombstoneNoteIds;
+                leafIds = threadedOrder.LeafNoteIds;
 
-            deletedNotesCount = await _noteQueryService.CountDeletedAsync(ct).ConfigureAwait(false);
-            var tags = await _noteQueryService.GetAllUsedHashtagsAsync(ct).ConfigureAwait(false);
-            availableHashtags = tags.ToList();
+                deletedNotesCount = await _noteQueryService.CountDeletedAsync(ct).ConfigureAwait(false);
+                var tags = await _noteQueryService.GetAllUsedHashtagsAsync(ct).ConfigureAwait(false);
+                availableHashtags = tags.ToList();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not NoteSchemaUnsupportedException)
+            {
+                await ReportTimelineReadIssueAsync(generation, PagedListReadState.Failed).ConfigureAwait(false);
+                throw;
+            }
 
             if (shouldRefreshMetadata)
             {
@@ -2271,7 +2339,8 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Failed).ConfigureAwait(false);
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, PagedListReadState.Failed).ConfigureAwait(false);
+                    await ReportTimelineReadIssueAsync(generation, PagedListReadState.Failed).ConfigureAwait(false);
                     throw;
                 }
             }
@@ -2280,8 +2349,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         {
             if (!_storageGate.IsAvailable)
             {
+                await ReportTimelineReadIssueAsync(generation, PagedListReadState.Failed).ConfigureAwait(false);
                 if (shouldRefreshMetadata)
-                    await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Failed).ConfigureAwait(false);
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, PagedListReadState.Failed).ConfigureAwait(false);
                 return;
             }
 
@@ -2290,14 +2360,19 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             {
                 activeNotes = await _noteRepository.GetAllActiveAsync(ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (shouldRefreshMetadata && ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                await ReportCatalystReadIssueAsync(generation, metadataRevision, CatalystReadState.Failed).ConfigureAwait(false);
+                await ReportTimelineReadIssueAsync(generation, PagedListReadState.Failed).ConfigureAwait(false);
+                if (shouldRefreshMetadata)
+                    await ReportCatalystReadIssueAsync(generation, metadataRevision, PagedListReadState.Failed).ConfigureAwait(false);
                 throw;
             }
+            var filteredNotes = NoteFilterEngine.Filter(activeNotes, FilterCriteria).ToList();
+            matchedIds = filteredNotes.Select(static n => n.Id).ToArray();
+            totalMatchedCount = filteredNotes.Count;
             var deletedReferencedNotes = await _noteRepository.GetDeletedNotesReferencedAsParentAsync(ct).ConfigureAwait(false);
             var threadedOrder = NoteThreadOrganizer.BuildThreadedDisplayOrder(
-                NoteFilterEngine.Filter(activeNotes, FilterCriteria).Concat(deletedReferencedNotes),
+                filteredNotes.Concat(deletedReferencedNotes),
                 _notesSettingsManager.ThreadCollapseThreshold,
                 _notesSettingsManager.TailVisibleCount);
             visible = threadedOrder.Notes;
@@ -2325,7 +2400,16 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             return;
         }
 
-        var quotedNotesById = await ResolveQuotedNotesAsync(visible, ct).ConfigureAwait(false);
+        Dictionary<Guid, Note> quotedNotesById;
+        try
+        {
+            quotedNotesById = await ResolveQuotedNotesAsync(visible, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await ReportTimelineReadIssueAsync(generation, PagedListReadState.Failed).ConfigureAwait(false);
+            throw;
+        }
 
         if (ct.IsCancellationRequested || _isDisposed || generation != Interlocked.Read(ref _refreshGeneration))
         {
@@ -2334,7 +2418,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
         await _dispatcherService.PostAsync(static state =>
         {
-            var (self, gen, token, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, revision, qCriteria, qCursor, qHasMore, truncated, termsOmitted, threadInputs) = state;
+            var (self, gen, token, notes, hashtags, deletedCount, orphanedCount, quotedNotes, collapsed, tombstones, leaves, upcoming, revision, qCriteria, qCursor, qHasMore, truncated, termsOmitted, threadInputs, pageMatchedIds, pageTotalMatched) = state;
             if (self._isDisposed || token.IsCancellationRequested || gen != Interlocked.Read(ref self._refreshGeneration))
             {
                 return Task.CompletedTask;
@@ -2349,6 +2433,13 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
             self._visibleNoteSource = notes;
             self._queryThreadInputs = threadInputs;
+            self._acceptedMatchedIds.Clear();
+            foreach (var id in pageMatchedIds)
+            {
+                self._acceptedMatchedIds.Add(id);
+            }
+            self._timelineMatchedTotalCount = pageTotalMatched;
+            self._timelineReadState = PagedListReadState.Confirmed;
             self._visibleCollapsedReplyCountAfterNoteId = collapsed;
             self._visibleTombstoneNoteIds = tombstones;
             self._visibleLeafNoteIds = leaves;
@@ -2366,6 +2457,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             self.ReplaceAndDispose(self.DisplayedNotes, items);
             self.IsSearchTruncated = truncated;
             self.IsSearchTermsOmitted = termsOmitted;
+            self.NotifyTimelineSummaryChanged();
 
             if (hashtags is not null && !self.AvailableHashtags.SequenceEqual(hashtags, StringComparer.Ordinal))
             {
@@ -2377,7 +2469,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 self.TryCommitCatalystSnapshot(upcoming, revision, token);
 
             return Task.CompletedTask;
-        }, (Self: this, Gen: generation, Token: ct, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataRevision: metadataRevision, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery, Truncated: isSearchTruncated, TermsOmitted: isSearchTermsOmitted, ThreadInputs: queryThreadInputs)).ConfigureAwait(false);
+        }, (Self: this, Gen: generation, Token: ct, Notes: visible, Hashtags: availableHashtags, DeletedCount: deletedNotesCount, OrphanedCount: orphanedFilesCount, QuotedNotes: quotedNotesById, Collapsed: collapsedCounts, Tombstones: tombstoneIds, Leaves: leafIds, Upcoming: upcomingCatalysts, MetadataRevision: metadataRevision, QCriteria: activeQueryCriteria, QCursor: nextQueryCursor, QHasMore: hasMoreFromQuery, Truncated: isSearchTruncated, TermsOmitted: isSearchTermsOmitted, ThreadInputs: queryThreadInputs, PageMatchedIds: matchedIds, PageTotalMatched: totalMatchedCount)).ConfigureAwait(false);
     }
 
     /// <summary>Reveals the next <see cref="INotesSettingsManager.TimelinePageSize"/> notes of the most
@@ -2415,6 +2507,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                 var nextCriteria = _lastQueryCriteria with
                 {
                     Cursor = _nextQueryCursor,
+                    CountMode = NoteCountMode.None,
                     PageSize = Math.Max(1, _notesSettingsManager.TimelinePageSize)
                 };
                 var nextPage = await _noteQueryService.QueryPageAsync(nextCriteria).ConfigureAwait(false);
@@ -2423,6 +2516,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
                     return;
                 }
 
+                var nextMatchedIds = nextPage.Items.Select(static n => n.Id).ToArray();
                 var deletedReferenced = await _noteQueryService.GetDeletedNotesReferencedAsParentAsync().ConfigureAwait(false);
                 if (_isDisposed || startGeneration != Interlocked.Read(ref _refreshGeneration))
                 {
@@ -2445,12 +2539,16 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
                 await _dispatcherService.PostAsync(static state =>
                 {
-                    var (self, gen, visibleGen, inputs, pagePresentation, nextCursor, hasMore, truncated) = state;
+                    var (self, gen, visibleGen, inputs, pagePresentation, nextCursor, hasMore, truncated, pageMatchedIds) = state;
                     if (self._isDisposed || gen != Interlocked.Read(ref self._refreshGeneration) || visibleGen != self._visibleNotesGeneration)
                     {
                         return Task.CompletedTask;
                     }
 
+                    foreach (var id in pageMatchedIds)
+                    {
+                        self._acceptedMatchedIds.Add(id);
+                    }
                     self._nextQueryCursor = nextCursor;
                     self._hasMoreFromQuery = hasMore && nextCursor is not null;
                     if (pagePresentation is { } update)
@@ -2473,8 +2571,9 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
 
                     self.HasMoreVisibleNotes = self._loadedVisibleCount < self._visibleNoteSource.Count || self._hasMoreFromQuery;
                     self.IsSearchTruncated |= truncated;
+                    self.NotifyTimelineSummaryChanged();
                     return Task.CompletedTask;
-                }, (Self: this, Gen: startGeneration, VisibleGen: visibleGeneration, Inputs: threadInputs, Presentation: presentation, NextCursor: nextPage.NextCursor, HasMore: nextPage.HasMore, Truncated: nextPage.IsSearchTruncated)).ConfigureAwait(false);
+                }, (Self: this, Gen: startGeneration, VisibleGen: visibleGeneration, Inputs: threadInputs, Presentation: presentation, NextCursor: nextPage.NextCursor, HasMore: nextPage.HasMore, Truncated: nextPage.IsSearchTruncated, PageMatchedIds: nextMatchedIds)).ConfigureAwait(false);
                 return;
             }
 
@@ -2485,6 +2584,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             DisplayedNotes.AddRange(newItemsLocal);
             _loadedVisibleCount = revealCount;
             HasMoreVisibleNotes = _loadedVisibleCount < _visibleNoteSource.Count || _hasMoreFromQuery;
+            NotifyTimelineSummaryChanged();
         }
         catch (NoteSchemaUnsupportedException ex)
         {
@@ -3175,9 +3275,12 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         EditingNote = null;
         ResetDetailThreadStatus();
         _queryThreadInputs = Array.Empty<Note>();
+        _acceptedMatchedIds.Clear();
+        _timelineMatchedTotalCount = null;
+        _timelineReadState = PagedListReadState.Unknown;
         _catalystSnapshot = null;
         _catalystSelection = Array.Empty<Note>();
-        _catalystReadState = CatalystReadState.Unknown;
+        _catalystReadState = PagedListReadState.Unknown;
         _catalystsMonth = _selectedCatalystDay = null;
         _upcomingCatalystsOffset = 0;
         CatalystCalendarDays = Array.Empty<CatalystCalendarDayViewModel>();

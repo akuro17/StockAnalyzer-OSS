@@ -20,6 +20,7 @@ from pair_daily_basis_evidence import (
     prepare_unverified_evidence,
     publish_unverified_evidence,
 )
+import ohlc_quarantine
 from update_metadata import DEFAULT_METADATA_ROOT, normalize_metadata_last_updated, update_ticker_metadata
 from sync_outcome import (write_report, result_entry, add_report_arguments, load_config_tickers,
                           VERSION, RECEIPT_VERSION, INCOMPLETE, UNKNOWN, report_exit_code,
@@ -172,28 +173,37 @@ def count_invalid_bars(frame):
 
 
 def warn_invalid_bars(symbol, frame):
-    """Log warning(s) for any OHLCV invariant violation in the fetched batch only. Never drops rows or aborts writes."""
+    """Read-only diagnostic helper: log warning(s) for OHLCV invariant violations aligned with candle_invariant_contract.json.
+
+    Never drops rows or aborts writes, and MUST NOT be called from vendor/storage write paths (guarded by tests).
+    """
     if frame is None or frame.is_empty():
         return 0
     invalid_df = filter_invalid_bars(frame).sort("date")
     if invalid_df.is_empty():
         return 0
-    for row in invalid_df.head(MAX_LOGGED_INVALID_BARS).iter_rows(named=True):
+    violating_rows = []
+    for row in invalid_df.iter_rows(named=True):
+        violations = vendor_bar_violations(symbol, row)
+        if violations:
+            violating_rows.append((row, violations))
+    if not violating_rows:
+        return 0
+    for row, violations in violating_rows[:MAX_LOGGED_INVALID_BARS]:
         date_val = row["date"]
         date_str = date_val.isoformat() if hasattr(date_val, "isoformat") else str(date_val)[:10]
-        violations = check_ohlc_invariants(row)
         details = ", ".join(text for _, text in violations)
         logging.warning(
             f"{symbol}: invalid bar {date_str} "
             f"O={row['open']} H={row['high']} L={row['low']} C={row['close']} V={row['volume']} "
-            f"({details}); stored as fetched"
+            f"({details}); diagnostic read-only check"
         )
-    if invalid_df.height > MAX_LOGGED_INVALID_BARS:
-        omitted = invalid_df.height - MAX_LOGGED_INVALID_BARS
+    if len(violating_rows) > MAX_LOGGED_INVALID_BARS:
+        omitted = len(violating_rows) - MAX_LOGGED_INVALID_BARS
         logging.warning(
-            f"{symbol}: {omitted} more invalid bar(s) omitted (total {invalid_df.height} invalid bar(s) in fetched batch); stored as fetched"
+            f"{symbol}: {omitted} more invalid bar(s) omitted (total {len(violating_rows)} invalid bar(s) in diagnostic batch)"
         )
-    return invalid_df.height
+    return len(violating_rows)
 
 
 
@@ -462,9 +472,7 @@ def validate_resync_file(path, stored_dates, symbol=None):
         return problems
     invalid_ohlcv_count = count_invalid_bars(frame)
     if invalid_ohlcv_count > 0:
-        logging.warning(
-            f"Split resync OHLCV check ({path}): {invalid_ohlcv_count} invalid OHLCV bar(s) present in resynced frame; rows preserved without aborting resync."
-        )
+        problems.append(f"{invalid_ohlcv_count} invalid OHLCV bar(s) present in resynced frame")
     return problems
 
 
@@ -555,6 +563,13 @@ def prepare_ticker(provider, symbol, delay=None, start_period=5, full_history=Fa
         symbol, file_path, existing_daily_path, df_combined, action, resync_stored_dates, invocation=invocation))
 
 
+def _inspect_daily_for_quarantine(canonical_symbol, file_path):
+    """Lazily run canonical OHLCV quarantine inspection on a published daily file."""
+    import data_quality_audit
+
+    return data_quality_audit.inspect_daily_file_for_quarantine(canonical_symbol, file_path)
+
+
 def publish_ticker(provider, candidate, pair_basis_evidence=False):
     symbol, file_path = candidate.symbol, candidate.file_path
     existing_daily_path, df_combined = candidate.existing_daily_path, candidate.frame
@@ -589,6 +604,7 @@ def publish_ticker(provider, candidate, pair_basis_evidence=False):
                 logging.warning("%s: Pair basis evidence unavailable (publication failed).", symbol)
         logging.info(f"{symbol}: {action} successfully (Atomic). Total rows: {len(df_combined)}")
         remove_legacy_alias_file(existing_daily_path, file_path, logging)
+        ohlc_quarantine.reconcile_symbol(DATA_ROOT, symbol, inspect_fn=_inspect_daily_for_quarantine)
 
         # Update 52-week high/low in metadata parquet file upon time-series update
         meta_dir = os.path.abspath(os.path.join(DATA_ROOT, "..", "Metadata"))

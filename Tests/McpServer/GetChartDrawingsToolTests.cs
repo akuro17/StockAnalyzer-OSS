@@ -102,6 +102,126 @@ public sealed class GetChartDrawingsToolTests : IDisposable
         => result.GetProperty("objects").EnumerateArray().Single(o => o.GetProperty("objectId").GetGuid() == id);
 
     [Fact]
+    public async Task SavedCardLocalFlagsAndUnsupportedNumericMethod()
+    {
+        var d=await StartAsync();var card=Record("RangeRegimeDiagnosticCardObject",[Point(0,100),Point(30,105)],new(){["visibleSections"]=15,["pAdjustMethod"]=2,["periodsPerYear"]=365});
+        var line=Record("TrendLineObject",[Point(0,100),Point(30,105)],new(){["visibleSections"]="other tool"});
+        WriteDocument("Standard",card,line);
+        using var response=await CallAsync(d,",\"includeCalculatedValues\":true");var result=Result(response);
+        var saved=ObjectOf(result,card.ObjectId);Assert.Equal(31,saved.GetProperty("truncation").GetProperty("effectiveBars").GetInt32());
+        var rows=saved.GetProperty("calculatedValues");Assert.Equal(19,rows.GetArrayLength());Assert.Equal(365,rows[0].GetProperty("value").GetDecimal());
+        Assert.Contains("Holm m=4",rows[10].ToString());Assert.True(ObjectOf(result,line.ObjectId).GetProperty("valuesSupported").GetBoolean());
+    }
+
+
+    [Fact]
+    public async Task SavedMixedToolAttributesCannotRedirectOrInvalidateTheNamedCalculation()
+    {
+        var d = await StartAsync();
+        var points = new[] { Point(0,100),Point(30,105) };
+        var g = Record("RangeRegimeDiagnosticCardObject",points,new(){["visibleSections"]=7,["pAdjustMethod"]=3,["periodsPerYear"]=365});
+        var mixedG = Record("RangeRegimeDiagnosticCardObject",points,new(g.StyleAndParameters)
+        {
+            ["referenceDistribution"]="Beta",["overlayFlags"]="bad D flags",["showExtendedStatistics"]=true
+        });
+        var dist = Record("DistributionRangeObject",points,new(){["referenceDistribution"]="Beta",["showExtendedStatistics"]=true});
+        var mixedD = Record("DistributionRangeObject",points,new(dist.StyleAndParameters)
+        {
+            ["visibleSections"]="bad G flags",["pAdjustMethod"]="bad G method"
+        });
+        WriteDocument("Standard",g,mixedG,dist,mixedD);
+        using var response = await CallAsync(d,",\"includeCalculatedValues\":true");
+        var result = Result(response);
+        foreach(var pair in new[]{(g,mixedG),(dist,mixedD)})
+        {
+            var clean=ObjectOf(result,pair.Item1.ObjectId);var mixed=ObjectOf(result,pair.Item2.ObjectId);
+            Assert.True(clean.GetProperty("valuesSupported").GetBoolean());
+            Assert.True(mixed.GetProperty("valuesSupported").GetBoolean());
+            Assert.Equal(clean.GetProperty("calculatedValues").GetRawText(),mixed.GetProperty("calculatedValues").GetRawText());
+            Assert.Equal(clean.GetProperty("truncation").GetRawText(),mixed.GetProperty("truncation").GetRawText());
+        }
+        Assert.Equal(19,ObjectOf(result,g.ObjectId).GetProperty("calculatedValues").GetArrayLength());
+        Assert.Empty(Warnings(result).Where(w=>w.Contains("bad D flags")||w.Contains("bad G flags")||w.Contains("bad G method")));
+    }
+
+    [Fact]
+    public async Task SavedCardShortDefinedCagrOverflowIsNotPublished()
+    {
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory,Symbol,[1m,100000000m]);
+        var d=await StartAsync();
+        var card=Record("RangeRegimeDiagnosticCardObject",[Point(0,1),Point(1,100000000)],new(){["visibleSections"]=7,["periodsPerYear"]=4});
+        WriteDocument("Standard",card);
+        using var response=await CallAsync(d,",\"includeCalculatedValues\":true");
+        var result=Result(response);var saved=ObjectOf(result,card.ObjectId);
+        Assert.False(saved.GetProperty("valuesSupported").GetBoolean());
+        Assert.Contains(Warnings(result),w=>w.Contains("outside the decimal range"));
+    }
+
+
+    [Theory]
+    [InlineData(0)] [InlineData(-1)]
+    public async Task SavedCardCannotPublishAValidLegacyPartialPrefixAfterSortinoOverflow(int last)
+    {
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory,Symbol,[1m,10000000000000000m,last]);
+        var d=await StartAsync();
+        var points=new[] { Point(0,1),Point(2,last) };
+        var card=Record("RangeRegimeDiagnosticCardObject",points,new(){["visibleSections"]=7,["periodsPerYear"]=252});
+        var ordinary=Record("RangeRegimeDiagnosticCardObject",points,new(){["periodsPerYear"]=252});
+        WriteDocument("Standard",card,ordinary);
+        using var response=await CallAsync(d,",\"includeCalculatedValues\":true");
+        var result=Result(response);var saved=ObjectOf(result,card.ObjectId);var legacy=ObjectOf(result,ordinary.ObjectId);
+        Assert.False(saved.GetProperty("valuesSupported").GetBoolean());
+        Assert.True(!saved.TryGetProperty("calculatedValues",out var partial)||partial.GetArrayLength()==0);
+        Assert.Contains(Warnings(result),w=>w.Contains("outside the decimal range"));
+        Assert.True(legacy.GetProperty("valuesSupported").GetBoolean());
+        var rows=legacy.GetProperty("calculatedValues");
+        Assert.Equal(10,rows.GetArrayLength());Assert.Equal("RegimeSortino",rows[2].GetProperty("key").GetString());
+        Assert.True(!rows[2].TryGetProperty("value",out var sortino)||sortino.ValueKind==JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task ExtendedSavedDistribution_WritesEvaluationMetadataBesideOnlyItsOwnValues()
+    {
+        var d=await StartAsync();
+        var record=Record("DistributionRangeObject",[Point(0,100),Point(20,105)],new()
+        { ["overlayFlags"]="CdfCurve",["showExtendedStatistics"]=true,["trimFraction"]=.2m,["tailConfidence"]=.975m });
+        WriteDocument("Standard",record);
+        using var r=await CallAsync(d,",\"includeCalculatedValues\":true");
+        var node=ObjectOf(Result(r),record.ObjectId); Assert.True(node.GetProperty("valuesSupported").GetBoolean());
+        Assert.Equal(21,node.GetProperty("truncation").GetProperty("effectiveBars").GetInt32());
+        Assert.Equal(22,node.GetProperty("calculatedValues").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task StoredOverlayParsingIsRestrictedToDistributionRange()
+    {
+        var d=await StartAsync();
+        var line=Record("TrendLineObject",[Point(0,100),Point(20,105)],new(){["overlayFlags"]="unrelated"});
+        var distribution=Record("DistributionRangeObject",[Point(0,100),Point(20,105)],new(){["overlayFlags"]="unrelated",["showExtendedStatistics"]=true});
+        WriteDocument("Standard",line,distribution);
+        using var response=await CallAsync(d,",\"includeCalculatedValues\":true");
+        var result=Result(response);
+        Assert.True(ObjectOf(result,line.ObjectId).GetProperty("valuesSupported").GetBoolean());
+        Assert.NotEmpty(ObjectOf(result,line.ObjectId).GetProperty("calculatedValues").EnumerateArray());
+        Assert.False(ObjectOf(result,distribution.ObjectId).GetProperty("valuesSupported").GetBoolean());
+        Assert.Contains(Warnings(result),s=>s.Contains("Unknown distribution overlay flag"));
+    }
+
+    [Fact]
+    public async Task SavedExtendedRangeRefusesAnUnrepresentableLegacyPrefixAtomically()
+    {
+        const decimal x = 7e27m;
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory,Symbol,[-x,-x,x,x]);
+        var d=await StartAsync();
+        var record=Record("DistributionRangeObject",[Point(0,1),Point(3,1)],new(){["dataMode"]="Price",["referenceDistribution"]="None",["showExtendedStatistics"]=true});
+        WriteDocument("Standard",record);
+        using var response=await CallAsync(d,",\"includeCalculatedValues\":true");
+        var result=Result(response); var obj=ObjectOf(result,record.ObjectId);
+        Assert.False(obj.GetProperty("valuesSupported").GetBoolean());
+        Assert.Contains(Warnings(result),s=>s.Contains("outside the decimal range"));
+    }
+
+    [Fact]
     public async Task NoFile_HasNoDrawings_AndSaysSo()
     {
         var dispatcher = await StartAsync();

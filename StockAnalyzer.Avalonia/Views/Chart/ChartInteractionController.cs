@@ -1125,7 +1125,7 @@ public class ChartInteractionController
             // those only matter for a handful of specialized tools and remain a known limitation of
             // Apply from this canvas-double-click entry point; the common case (Color/Thickness/
             // generic panel settings) now updates live regardless of which entry point opened the dialog.
-            var result = await _dialogService.ShowDrawingSettingsDialogAsync(editTarget, onApply: obj =>
+            var result = await _dialogService.ShowDrawingSettingsWithPreviewAsync(editTarget, onApply: obj =>
             {
                 if (viewModel.Candles != null)
                 {
@@ -1143,7 +1143,14 @@ public class ChartInteractionController
                 viewModel.RequestRender(RenderReason.DataChanged);
             }, coordinator: viewModel.DrawingEditCoordinator, candles: viewModel.Candles,
                transformResolver: panelIndex => viewModel.ResolvePanelTransform(panelIndex) ?? transform, layerService: viewModel.LayerService,
-               eligibilityContext: viewModel.CreateViewportEligibilityContext());
+               eligibilityContext: viewModel.CreateViewportEligibilityContext(),
+               redrawPreview: () => viewModel.RequestRender(RenderReason.DataChanged),
+               resolveTarget: id =>
+               {
+                   var live = viewModel.ObjectManager.GetObject(id);
+                   if (live == null || live.GetType() != editTarget.GetType()) return null;
+                   return editTarget = live;
+               });
 
             if (result == DrawingSettingsResult.Deleted)
             {
@@ -1830,6 +1837,7 @@ public class ChartInteractionController
 
         if (isHandleDrag)
         {
+            DrawingRecalculation.BeginExtendedDrag(dragged);
             // Handle Dragging (Resize) - Apply Smart Guides or Magnet Snap in XY mode, bypass and constrain in X/Y modes
             ChartPoint chartPoint;
             if (activeMoveMode == DrawingMoveAxisMode.XY)

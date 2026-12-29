@@ -52,6 +52,11 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         });
 
         services.AddSingleton<DuckDBConnectionManager>();
+        services.AddSingleton<IOhlcQuarantineStore>(sp => new OhlcQuarantineStore(
+            sp.GetRequiredService<DuckDBConnectionManager>(),
+            sp.GetRequiredService<IOptions<MarketDataSettings>>(),
+            ReadOnlyHostStorageState,
+            sp.GetService<ILogger<OhlcQuarantineStore>>()));
         services.AddSingleton<IReadOnlyParquetConnectionPool>(sp => new ReadOnlyDuckDbConnectionPool(
             sp.GetService<ILogger<ReadOnlyDuckDbConnectionPool>>(),
             poolSize: null,
@@ -64,7 +69,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 UnavailablePythonService.Instance,
                 sp.GetRequiredService<IOptions<MarketDataSettings>>(),
                 sp.GetService<ILogger<ParquetMarketDataProvider>>(),
-                ReadOnlyHostStorageState))
+                ReadOnlyHostStorageState,
+                quarantineStore: sp.GetService<IOhlcQuarantineStore>()))
             : new EmptyReadOnlyMarketDataSource());
 
         services.AddSingleton<ISymbolLookupSnapshotProvider>(sp => new ReadOnlyMarketDataSymbolLookupSnapshotProvider(
@@ -84,7 +90,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 inner,
                 aligner,
                 sp.GetService<ILogger<SyntheticSymbolDataService>>(),
-                sp.GetRequiredService<ISymbolLookupSnapshotProvider>());
+                sp.GetRequiredService<ISymbolLookupSnapshotProvider>(),
+                sp.GetService<IOhlcQuarantineStore>());
         });
 
         // Host-linked 4-store search memory budget coordinator and read-only knowledge/search services.
@@ -192,7 +199,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetService<IReadOnlyFundamentalsSource>(),
             sp.GetService<ISplitDividendSource>(),
             sp.GetService<TimeProvider>(),
-            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>()));
+            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>(),
+            sp.GetService<IOhlcQuarantineStore>()));
 
         services.AddSingleton<IScreenerTemplateEvaluator>(sp => new ScreenerTemplateEvaluator(
             sp.GetRequiredService<IScreenerService>(),
@@ -269,7 +277,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 sp.GetRequiredService<IDataService>(),
                 sp.GetRequiredService<ITimeFrameManager>()),
             sp.GetService<IOptions<MarketDataSettings>>(),
-            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>()));
+            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>(),
+            sp.GetService<IOhlcQuarantineStore>()));
         services.AddSingleton<IChartSeriesCalculationService, ChartSeriesCalculationService>();
         services.AddSingleton<Services.Backtest.Rebalance.IRebalanceBacktestService>(sp =>
             new Services.Backtest.Rebalance.RebalanceBacktestService(
@@ -278,7 +287,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 sp.GetService<IReadOnlyMarketDataSource>(),
                 sp.GetService<IReadOnlyFundamentalsSource>(),
                 sp.GetService<ISplitDividendSource>(),
-                sp.GetService<TimeProvider>()));
+                sp.GetService<TimeProvider>(),
+                sp.GetService<IOhlcQuarantineStore>()));
 
         services.AddSingleton<IPairRawBarSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
             ? new ParquetDataService(
@@ -290,9 +300,29 @@ public static class ReadOnlyCoreServiceCollectionExtensions
         services.AddSingleton<IPairTradingService>(sp => new PairTradingService(
             sp.GetRequiredService<IPairRawBarSource>(),
             sp.GetService<IReadOnlyMarketDataSource>(),
-            sp.GetService<TimeProvider>()));
+            sp.GetService<TimeProvider>(),
+            sp.GetService<IOhlcQuarantineStore>()));
 
-        services.AddSingleton<IReadOnlyStockAnalyzerGateway, ReadOnlyStockAnalyzerGateway>();
+        services.AddSingleton<IReadOnlyStockAnalyzerGateway>(sp => new ReadOnlyStockAnalyzerGateway(
+            sp.GetRequiredService<IReadOnlyMarketDataSource>(),
+            sp.GetRequiredService<IDataService>(),
+            sp.GetRequiredService<IAnalysisPipelineService>(),
+            sp.GetRequiredService<IScreenerService>(),
+            sp.GetRequiredService<IReadOnlyTemplateSource>(),
+            sp.GetRequiredService<IScreenerTemplateEvaluator>(),
+            sp.GetRequiredService<IBacktestRunPreparationService>(),
+            sp.GetRequiredService<IBacktestEvaluationService>(),
+            sp.GetService<IChartSeriesCalculationService>(),
+            sp.GetService<IRsRatingClosesProvider>(),
+            sp.GetService<IMarketBreadthSeriesProvider>(),
+            sp.GetService<IPerformanceProfileService>(),
+            sp.GetService<IReadOnlyFundamentalsSource>(),
+            sp.GetService<ISplitDividendSource>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<IOptions<Models.Settings.CrossTickerAlignmentSettings>>(),
+            sp.GetService<IPairTradingService>(),
+            sp.GetRequiredService<IMetadataSearchSnapshotProvider>(),
+            sp.GetService<IOhlcQuarantineStore>()));
         services.AddSingleton<ITickerGroupResolver>(sp => new TickerGroupResolver(
             new Lazy<IReadOnlyStockAnalyzerGateway>(() => sp.GetRequiredService<IReadOnlyStockAnalyzerGateway>(), LazyThreadSafetyMode.ExecutionAndPublication),
             sp.GetRequiredService<IReadOnlyWorkspaceSource>()));

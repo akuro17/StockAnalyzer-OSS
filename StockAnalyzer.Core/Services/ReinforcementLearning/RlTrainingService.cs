@@ -25,12 +25,13 @@ public sealed class RlTrainingService : IRlResumableTrainingService
     private readonly TrainingJobGate _gate;
     private readonly ITrainingResourceSettings? _resourceSettings;
     private readonly string? _dataRoot;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
     internal Action<int>? OwnedWorkerStarted { get; init; }
     /// <summary>The folders the one symbol is copied from; null (every window of the application) means the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</summary>
     public RlLocalSourceFolders? LocalSourceFolders { get; init; }
     public RlTrainingService(IRlModelGenerationRegistry registry, TrainingJobGate? gate = null,
-        ITrainingResourceSettings? resourceSettings = null, string? dataRoot = null)
-    { _registry = registry; _gate = gate ?? new TrainingJobGate(); _resourceSettings = resourceSettings; _dataRoot = dataRoot; }
+        ITrainingResourceSettings? resourceSettings = null, string? dataRoot = null, IOhlcQuarantineStore? quarantineStore = null)
+    { _registry = registry; _gate = gate ?? new TrainingJobGate(); _resourceSettings = resourceSettings; _dataRoot = dataRoot; _quarantineStore = quarantineStore; }
 
     public Task<RlTrainingResult> RunAsync(RlTrainingJob job, IProgress<RlTrainingProgress>? progress = null, CancellationToken cancellationToken = default)
         => RunCoreAsync(job, false, null, CancellationToken.None, progress, cancellationToken);
@@ -60,6 +61,10 @@ public sealed class RlTrainingService : IRlResumableTrainingService
             throw new InvalidOperationException("Unavailable: owned T16 storage is required for strict continuation.");
         var activeAttempt = Stopwatch.StartNew();
         job = RlTrainingValidation.Freeze(job);
+        if (_quarantineStore is not null)
+        {
+            await _quarantineStore.ThrowIfQuarantinedAsync(job.Symbol, cancellationToken).ConfigureAwait(false);
+        }
         var limits = reviewed is null ? RlTrainingValidation.FreezeLimits(_resourceSettings?.Snapshot, job.FrozenDirectionModelId is not null)
             : RlCheckpointStore.Read<JsonElement>(Path.Combine(reviewed.RunDirectory, RlFiles.Job)).GetProperty("resource_limits").Deserialize<TrainingResourceLimits>(RlFiles.Json)!;
         var runId = reviewed?.RunId ?? Guid.NewGuid();

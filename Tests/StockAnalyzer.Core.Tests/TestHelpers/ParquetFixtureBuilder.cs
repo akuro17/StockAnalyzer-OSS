@@ -71,4 +71,28 @@ public static class ParquetFixtureBuilder
             ) TO '{fixturePath}' (FORMAT PARQUET)";
         command.ExecuteNonQuery();
     }
+
+    /// <summary>Writes a daily OHLCV parquet with explicit (Date, Open, High, Low, Close, Volume) rows without clamping or filtering invalid bars.</summary>
+    public static void SeedDailyOhlcvBars(string dir, string ticker, params (DateTime Date, decimal Open, decimal High, decimal Low, decimal Close, long Volume)[] bars)
+    {
+        Directory.CreateDirectory(dir);
+        if (bars.Length == 0)
+        {
+            throw new ArgumentException("At least one bar is required.", nameof(bars));
+        }
+
+        string fixturePath = Path.Combine(dir, $"{ticker}.parquet").Replace("\\", "/");
+        var rows = new List<string>(bars.Length);
+        foreach (var b in bars)
+        {
+            rows.Add(FormattableString.Invariant(
+                $"(DATE '{b.Date:yyyy-MM-dd}', {b.Open}::FLOAT, {b.High}::FLOAT, {b.Low}::FLOAT, {b.Close}::FLOAT, {b.Volume}::BIGINT)"));
+        }
+
+        using var connection = new DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"COPY (SELECT * FROM (VALUES {string.Join(", ", rows)}) AS t(date, open, high, low, close, volume)) TO '{fixturePath}' (FORMAT PARQUET)";
+        command.ExecuteNonQuery();
+    }
 }

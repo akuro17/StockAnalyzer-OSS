@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.ReadOnly;
@@ -258,5 +261,245 @@ public sealed class PortfolioExternalWriteBackupTests : IDisposable
 
         writer.Dispose();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.AddAsync(Deposit(100m, -1), "c"));
+    }
+
+    [Fact]
+    public async Task JournalRetention_WarnMode_LogsWarningAndKeepsAllEntriesWithoutArchive()
+    {
+        await InitializeMarkerAsync();
+        var logger = new CapturingLogger<PortfolioExternalWriteService>();
+        using var writer = new PortfolioExternalWriteService(
+            PortfoliosLocation.FromDirectory(PortfolioDir),
+            new PortfolioWriteSettings(MaxJournalEntries: 2, JournalOverflowAction: PortfolioJournalOverflowAction.Warn),
+            new StubMarketDataSource(),
+            _dbManager,
+            logger)
+        {
+            UtcNowProvider = () => FixedNowUtc,
+        };
+
+        for (int i = 0; i < 3; i++)
+        {
+            var r = await writer.AddAsync(Deposit(100m + i, -3 + i), "c");
+            Assert.Equal(PortfolioWriteStatus.Added, r.Status);
+        }
+
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning);
+        Assert.False(File.Exists(Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesArchiveFileName)));
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesFileName)));
+        Assert.Equal(3, doc.RootElement.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task JournalRetention_ArchiveMode_PreservesCumulativeOwnershipAndRetiredIds_AndExcludesArchiveFromBackups()
+    {
+        await InitializeMarkerAsync();
+        using var writer = new PortfolioExternalWriteService(
+            PortfoliosLocation.FromDirectory(PortfolioDir),
+            new PortfolioWriteSettings(MaxJournalEntries: 2, JournalOverflowAction: PortfolioJournalOverflowAction.Archive),
+            new StubMarketDataSource(),
+            _dbManager)
+        {
+            UtcNowProvider = () => FixedNowUtc,
+        };
+
+        Guid tx1 = Guid.NewGuid();
+        Guid tx2 = Guid.NewGuid();
+        Guid tx3 = Guid.NewGuid();
+
+        // tx1: add -> delete (must remain retired and AlreadyDeleted after archiving)
+        var add1 = await writer.AddAsync(new PortfolioAddRequest(
+            tx1, TransactionType.Deposit, FixedNowUtc.AddDays(-5), null, CurrencyCode.USD,
+            null, null, null, 1_000m, null, null, null, null), "c");
+        Assert.Equal(PortfolioWriteStatus.Added, add1.Status);
+        var del1 = await writer.DeleteAsync(tx1, add1.Revision!, "c");
+        Assert.Equal(PortfolioWriteStatus.Deleted, del1.Status);
+
+        // tx2: add -> update (its 'add' is archived while its latest archived op is 'update'; CreatedExternally must remain true!)
+        var add2 = await writer.AddAsync(new PortfolioAddRequest(
+            tx2, TransactionType.Deposit, FixedNowUtc.AddDays(-4), null, CurrencyCode.USD,
+            null, null, null, 500m, null, null, null, null), "c");
+        Assert.Equal(PortfolioWriteStatus.Added, add2.Status);
+        var upd2 = await writer.UpdateAsync(new PortfolioUpdateRequest(
+            tx2, add2.Revision!, null, null, null, null, null, 600m, null, null, null, null, new HashSet<string>()), "c");
+        Assert.Equal(PortfolioWriteStatus.Updated, upd2.Status);
+
+        // tx3: add -> triggers archiving of oldest entries down to MaxJournalEntries=2
+        var add3 = await writer.AddAsync(new PortfolioAddRequest(
+            tx3, TransactionType.Deposit, FixedNowUtc.AddDays(-3), null, CurrencyCode.USD,
+            null, null, null, 200m, null, null, null, null), "c");
+        Assert.Equal(PortfolioWriteStatus.Added, add3.Status);
+
+        string journalPath = Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesFileName);
+        string archivePath = Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesArchiveFileName);
+        Assert.True(File.Exists(archivePath));
+
+        using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(journalPath)))
+        {
+            Assert.Equal(2, doc.RootElement.GetProperty("entries").GetArrayLength());
+            Assert.True(doc.RootElement.TryGetProperty("highWaterSeq", out var hw));
+            Assert.True(hw.GetInt64() >= 3);
+        }
+
+        // Archive must be BOM-free UTF-8 LF JSONL and excluded from all 20-gen PortfolioBackups folders.
+        byte[] archiveBytes = await File.ReadAllBytesAsync(archivePath);
+        Assert.False(archiveBytes.Length >= 3 && archiveBytes[0] == 0xEF && archiveBytes[1] == 0xBB && archiveBytes[2] == 0xBF);
+        string[] lines = Encoding.UTF8.GetString(archiveBytes).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+
+        foreach (string backupDir in Directory.GetDirectories(BackupsDir))
+        {
+            Assert.False(File.Exists(Path.Combine(backupDir, UserPortfolioRepository.ExternalChangesArchiveFileName)));
+        }
+
+        // Verify ownership and retired-ID invariants survive pruning:
+        var reuseDeleted = await writer.AddAsync(new PortfolioAddRequest(
+            tx1, TransactionType.Deposit, FixedNowUtc.AddDays(-2), null, CurrencyCode.USD,
+            null, null, null, 1_000m, null, null, null, null), "c");
+        Assert.Equal(PortfolioWriteStatus.Conflict, reuseDeleted.Status);
+
+        var redelete = await writer.DeleteAsync(tx1, add1.Revision!, "c");
+        Assert.Equal(PortfolioWriteStatus.AlreadyDeleted, redelete.Status);
+
+        var getTx2 = await writer.GetAsync(tx2);
+        Assert.Equal(PortfolioWriteStatus.Found, getTx2.Status);
+        Assert.True(getTx2.Item!.CreatedExternally);
+
+        var repeatTx2 = await writer.AddAsync(new PortfolioAddRequest(
+            tx2, TransactionType.Deposit, FixedNowUtc.AddDays(-4), null, CurrencyCode.USD,
+            null, null, null, 600m, null, null, null, null), "c");
+        Assert.Equal(PortfolioWriteStatus.AlreadyExists, repeatTx2.Status);
+    }
+
+    [Fact]
+    public async Task JournalRetention_SoftByteLimit_SuppressesWarningAndEmptyArchiveWhenAtSingleEntry()
+    {
+        await InitializeMarkerAsync();
+        var logger = new CapturingLogger<PortfolioExternalWriteService>();
+        using var writer = new PortfolioExternalWriteService(
+            PortfoliosLocation.FromDirectory(PortfolioDir),
+            new PortfolioWriteSettings(
+                MaxJournalBytes: PortfolioJournalLimits.MinMaxJournalBytes,
+                JournalOverflowAction: PortfolioJournalOverflowAction.Archive),
+            new StubMarketDataSource(),
+            _dbManager,
+            logger)
+        {
+            UtcNowProvider = () => FixedNowUtc,
+        };
+
+        // Add enough distinct transactions so ownershipSummary alone exceeds 4096 bytes.
+        for (int i = 0; i < 60; i++)
+        {
+            var r = await writer.AddAsync(Deposit(10m + i, -65 + i), "c");
+            Assert.Equal(PortfolioWriteStatus.Added, r.Status);
+        }
+
+        string journalPath = Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesFileName);
+        string archivePath = Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesArchiveFileName);
+
+        // Next write starts with 1 entry -> WithEntry makes 2 -> prunes 1 down to 1 -> still > 4096 bytes.
+        // Because the journal was already at 1 entry and > 4096 bytes, repeated warnings must be suppressed.
+        using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(journalPath)))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("entries").GetArrayLength());
+        }
+        Assert.True(new FileInfo(journalPath).Length > PortfolioJournalLimits.MinMaxJournalBytes);
+
+        logger.Entries.Clear();
+        for (int i = 0; i < 3; i++)
+        {
+            var next = await writer.AddAsync(Deposit(99m + i, -3 + i), "c");
+            Assert.Equal(PortfolioWriteStatus.Added, next.Status);
+        }
+
+        Assert.DoesNotContain(logger.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Debug);
+
+        // Verify direct ApplyRetention on a 1-entry over-limit document also suppresses archive and warning loop.
+        var loaded = await PortfolioExternalChangeJournal.LoadAsync(journalPath, CancellationToken.None);
+        Assert.Single(loaded.Entries);
+        var outcome = PortfolioExternalChangeJournal.ApplyRetention(loaded, new PortfolioWriteSettings(
+            MaxJournalBytes: PortfolioJournalLimits.MinMaxJournalBytes,
+            JournalOverflowAction: PortfolioJournalOverflowAction.Archive),
+            priorAtMinimumOverSoftLimit: true);
+        Assert.True(outcome.ThresholdExceeded);
+        Assert.True(outcome.CannotShrinkFurther);
+        Assert.Empty(outcome.ArchivedEntries);
+        Assert.True(File.Exists(archivePath));
+    }
+
+    [Fact]
+    public async Task JournalRetention_PreSwapFailure_DoesNotDuplicateArchiveOnRetry()
+    {
+        await InitializeMarkerAsync();
+        var settings = new PortfolioWriteSettings(MaxJournalEntries: 1, JournalOverflowAction: PortfolioJournalOverflowAction.Archive);
+
+        using (var writer = new PortfolioExternalWriteService(
+            PortfoliosLocation.FromDirectory(PortfolioDir),
+            settings,
+            new StubMarketDataSource(),
+            _dbManager)
+        {
+            UtcNowProvider = () => FixedNowUtc,
+        })
+        {
+            Assert.Equal(PortfolioWriteStatus.Added, (await writer.AddAsync(Deposit(1_000m, -3), "c")).Status);
+        }
+
+        string archivePath = Path.Combine(PortfolioDir, UserPortfolioRepository.ExternalChangesArchiveFileName);
+        Assert.False(File.Exists(archivePath));
+
+        // Simulate BeforeSwapAsync fault during a write that triggers archiving.
+        using (var failingWriter = new PortfolioExternalWriteService(
+            PortfoliosLocation.FromDirectory(PortfolioDir),
+            settings,
+            new StubMarketDataSource(),
+            _dbManager)
+        {
+            UtcNowProvider = () => FixedNowUtc,
+            BeforeSwapAsync = (_, _) => throw new IOException("simulated pre-swap failure"),
+        })
+        {
+            var failed = await failingWriter.AddAsync(Deposit(500m, -2), "c");
+            Assert.Equal(PortfolioWriteStatus.Unavailable, failed.Status);
+        }
+
+        // Archive must not have been written before swap commitment.
+        Assert.False(File.Exists(archivePath));
+
+        // Retry succeeds and archives seq=1 exactly once.
+        using (var retryWriter = new PortfolioExternalWriteService(
+            PortfoliosLocation.FromDirectory(PortfolioDir),
+            settings,
+            new StubMarketDataSource(),
+            _dbManager)
+        {
+            UtcNowProvider = () => FixedNowUtc,
+        })
+        {
+            var succeeded = await retryWriter.AddAsync(Deposit(500m, -2), "c");
+            Assert.Equal(PortfolioWriteStatus.Added, succeeded.Status);
+        }
+
+        string[] lines = File.ReadAllLines(archivePath);
+        Assert.Single(lines);
+    }
+
+    [Theory]
+    [InlineData(0, null, PortfolioJournalOverflowAction.Warn, nameof(PortfolioWriteSettings.MaxJournalEntries))]
+    [InlineData(1_000_001, null, PortfolioJournalOverflowAction.Warn, nameof(PortfolioWriteSettings.MaxJournalEntries))]
+    [InlineData(null, 4095L, PortfolioJournalOverflowAction.Warn, nameof(PortfolioWriteSettings.MaxJournalBytes))]
+    [InlineData(null, 1_073_741_825L, PortfolioJournalOverflowAction.Warn, nameof(PortfolioWriteSettings.MaxJournalBytes))]
+    [InlineData(null, null, (PortfolioJournalOverflowAction)99, nameof(PortfolioWriteSettings.JournalOverflowAction))]
+    public void PortfolioJournalLimits_Validate_RejectsOutOfRangeValues(
+        int? maxEntries,
+        long? maxBytes,
+        PortfolioJournalOverflowAction action,
+        string expectedParam)
+    {
+        var settings = new PortfolioWriteSettings(false, maxEntries, maxBytes, action);
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => PortfolioJournalLimits.Validate(settings));
+        Assert.Equal(expectedParam, ex.ParamName);
     }
 }

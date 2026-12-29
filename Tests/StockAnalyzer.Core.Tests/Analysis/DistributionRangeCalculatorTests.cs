@@ -11,6 +11,8 @@ namespace StockAnalyzer.Core.Tests.Analysis;
 
 public sealed class DistributionRangeCalculatorTests
 {
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public DistributionRangeCalculatorTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
     private static readonly DateTime BaseTime = new(2026, 1, 1);
 
     private static List<CoreCandleData> MakeCandles(IReadOnlyList<decimal> closes)
@@ -22,6 +24,175 @@ public sealed class DistributionRangeCalculatorTests
             list.Add(new CoreCandleData(BaseTime.AddDays(i), c - 0.1m, c + 0.5m, c - 0.5m, c, 1000L + i));
         }
         return list;
+    }
+
+    [Fact]
+    public void Extended_PriceMomentsAndTiedCdfAreComputedOnAnIndependentScratch()
+    {
+        var bars = MakeCandles([1m, 2m, 3m, 4m]);
+        var p = new DistributionRangeParameters { DataMode = DistributionDataMode.Price, ShowExtendedStatistics = true,
+            OverlayFlags = DistributionOverlayFlags.CdfCurve };
+        var result = DistributionRangeExtendedCalculator.CalculateExtended(bars, bars[0].Timestamp, bars[^1].Timestamp, p);
+        Assert.Equal(13, result.Cells.Count);
+        Assert.Equal(1.25m, result.Cells[0].Value);
+        Assert.Equal(IndicatorCalculationHelper.ToDecimalOrNull(5d / 3), result.Cells[1].Value);
+        Assert.Equal(2.5m, result.Prefix.Median);
+        Assert.Null(result.Cells[10].Value);
+        bars = MakeCandles([1m, 2m, 1m]);
+        result = DistributionRangeExtendedCalculator.CalculateExtended(bars, bars[0].Timestamp, bars[^1].Timestamp, p);
+        Assert.Equal(128, result.Ecdf.Count);
+        Assert.Equal(new DistributionCurvePoint(1m, 2m / 3m), result.Ecdf[0]);
+        Assert.Equal(new DistributionCurvePoint(2m, 1m), result.Ecdf[^1]);
+        Assert.True(result.Cells[5].Value < 0m);
+    }
+
+    [Theory]
+    [InlineData(DateTimeKind.Utc)] [InlineData(DateTimeKind.Local)] [InlineData(DateTimeKind.Unspecified)]
+    public void ExtendedWindowMetadata_PreservesKindAndInputOrder(DateTimeKind kind)
+    {
+        var b = MakeCandles([1,2,3,4]);
+        for (int i=0;i<b.Count;i++) b[i]=b[i] with {Timestamp=DateTime.SpecifyKind(b[i].Timestamp,kind)};
+        var p = new DistributionRangeParameters {ShowExtendedStatistics=true, DataMode=DistributionDataMode.Price};
+        DistributionRangeExtendedResult Calc(IReadOnlyList<CoreCandleData>? values,DateTime a,DateTime z,DateTime? t=null) =>
+            DistributionRangeExtendedCalculator.CalculateExtended(values,a,z,p,t);
+        var e=Calc(b,b[^1].Timestamp,b[0].Timestamp,b[2].Timestamp);
+        Assert.Equal(kind,e.Window.EffectiveStartTime!.Value.Kind); Assert.Equal(kind,e.Window.EffectiveEndTime!.Value.Kind);
+        Assert.Equal(3,e.Window.RequestedBars);
+        foreach (var empty in new[] {Calc(null,b[0].Timestamp,b[^1].Timestamp),Calc([],b[0].Timestamp,b[^1].Timestamp),
+            Calc(b,b[0].Timestamp,b[^1].Timestamp,b[0].Timestamp.AddDays(-1))})
+        {Assert.Equal(0,empty.Window.Count);Assert.Null(empty.Window.EffectiveStartTime);Assert.Null(empty.Window.EffectiveEndTime);}
+        b.Reverse(); Assert.Throws<ArgumentException>(()=>Calc(b,b[0].Timestamp,b[^1].Timestamp));
+    }
+
+    [Theory]
+    [InlineData(ReferenceDistributionType.Beta)] [InlineData(ReferenceDistributionType.Levy)]
+    public void ExtendedRawFitAndEcdf_DoNotRescaleOrShift(ReferenceDistributionType type)
+    {
+        decimal[] x = [.15m,.24m,.17m,.33m,.36m,.26m,.18m,.13m,.32m,.29m,.23m,.29m];
+        var b=MakeCandles(x);
+        var p=new DistributionRangeParameters{DataMode=DistributionDataMode.Price,ShowExtendedStatistics=true,OverlayFlags=DistributionRangeParameters.OverlayMask,ReferenceDistribution=type};
+        var e=DistributionRangeExtendedCalculator.CalculateExtended(b,b[0].Timestamp,b[^1].Timestamp,p);
+        Assert.Equal(ReferenceFitStatus.Fitted,e.ReferenceStatus);
+        Assert.Equal(x.Min(),e.ReferenceCurve[0].X);Assert.Equal(x.Max(),e.ReferenceCurve[^1].X);
+        Assert.Equal(128,e.ReferenceCurve.Count);
+        for(int j=0;j<128;j++)
+        {
+            decimal grid=x.Min()+(x.Max()-x.Min())*j/127m;
+            Assert.Equal(grid,e.ReferenceCurve[j].X);
+            Assert.Equal((decimal)x.Count(v=>v<=grid)/x.Length,e.Ecdf[j].Density);
+        }
+        _output.WriteLine("FIT_ORACLE "+System.Text.Json.JsonSerializer.Serialize(new {type=type.ToString(),inputs=x,e.ReferenceCurve,e.ReferenceSummary,e.Cells,e.Ecdf}));
+    }
+
+    [Theory]
+    [InlineData(64)] [InlineData(65)] [InlineData(512)] [InlineData(513)] [InlineData(1999)] [InlineData(2000)] [InlineData(2001)]
+    public void Extended_ExactIndexSliceAndReturnCount(int n)
+    {
+        var bars = MakeWavyCandles(n);
+        if (n > 2000) bars[0] = bars[0] with { Timestamp = bars[1].Timestamp, Close = 10000m };
+        var p = new DistributionRangeParameters { ShowExtendedStatistics = true, PriceSource = PriceType.Close, IncludeKde = false };
+        var ext = DistributionRangeExtendedCalculator.CalculateExtended(bars, bars[^1].Timestamp, bars[0].Timestamp, p);
+        int effective = Math.Min(n, 2000);
+        var expected = DistributionRangeCalculator.Calculate(bars.GetRange(n - effective, effective), p);
+        Assert.Equal(n, ext.Window.RequestedBars); Assert.Equal(effective, ext.Window.Count); Assert.Equal(n > 2000, ext.Window.IsTruncated);
+        Assert.Equal(effective - 1, ext.Prefix.SampleCount); Assert.Equal(expected.Mean, ext.Prefix.Mean); Assert.Equal(expected.Bins, ext.Prefix.Bins);
+    }
+
+    [Fact]
+    public void ExtendedRankCvarUsesFloorInclusiveAndSignedLoss()
+    {
+        // 2000 decimal values use 32000 bytes inside the unmodified kernel. Raising the bar ceiling needs separately authorized pooling.
+        Assert.Equal(1499m, DslQuantAndInfoMath.EmpiricalCvar(Enumerable.Range(0, 2000).Select(i => -(decimal)i).ToArray(), .50m).Value);
+        Assert.Equal(3m, DslQuantAndInfoMath.EmpiricalCvar([-4m,-3m,-2m,-1m], .5m).Value);
+        foreach (decimal sign in new[] { -1m, 1m })
+        {
+            var closes = new decimal[5]; closes[0] = 100m;
+            decimal[] returns = sign < 0 ? [-.04m,-.03m,-.03m,-.01m] : [.01m,.02m,.02m,.04m];
+            for (int i = 0; i < returns.Length; i++) closes[i+1] = closes[i] * (1m + returns[i]);
+            var bars = MakeCandles(closes);
+            var p = new DistributionRangeParameters { DataMode = DistributionDataMode.SimpleReturn, ShowExtendedStatistics = true, TailConfidence = .5m };
+            var ext = DistributionRangeExtendedCalculator.CalculateExtended(bars, bars[0].Timestamp, bars[^1].Timestamp, p);
+            decimal quantile = sign < 0 ? -.03m : .02m;
+            Assert.Equal(-quantile, ext.Cells[10].Value);
+            Assert.Equal(quantile, -ext.Cells[10].Value);
+        }
+    }
+
+    [Fact]
+    public void Extended_SupportAndMissingLogPairsAndBudgetAreIndependentOfLegacyRows()
+    {
+        DistributionRangeExtendedResult Run(decimal[] x, DistributionDataMode mode, ReferenceDistributionType dist, int? budget = null)
+        {
+            var b = MakeCandles(x);
+            return DistributionRangeExtendedCalculator.CalculateExtended(b,b[0].Timestamp,b[^1].Timestamp,
+                new() { DataMode=mode, ReferenceDistribution=dist, ShowExtendedStatistics=true }, operationLimit:budget);
+        }
+        var one = Run([100,0,110,121], DistributionDataMode.LogReturn, ReferenceDistributionType.None);
+        Assert.Equal(1, one.Prefix.SampleCount); Assert.Equal(IndicatorCalculationHelper.ToDecimalOrNull(Math.Log(1.1)), one.Prefix.Mean);
+        Assert.Equal(DistributionStatisticState.DomainViolation, Run([1,-1,0], DistributionDataMode.LogReturn, ReferenceDistributionType.None).Cells[0].State);
+        var flatDomain = Run([0m,0m,0m,0m], DistributionDataMode.Price, ReferenceDistributionType.Beta);
+        Assert.Equal(ReferenceFitStatus.DomainViolation,flatDomain.ReferenceStatus);
+        Assert.Equal(DistributionStatisticState.DomainViolation,flatDomain.Cells[3].State);
+        Assert.Equal(DistributionStatisticState.DomainViolation,flatDomain.Cells[4].State);
+        Assert.Equal(DistributionStatisticState.FlatSeries,flatDomain.Cells[0].State);
+        var mad = Run([1,1,2], DistributionDataMode.Price, ReferenceDistributionType.None); Assert.Equal(1m, mad.Cells[8].Value); Assert.Equal(1m, mad.Cells[9].Value);
+        Assert.Equal(MathErrorCode.BudgetExceeded, Run([1,2,3,4,8], DistributionDataMode.Price, ReferenceDistributionType.None, 0).Cells[8].KernelError);
+        foreach (var x in new[] { new decimal[] {0,.2m,.4m}, new decimal[]{.1m,.3m,1m} })
+            Assert.Empty(Run(x, DistributionDataMode.Price, ReferenceDistributionType.Beta).ReferenceCurve);
+        Assert.Empty(Run([.000000000000001m,.3m,.5m], DistributionDataMode.Price, ReferenceDistributionType.Levy).ReferenceCurve);
+        Assert.Equal(128, Run([.1m,.2m,.3m,.4m], DistributionDataMode.Price, ReferenceDistributionType.Beta).ReferenceCurve.Count);
+        Assert.Equal(128, Run([1,2,3,4], DistributionDataMode.Price, ReferenceDistributionType.Levy).ReferenceCurve.Count);
+        var positive = MakeCandles([100m,101m,100m,105m,104m,109m]);
+        foreach(decimal confidence in new[]{.50m,.999m})
+        {
+            var e=DistributionRangeExtendedCalculator.CalculateExtended(positive,positive[0].Timestamp,positive[^1].Timestamp,
+                new(){ShowExtendedStatistics=true,DataMode=DistributionDataMode.SimpleReturn,TailConfidence=confidence});
+            Assert.NotNull(e.Cells[10].Value);Assert.NotNull(e.Cells[11].Value);
+        }
+        Assert.Throws<OperationCanceledException>(()=>DistributionRangeExtendedCalculator.CalculateExtended(positive,positive[0].Timestamp,positive[^1].Timestamp,
+            new(){ShowExtendedStatistics=true},cancellationToken:new System.Threading.CancellationToken(true)));
+        var negative=MakeCandles([-100m,-50m,0m,-75m,-30m]);
+        var signed=DistributionRangeExtendedCalculator.CalculateExtended(negative,negative[0].Timestamp,negative[^1].Timestamp,
+            new(){ShowExtendedStatistics=true,DataMode=DistributionDataMode.SimpleReturn});
+        Assert.Equal(3,signed.Prefix.SampleCount);Assert.Equal(-.6m,signed.LastObservation);
+        double[] skewed = [-.01,-.01,-.01,.75];
+        Assert.True(WindowMoments.TryCompute(skewed,FlatWindowRule.Returns,out var moments));
+        Assert.True(NormalityAndTailMath.TryCornishFisherValueAtRisk(in moments,.95,out _,out var cf)); Assert.True(double.IsNaN(cf));
+        var noCf = Run([100m,99m,98.01m,97.0299m,169.802325m], DistributionDataMode.SimpleReturn, ReferenceDistributionType.None);
+        Assert.Null(noCf.Cells[12].Value);
+    }
+
+    [Fact]
+    public void ExtendedRejectsMissingRequiredLegacyDispersionButAllowsOrdinaryUndefinedRows()
+    {
+        var p = new DistributionRangeParameters { DataMode = DistributionDataMode.Price, ShowExtendedStatistics = true,
+            ReferenceDistribution = ReferenceDistributionType.None };
+        const decimal x = 7e27m; // Inside the shared scalar narrowing bound; SD and IQR are outside it.
+        var bars = MakeCandles([-x, -x, x, x]);
+        var legacy = DistributionRangeCalculator.Calculate(bars, p);
+        Assert.Equal(0m, legacy.Mean); Assert.Equal(0m, legacy.Median);
+        Assert.Equal(-x, legacy.MinValue); Assert.Equal(x, legacy.MaxValue);
+        Assert.Null(legacy.StdDev); Assert.Null(legacy.Iqr);
+        _output.WriteLine($"Legacy: N={legacy.SampleCount}, mean={legacy.Mean}, SD={legacy.StdDev}, IQR={legacy.Iqr}");
+        Assert.Throws<OverflowException>(()=>DistributionRangeExtendedCalculator.CalculateExtended(bars,bars[0].Timestamp,bars[^1].Timestamp,p));
+        foreach (decimal[] input in new[] { new decimal[] { 1m }, new decimal[] { 1m, 1m }, new decimal[] { 1m, 2m }, new decimal[] { 1m, 2m, 3m } })
+        {
+            bars = MakeCandles(input);
+            var r = DistributionRangeExtendedCalculator.CalculateExtended(bars,bars[0].Timestamp,bars[^1].Timestamp,p);
+            Assert.Equal(input.Length,r.Prefix.SampleCount);
+        }
+    }
+
+    [Theory]
+    [InlineData(int.MinValue)] [InlineData(-1)] [InlineData(0)]
+    public void ExtendedNeverWrapsOrBypassesCallerBudget(int budget)
+    {
+        var bars = MakeCandles([1,2,3,4,8]);
+        var p = new DistributionRangeParameters { DataMode = DistributionDataMode.Price, ShowExtendedStatistics = true };
+        var r = DistributionRangeExtendedCalculator.CalculateExtended(bars,bars[0].Timestamp,bars[^1].Timestamp,p,operationLimit:budget);
+        _output.WriteLine($"budget={budget}: Huber={r.Cells[8]}, Biweight={r.Cells[9]}");
+        Assert.Equal(MathErrorCode.BudgetExceeded,r.Cells[8].KernelError);
+        Assert.Equal(MathErrorCode.BudgetExceeded,r.Cells[9].KernelError);
     }
 
     private static List<CoreCandleData> MakeWavyCandles(int count, decimal basePrice = 100m)

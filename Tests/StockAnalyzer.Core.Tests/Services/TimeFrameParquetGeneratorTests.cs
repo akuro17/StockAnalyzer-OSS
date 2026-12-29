@@ -467,11 +467,13 @@ public sealed class TimeFrameParquetGeneratorTests : IDisposable
     [InlineData("AAA")]
     [InlineData("^GSPC")]
     [InlineData("EURUSD=X")]
-    public async Task L10F01_NonFutures_PreservePositiveAndSignedLegacyValues(string symbol)
+    public async Task L10F01_NonFutures_RejectsInvalidBarsFailClosedAndLeavesDerivedAbsent(string symbol)
     {
+        // priority-c U1=A supersedes F1-A: non-=F symbols reject invalid daily bars fail-closed instead of dropping/clamping.
         await WriteDailyParquetAsync(symbol, new[] { Bar(2026, 1, 6, -2, -1, -3, -2, 42), Bar(2026, 1, 7, -1, 3, -4, 2, 58) });
-        Assert.Equal(0, await _generator.GenerateAsync(symbol));
-        await AssertDerivedAsync(symbol, new[] { Bar(2026, 1, 5, 2, 3, 2, 2, 58) }, new[] { Bar(2026, 1, 1, 2, 3, 2, 2, 58) });
+        Assert.Equal(1, await _generator.GenerateAsync(symbol));
+        Assert.False(File.Exists(FileFor("Weekly", symbol)));
+        Assert.False(File.Exists(FileFor("Monthly", symbol)));
     }
 
     public static IEnumerable<object[]> L10F01InvalidCases()

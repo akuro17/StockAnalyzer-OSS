@@ -1,5 +1,6 @@
 using System.Text.Json;
 using StockAnalyzer.Core.Analysis;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Drawing.Values;
 using StockAnalyzer.Core.Models;
 
@@ -57,6 +58,10 @@ public static class DrawingStoredOptions
     public const string ShowNTProjectionKey = "showNTProjection";
 
     // DistributionRange keys
+    public const string OverlayFlagsKey = "overlayFlags";
+    public const string ShowExtendedStatisticsKey = "showExtendedStatistics";
+    public const string TrimFractionKey = "trimFraction";
+    public const string TailConfidenceKey = "tailConfidence";
     public const string DataModeKey = "dataMode";
     public const string BinningRuleKey = "binningRule";
     public const string FixedBinCountKey = "fixedBinCount";
@@ -65,6 +70,7 @@ public static class DrawingStoredOptions
     public const string StudentTDegreesOfFreedomKey = "studentTDegreesOfFreedom";
     public const string GevShapeParameterKey = "gevShapeParameter";
     public const string BandwidthMultiplierKey = "bandwidthMultiplier";
+    public const string ReferenceLineModeKey = "referenceLineMode";
 
     // GarchVolatilityCone and RangeRegimeDiagnosticCard keys
     public const string ForecastBarsKey = "forecastBars";
@@ -103,8 +109,40 @@ public static class DrawingStoredOptions
     /// <summary>The channel mode of a saved parallel channel; <see cref="ChannelMode.Parallel"/> when missing.</summary>
     public static ChannelMode ReadChannelMode(IReadOnlyDictionary<string, object?> parameters) => Enumeration<ChannelMode>(parameters, ChannelModeKey) ?? ChannelMode.Parallel;
 
+    /// <summary>The statistical reference line mode of a saved <c>DistributionRange</c>; <see cref="DistributionReferenceLineMode.Zero"/> when missing.</summary>
+    public static DistributionReferenceLineMode ReadReferenceLineMode(IReadOnlyDictionary<string, object?> parameters)
+    {
+        if (!parameters.TryGetValue(ReferenceLineModeKey, out object? raw) || raw is null)
+        {
+            return DistributionReferenceLineMode.Zero;
+        }
+
+        if (raw is JsonElement el)
+        {
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int num) && Enum.IsDefined(typeof(DistributionReferenceLineMode), num))
+            {
+                return (DistributionReferenceLineMode)num;
+            }
+            if (el.ValueKind == JsonValueKind.String && Enum.TryParse(el.GetString(), ignoreCase: false, out DistributionReferenceLineMode parsed))
+            {
+                return parsed;
+            }
+            return DistributionReferenceLineMode.Zero;
+        }
+
+        if (raw is DistributionReferenceLineMode mode && Enum.IsDefined(mode)) return mode;
+        if (raw is int i && Enum.IsDefined(typeof(DistributionReferenceLineMode), i)) return (DistributionReferenceLineMode)i;
+        if (raw is long l && l is >= 0 and <= 2) return (DistributionReferenceLineMode)(int)l;
+        if (raw is string s && Enum.TryParse(s, ignoreCase: false, out DistributionReferenceLineMode strMode)) return strMode;
+        return DistributionReferenceLineMode.Zero;
+    }
+
     /// <summary>The options of a saved object.</summary>
-    public static DrawingValueOptions Read(IReadOnlyDictionary<string, object?> parameters)
+    public static DrawingValueOptions Read(IReadOnlyDictionary<string, object?> parameters) => Read(parameters, includeExtendedDistribution: false);
+
+    public static DrawingValueOptions ReadDistribution(IReadOnlyDictionary<string, object?> parameters) => Read(parameters, includeExtendedDistribution: true);
+
+    private static DrawingValueOptions Read(IReadOnlyDictionary<string, object?> parameters, bool includeExtendedDistribution)
     {
         return new DrawingValueOptions
         {
@@ -126,6 +164,10 @@ public static class DrawingStoredOptions
                 Bool(parameters, ShowDoubleReturnKey) ?? true,
                 Bool(parameters, ShowEProjectionKey) ?? true,
                 Bool(parameters, ShowNTProjectionKey) ?? true),
+            DistributionOverlayFlags = includeExtendedDistribution && parameters.TryGetValue(OverlayFlagsKey, out var flags) ? ReadDistributionFlags(flags) : default,
+            ShowExtendedStatistics = includeExtendedDistribution && (Bool(parameters, ShowExtendedStatisticsKey) ?? false),
+            TrimFraction = includeExtendedDistribution ? Decimal(parameters, TrimFractionKey) : null,
+            TailConfidence = includeExtendedDistribution ? Decimal(parameters, TailConfidenceKey) : null,
             DistributionDataMode = Enumeration<DistributionDataMode>(parameters, DataModeKey) ?? DistributionDataMode.LogReturn,
             DistributionPriceSource = Enumeration<PriceType>(parameters, PriceSourceKey) ?? PriceType.Close,
             DistributionBinningRule = Enumeration<DistributionBinningRule>(parameters, BinningRuleKey) ?? DistributionBinningRule.FreedmanDiaconis,
@@ -139,6 +181,63 @@ public static class DrawingStoredOptions
             RegimeCardPeriodsPerYear = Int(parameters, PeriodsPerYearKey) ?? RangeRegimeDiagnosticCardValues.DefaultPeriodsPerYear,
             GarchPriceSource = Enumeration<PriceType>(parameters, PriceSourceKey) ?? PriceType.Close,
         };
+    }
+
+    public static DrawingValueOptions ReadRegime(IReadOnlyDictionary<string, object?> parameters) => Read(parameters) with
+    {
+        VisibleSections = parameters.TryGetValue("visibleSections", out var sections) ? ReadRegimeSections(sections) : default,
+        PAdjustMethod = parameters.TryGetValue("pAdjustMethod", out var method) ? ReadRegimeMethod(method) : null
+    };
+
+    public static RegimeCardSection ReadRegimeSections(object? raw)
+    {
+        if (raw is JsonElement e) raw = e.ValueKind == JsonValueKind.String ? e.GetString() : e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out long num) ? num : null;
+        if (raw is RegimeCardSection f) return f & RangeRegimeDiagnosticCardValues.SectionMask;
+        if (raw is int i) return (RegimeCardSection)i & RangeRegimeDiagnosticCardValues.SectionMask;
+        if (raw is long l) return (RegimeCardSection)(int)l & RangeRegimeDiagnosticCardValues.SectionMask;
+        if (raw is not string text) throw new FormatException("Expected card section flags.");
+        RegimeCardSection result = default;
+        foreach (string part in text.Split(','))
+        {
+            string name = part.Trim();
+            if (!Enum.GetNames<RegimeCardSection>().Contains(name, StringComparer.Ordinal)) throw new FormatException($"Unknown card section: {name}.");
+            result |= Enum.Parse<RegimeCardSection>(name);
+        }
+        return result;
+    }
+
+    public static MultipleTestingMethod ReadRegimeMethod(object? raw)
+    {
+        if (raw is JsonElement e) raw = e.ValueKind switch { JsonValueKind.String => e.GetString(),
+            JsonValueKind.Number when e.TryGetInt64(out long number) => number, JsonValueKind.Null => null, _ => throw new FormatException("Expected card correction method.") };
+        return raw switch
+        {
+            MultipleTestingMethod m => RangeRegimeDiagnosticCardValues.NormalizeMethod(m),
+            int i => i == (int)MultipleTestingMethod.BenjaminiYekutieli ? MultipleTestingMethod.BenjaminiYekutieli : MultipleTestingMethod.Holm,
+            long l => l == (long)MultipleTestingMethod.BenjaminiYekutieli ? MultipleTestingMethod.BenjaminiYekutieli : MultipleTestingMethod.Holm,
+            string name when Enum.GetNames<MultipleTestingMethod>().Contains(name, StringComparer.Ordinal) => RangeRegimeDiagnosticCardValues.NormalizeMethod(Enum.Parse<MultipleTestingMethod>(name)),
+            null => MultipleTestingMethod.Holm,
+            _ => throw new FormatException("Unknown card correction method.")
+        };
+    }
+
+    public static DistributionOverlayFlags ReadDistributionFlags(object? raw)
+    {
+        if (raw is JsonElement el)
+            raw = el.ValueKind == JsonValueKind.String ? el.GetString() : el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int i) ? i : null;
+        if (raw is DistributionOverlayFlags saved) return saved & DistributionRangeParameters.OverlayMask;
+        if (raw is int number) return (DistributionOverlayFlags)number & DistributionRangeParameters.OverlayMask;
+        if (raw is long longValue) return (DistributionOverlayFlags)(int)longValue & DistributionRangeParameters.OverlayMask;
+        if (raw is not string text) throw new FormatException("Expected distribution overlay flags.");
+        var result = DistributionOverlayFlags.None;
+        foreach (var part in text.Split(','))
+        {
+            var name = part.Trim();
+            if (!Enum.GetNames<DistributionOverlayFlags>().Contains(name, StringComparer.Ordinal))
+                throw new FormatException($"Unknown distribution overlay flag: {name}.");
+            result |= Enum.Parse<DistributionOverlayFlags>(name);
+        }
+        return result;
     }
 
     private static int? Int(IReadOnlyDictionary<string, object?> parameters, string key)

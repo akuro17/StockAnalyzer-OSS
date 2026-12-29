@@ -11,6 +11,7 @@ public partial class NoteTrashWindow : Window
     public NoteTrashWindow()
     {
         InitializeComponent();
+        SubWindowKeys.CloseOnEscape(this);
         Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
 #if DEBUG
         this.AttachDevTools();

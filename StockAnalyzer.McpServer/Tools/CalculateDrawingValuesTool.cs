@@ -3,6 +3,7 @@ using System.Text.Json;
 using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Drawing.Values;
+using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
@@ -34,6 +35,11 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
     private const string PivotLeftArgument = "pivotLeftStrength";
     private const string PivotRightArgument = "pivotRightStrength";
     private const string PivotPreferenceArgument = "pivotPreference";
+
+    private const string SectionsArg = "regimeCardSections", AdjustArg = "pAdjustMethod", AnnualArg = "regimeCardPeriodsPerYear";
+    private const string FlagsArg = "distributionOverlayFlags", DetailsArg = "showExtendedStatistics", TrimArg = "trimFraction",
+        ConfidenceArg = "tailConfidence", ReferenceArg = "distributionReferenceDistribution", ModeArg = "distributionDataMode", SourceArg = "distributionPriceSource";
+    private static readonly string[] DistributionArgs = [FlagsArg, DetailsArg, TrimArg, ConfidenceArg, ReferenceArg, ModeArg, SourceArg];
 
     private const string ExplicitMode = "Explicit";
     private const string RangeExtremesMode = "RangeExtremes";
@@ -100,12 +106,114 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
                 .String(PointDateKey, $"Point date ({ToolJson.DateFormat}).", required: true)
                 .Number(PointPriceKey, "Explicit price (mutually exclusive with priceField).")
                 .String(PriceFieldArgument, "Bar price field (mutually exclusive with price).", allowedValues: PriceFields))
+        .StringArray(SectionsArg, "RangeRegimeDiagnosticCard: unique section names. Empty disables the extension.")
+        .String(AdjustArg, "RangeRegimeDiagnosticCard: four-test family correction.", allowedValues: [nameof(MultipleTestingMethod.Holm), nameof(MultipleTestingMethod.BenjaminiYekutieli)])
+        .Integer(AnnualArg, "RangeRegimeDiagnosticCard: periods per year.", defaultValue: RangeRegimeDiagnosticCardValues.DefaultPeriodsPerYear, minimum: RangeRegimeDiagnosticCardValues.MinPeriodsPerYear, maximum: RangeRegimeDiagnosticCardValues.MaxPeriodsPerYear)
+        .StringArray(FlagsArg, "DistributionRange: unique overlay names. Empty disables all overlays.")
+        .Boolean(DetailsArg, "DistributionRange: append extended statistics.")
+        .Number(TrimArg, "DistributionRange: trimmed and winsorized fraction.", minimum: DistributionRangeParameters.MinTrimFraction, maximum: DistributionRangeParameters.MaxTrimFraction)
+        .Number(ConfidenceArg, "DistributionRange: return tail confidence.", minimum: DistributionRangeParameters.MinTailConfidence, maximum: DistributionRangeParameters.MaxTailConfidence)
+        .String(ReferenceArg, "DistributionRange: reference distribution.", allowedValues: Enum.GetNames<ReferenceDistributionType>())
+        .String(ModeArg, "DistributionRange: sample mode.", allowedValues: Enum.GetNames<DistributionDataMode>())
+        .String(SourceArg, "DistributionRange: sample price.", allowedValues: Enum.GetNames<PriceType>())
         .StringArray(EvaluationDatesArgument, $"Evaluation dates ({ToolJson.DateFormat}, 1..{_limits.MaxDrawingEvaluationDates}). Default: last bar.")
         .Boolean(ShowExtensionsArgument, $"{FibonacciRetracementTool}: use extension levels.")
         .String(PitchforkKindArgument, $"{PitchforkTool}: kind. Default {nameof(PitchforkKind.Andrews)}.", allowedValues: PitchforkKindNames)
         .Boolean(PartialBarOutput.CompleteBarsOnlyArgument, "W1/MN1 only: true drops incomplete last period; false keeps it; both add partial-bar keys.")
         .Boolean(SymbolResolver.AllowUnregisteredArgument, "Allow unregistered ticker with stored bars. Default false.")
         .Build();
+
+    private static DrawingValueOptions ReadDistributionOptions(JsonElement args, string tool, DrawingValueOptions options)
+    {
+        foreach (string name in DistributionArgs)
+        {
+            if (!args.TryGetProperty(name, out var element)) continue;
+            if (tool != DrawingValueCatalog.DistributionRangeName || element.ValueKind == JsonValueKind.Null)
+                throw new ToolException(ToolErrorCodes.InvalidArgument, $"{name} requires DistributionRange and a non-null value.", name);
+        }
+        static T Named<T>(JsonElement element, string name) where T : struct, Enum =>
+            element.ValueKind == JsonValueKind.String && Enum.GetNames<T>().Contains(element.GetString(), StringComparer.Ordinal)
+            ? Enum.Parse<T>(element.GetString()!) : throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unknown {name}.", name);
+        decimal? Bounded(string name, decimal min, decimal max) => !args.TryGetProperty(name, out var e) ? null
+            : e.ValueKind == JsonValueKind.Number && e.TryGetDecimal(out decimal v) && v >= min && v <= max ? v
+            : throw new ToolException(ToolErrorCodes.InvalidArgument, $"{name} requires a decimal in [{min},{max}].", name);
+        RegimeCardSection sections = default;
+        MultipleTestingMethod? adjustment = null;
+        int perYear = options.RegimeCardPeriodsPerYear;
+        if (args.TryGetProperty(SectionsArg, out var sectionList))
+        {
+            if (tool != DrawingValueCatalog.RegimeCardName || sectionList.ValueKind != JsonValueKind.Array)
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a card section array.", SectionsArg);
+            var seen = new HashSet<RegimeCardSection>();
+            foreach (var entry in sectionList.EnumerateArray())
+            {
+                var section = Named<RegimeCardSection>(entry, SectionsArg);
+                if (!seen.Add(section)) throw new ToolException(ToolErrorCodes.InvalidArgument, "Duplicate card section.", SectionsArg);
+                sections |= section;
+            }
+        }
+        if (args.TryGetProperty(AdjustArg, out var method))
+        {
+            adjustment = Named<MultipleTestingMethod>(method, AdjustArg);
+            if (tool != DrawingValueCatalog.RegimeCardName || adjustment is not (MultipleTestingMethod.Holm or MultipleTestingMethod.BenjaminiYekutieli))
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected Holm or BenjaminiYekutieli on a card.", AdjustArg);
+        }
+        if (args.TryGetProperty(AnnualArg, out var annual) && (tool != DrawingValueCatalog.RegimeCardName || annual.ValueKind != JsonValueKind.Number ||
+            !annual.TryGetInt32(out perYear) || perYear is < RangeRegimeDiagnosticCardValues.MinPeriodsPerYear or > RangeRegimeDiagnosticCardValues.MaxPeriodsPerYear))
+            throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a card periods-per-year integer within bounds.", AnnualArg);
+        DistributionOverlayFlags flags = default;
+        if (args.TryGetProperty(FlagsArg, out var array))
+        {
+            if (array.ValueKind != JsonValueKind.Array) throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected an array of overlay names.", FlagsArg);
+            var seen = new HashSet<DistributionOverlayFlags>();
+            foreach (var e in array.EnumerateArray())
+            {
+                var flag = Named<DistributionOverlayFlags>(e, FlagsArg);
+                if (!seen.Add(flag)) throw new ToolException(ToolErrorCodes.InvalidArgument, "Duplicate overlay.", FlagsArg);
+                flags |= flag;
+            }
+        }
+        return options with
+        {
+            VisibleSections = sections, PAdjustMethod = adjustment, RegimeCardPeriodsPerYear = perYear,
+            DistributionOverlayFlags = flags, ShowExtendedStatistics = ToolArgs.Boolean(args, DetailsArg) ?? false,
+            DistributionDataMode = args.TryGetProperty(ModeArg, out var mode) ? Named<DistributionDataMode>(mode, ModeArg) : options.DistributionDataMode,
+            DistributionPriceSource = args.TryGetProperty(SourceArg, out var source) ? Named<PriceType>(source, SourceArg) : options.DistributionPriceSource,
+            DistributionReferenceDistribution = args.TryGetProperty(ReferenceArg, out var reference) ? Named<ReferenceDistributionType>(reference, ReferenceArg) : options.DistributionReferenceDistribution,
+            TrimFraction = Bounded(TrimArg, DistributionRangeParameters.MinTrimFraction, DistributionRangeParameters.MaxTrimFraction),
+            TailConfidence = Bounded(ConfidenceArg, DistributionRangeParameters.MinTailConfidence, DistributionRangeParameters.MaxTailConfidence)
+        };
+    }
+
+    internal static void WriteTruncation(Utf8JsonWriter writer, StatisticalRangeWindow w)
+    {
+        writer.WriteStartObject("truncation");
+        writer.WriteBoolean("isTruncated", w.IsTruncated); writer.WriteNumber("requestedBars", w.RequestedBars); writer.WriteNumber("effectiveBars", w.Count);
+        writer.WriteString("effectiveStartTime", w.EffectiveStartTime?.ToString("O", CultureInfo.InvariantCulture));
+        writer.WriteString("effectiveEndTime", w.EffectiveEndTime?.ToString("O", CultureInfo.InvariantCulture));
+        writer.WriteEndObject();
+    }
+
+    private static void WritePoints(Utf8JsonWriter writer, List<ControlPoint> controlPoints)
+    {
+        writer.WriteStartArray("controlPoints");
+        for (int i = 0; i < controlPoints.Count; i++)
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("index", i);
+            writer.WriteString("date", ToolJson.FormatDate(controlPoints[i].Time));
+            if (controlPoints[i].RequestedDate is { } requestedDate)
+            {
+                writer.WriteString("requestedDate", requestedDate.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture));
+            }
+
+            writer.WriteNumber("price", controlPoints[i].Price);
+            writer.WriteString("source", controlPoints[i].Source);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
 
     /// <param name="RequestedDate">The date the caller gave for an Explicit point (null for the range modes, whose date is the bar's own).</param>
     private sealed record ControlPoint(DateTime Time, decimal Price, string Source, DateOnly? RequestedDate = null);
@@ -234,6 +342,9 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InvalidArgument, $"{PitchforkKindArgument} {pitchforkKind} is only used with {PitchforkTool}.", PitchforkKindArgument);
         }
 
+        DrawingValueOptions options = ReadDistributionOptions(arguments, descriptor.Name, new DrawingValueOptions(showExtensions, pitchforkKind));
+        bool extended = DrawingValueCatalog.IsExtended(descriptor.Name, options);
+        bool perEvaluationGeometry = extended && anchorMode != ExplicitMode;
         List<DateOnly>? requestedDates = ReadEvaluationDates(arguments);
 
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
@@ -253,8 +364,10 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
         bool periodFrame = TimeFrameAggregator.IsPeriodFrame(timeFrame);
         bool? completeBarsOnly = ToolArgs.Boolean(arguments, PartialBarOutput.CompleteBarsOnlyArgument);
         bool reportPartial = completeBarsOnly is not null && periodFrame;
+        bool historicalPeriods = extended && periodFrame && requestedDates is not null;
+        bool provePointPrices = historicalPeriods && explicitItems.Any(item => !item.Price.HasValue);
         // Read before the bars (see CandleWindowLoader.ReferenceDateAsync): a reference date read after them could be later than the data behind them.
-        DateTime? referenceDate = reportPartial ? await _loader.ReferenceDateAsync(symbol, endDate, cancellationToken).ConfigureAwait(false) : null;
+        DateTime? referenceDate = reportPartial || provePointPrices ? await _loader.ReferenceDateAsync(symbol, endDate, cancellationToken).ConfigureAwait(false) : null;
 
         // ---- Bars (same branches and errors as sa_find_support_resistance) ----
         List<CandleData> bars;
@@ -303,16 +416,28 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
             throw new ToolException(ToolErrorCodes.InsufficientMarketData, $"Only {bars.Count} bar(s) were loaded; {descriptor.Name} with {anchorMode} needs at least {minAnchorBars}.", AnchorBarsArgument);
         }
 
-        List<ControlPoint> controlPoints = anchorMode switch
+        List<ControlPoint> SelectPoints(List<CandleData> available, int window) => anchorMode switch
         {
-            ExplicitMode => BuildExplicitPoints(explicitItems, bars, topPriceField, warnings),
-            RangeExtremesMode => BuildRangeExtremes(bars, anchorBars),
-            AutoPivotsMode => BuildAutoPivots(bars, anchorBars, descriptor, pivotLeft, pivotRight, pivotPreference),
-            _ => BuildRangeEndpoints(bars, anchorBars, descriptor.PointCount, topPriceField ?? nameof(CandleData.Close)),
+            ExplicitMode => BuildExplicitPoints(explicitItems, available, topPriceField, warnings),
+            RangeExtremesMode => BuildRangeExtremes(available, window),
+            AutoPivotsMode => BuildAutoPivots(available, window, descriptor, pivotLeft, pivotRight, pivotPreference),
+            _ => BuildRangeEndpoints(available, window, descriptor.PointCount, topPriceField ?? nameof(CandleData.Close)),
         };
+        List<ControlPoint> controlPoints = perEvaluationGeometry ? [] : SelectPoints(bars, anchorBars);
         DrawingAnchor[] anchors = controlPoints.Select(p => new DrawingAnchor(p.Time, p.Price)).ToArray();
         RequireOrderedPosition(descriptor.Name, anchors);
-        IReadOnlyList<CoreCandleData>? candles = descriptor.RequiresCandles
+        if (provePointPrices)
+        {
+            DateTime? knownThrough = referenceDate is { } reference
+                ? TimeFrameAggregator.ReferenceDate(reference, requestedDates!.Min()) : null;
+            for (int i = 0; i < explicitItems.Count; i++)
+                if (!explicitItems[i].Price.HasValue && (knownThrough is null ||
+                    TimeFrameAggregator.IsPartialPeriod(anchors[i].Time, timeFrame, knownThrough.Value)))
+                    throw new ToolException(ToolErrorCodes.InvalidArgument,
+                        $"Cannot infer {PointsArgument}[{i}].price: the {timeFrame} bar was not confirmed by the earliest evaluation.",
+                        PointsArgument, $"Provide an explicit price for {PointsArgument}[{i}].");
+        }
+        IReadOnlyList<CoreCandleData>? candles = descriptor.RequiresCandles && !extended
             ? bars.Select(b => new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume)).ToList()
             : null;
 
@@ -335,14 +460,31 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
             }
         }
 
-        var evaluations = new List<(DateOnly Date, bool HasBar, decimal? CurrentPrice, IReadOnlyList<DrawingCalculatedValue> Values)>(dates.Count);
+        var evaluations = new List<(DateOnly Date, bool HasBar, decimal? CurrentPrice, IReadOnlyList<DrawingCalculatedValue> Values, StatisticalRangeWindow? Window, List<ControlPoint>? Points)>(dates.Count);
         for (int i = 0; i < dates.Count; i++)
         {
             DateOnly date = dates[i];
+            var available = bars;
             bool hasBar = lastBarOfDate.TryGetValue(date, out CandleData evaluationBar);
-            if (!hasBar
-                && barDateOfPeriod is not null
-                && barDateOfPeriod.TryGetValue(TimeFrameAggregator.PeriodStart(date.ToDateTime(TimeOnly.MinValue), timeFrame).Date, out DateOnly periodBarDate))
+            DateOnly periodBarDate = default;
+            bool periodFound;
+            if (historicalPeriods)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                available = await LoadHistoricalPeriodBarsAsync(symbol, timeFrame, date, endDate, lookback, bars,
+                    completeBarsOnly == true, referenceDate, cancellationToken).ConfigureAwait(false);
+                evaluationBar = available.Count == 0 ? default : available[^1];
+                periodBarDate = DateOnly.FromDateTime(evaluationBar.Timestamp);
+                hasBar = available.Count != 0 && periodBarDate == date;
+                periodFound = available.Count != 0 &&
+                    TimeFrameAggregator.PeriodStart(date.ToDateTime(TimeOnly.MinValue), timeFrame) == evaluationBar.Timestamp.Date;
+            }
+            else
+            {
+                periodFound = !hasBar && barDateOfPeriod is not null &&
+                    barDateOfPeriod.TryGetValue(TimeFrameAggregator.PeriodStart(date.ToDateTime(TimeOnly.MinValue), timeFrame).Date, out periodBarDate);
+            }
+            if (!hasBar && periodFound)
             {
                 warnings.Add($"{EvaluationDatesArgument}[{i}]: no {timeFrame} bar is dated {date.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}; the bar of that period is dated {periodBarDate.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture)}. The value uses the date only to extend the geometry.");
             }
@@ -351,15 +493,50 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
                 ? evaluationBar.Timestamp
                 : new DateTime(date.Year, date.Month, date.Day, 0, 0, 0, bars[^1].Timestamp.Kind);
             decimal? currentPrice = hasBar ? evaluationBar.Close : null;
-            var request = new DrawingValueRequest(anchors, timestamp, currentPrice, IndicatorColor.Gray, new DrawingValueOptions(showExtensions, pitchforkKind), candles);
+            var evaluationAnchors = anchors;
+            IReadOnlyList<CoreCandleData>? evaluationCandles = candles;
+            int prefixCount = 0;
+            if (extended)
+            {
+                // Never pass later OHLCV (or later auto-geometry prices) into an earlier calculation.
+                while (prefixCount < available.Count && available[prefixCount].Timestamp <= timestamp) prefixCount++;
+                var prefix = new CoreCandleData[prefixCount];
+                for (int j = 0; j < prefixCount; j++)
+                {
+                    var b = available[j];
+                    prefix[j] = new CoreCandleData(b.Timestamp, b.Open, b.High, b.Low, b.Close, b.Volume);
+                }
+                evaluationCandles = prefix;
+            }
+            List<ControlPoint>? evaluationPoints = null;
+            if (perEvaluationGeometry)
+            {
+                int count = prefixCount;
+                int window = anchorBarsArgument ?? count;
+                if (count < minAnchorBars || window < minAnchorBars)
+                    throw new ToolException(ToolErrorCodes.InsufficientMarketData, $"Not enough bars at {date} to select the requested anchors.", EvaluationDatesArgument);
+                evaluationPoints = SelectPoints(count == available.Count ? available : available.GetRange(0, count), window);
+                evaluationAnchors = evaluationPoints.Select(point => new DrawingAnchor(point.Time, point.Price)).ToArray();
+            }
+            else if (extended && explicitItems.Where((item, index) => !item.Price.HasValue && anchors[index].Time > timestamp).Any())
+                throw new ToolException(ToolErrorCodes.InvalidArgument, "A historical evaluation cannot infer a later explicit point price.", PointsArgument);
 
-            IReadOnlyList<DrawingCalculatedValue> values = CalculateOrReportOverflow(descriptor, request, i);
+            var request = new DrawingValueRequest(evaluationAnchors, timestamp, currentPrice, IndicatorColor.Gray, options, evaluationCandles);
+            StatisticalRangeWindow? metadata = null;
+            IReadOnlyList<DrawingCalculatedValue> values;
+            if (extended)
+            {
+                try { (values, metadata) = DrawingValueCatalog.CalculateExtended(request, cancellationToken); }
+                catch (Exception ex) when (ex is OverflowException or ArgumentException)
+                { throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, $"{EvaluationDatesArgument}[{i}]"); }
+            }
+            else values = CalculateOrReportOverflow(descriptor, request, i);
             if (values.Count == 0)
             {
                 warnings.Add($"{EvaluationDatesArgument}[{i}]: the tool returned no values for these control points.");
             }
 
-            evaluations.Add((date, hasBar, currentPrice, values));
+            evaluations.Add((date, hasBar, currentPrice, values, metadata, evaluationPoints));
         }
 
         return ToolJson.Build(writer =>
@@ -399,23 +576,7 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
                 writer.WriteString(PivotPreferenceArgument, pivotPreference);
             }
 
-            writer.WriteStartArray("controlPoints");
-            for (int i = 0; i < controlPoints.Count; i++)
-            {
-                writer.WriteStartObject();
-                writer.WriteNumber("index", i);
-                writer.WriteString("date", ToolJson.FormatDate(controlPoints[i].Time));
-                if (controlPoints[i].RequestedDate is { } requestedDate)
-                {
-                    writer.WriteString("requestedDate", requestedDate.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture));
-                }
-
-                writer.WriteNumber("price", controlPoints[i].Price);
-                writer.WriteString("source", controlPoints[i].Source);
-                writer.WriteEndObject();
-            }
-
-            writer.WriteEndArray();
+            if (!perEvaluationGeometry) WritePoints(writer, controlPoints);
 
             writer.WriteStartArray("evaluations");
             foreach (var evaluation in evaluations)
@@ -424,6 +585,8 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
                 writer.WriteString("date", evaluation.Date.ToString(ToolJson.DateFormat, CultureInfo.InvariantCulture));
                 writer.WriteBoolean("hasBar", evaluation.HasBar);
                 ToolJson.WriteNullableNumber(writer, "currentPrice", evaluation.CurrentPrice);
+                if (evaluation.Window is { } meta) WriteTruncation(writer, meta);
+                if (evaluation.Points is { } points) WritePoints(writer, points);
                 writer.WriteStartArray("values");
                 foreach (DrawingCalculatedValue value in evaluation.Values)
                 {
@@ -454,6 +617,29 @@ internal sealed class CalculateDrawingValuesTool : IMcpTool
 
             writer.WriteEndObject();
         });
+    }
+
+    // An outer lookback is a fixed window, not permission to backfill older bars for early evaluations.
+    // LoadUpToAsync cuts the DAILY series before aggregating, including for synthetic symbols.
+    private async Task<List<CandleData>> LoadHistoricalPeriodBarsAsync(string symbol, TimeFrame frame, DateOnly date,
+        DateOnly? outerEnd, int lookback, List<CandleData> outer, bool completeOnly, DateTime? reference, CancellationToken token)
+    {
+        DateOnly cutoff = outerEnd is { } end && end < date ? end : date;
+        if (completeOnly && reference is { } known)
+        {
+            var asOf = TimeFrameAggregator.ReferenceDate(known, cutoff);
+            var periodStart = TimeFrameAggregator.PeriodStart(asOf, frame);
+            if (TimeFrameAggregator.IsPartialPeriod(periodStart, frame, asOf))
+            {
+                if (periodStart <= outer[0].Timestamp.Date) return [];
+                cutoff = DateOnly.FromDateTime(periodStart).AddDays(-1);
+            }
+            else cutoff = DateOnly.FromDateTime(asOf);
+        }
+        if (cutoff < DateOnly.FromDateTime(outer[0].Timestamp)) return [];
+        var result = await _loader.LoadUpToAsync(symbol, frame, cutoff, lookback, token).ConfigureAwait(false);
+        result.RemoveAll(b => b.Timestamp < outer[0].Timestamp || b.Timestamp > outer[^1].Timestamp);
+        return result;
     }
 
     // ---- Argument reading ----

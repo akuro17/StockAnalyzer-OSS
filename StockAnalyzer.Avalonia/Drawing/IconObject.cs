@@ -18,7 +18,7 @@ namespace StockAnalyzer.Avalonia.Drawing;
 /// Supports .ico, .icns, .png, .svg with per-icon Font Color, Font Size, and Font Opacity.
 /// Optimized for Zero-Allocation 60fps rendering via cached SKBitmap and SKPaint.
 /// </summary>
-public class IconObject : IChartObject, IDisposable
+public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
 {
     public Guid Id { get; } = Guid.NewGuid();
     public ChartObjectType Type => ChartObjectType.Icon;

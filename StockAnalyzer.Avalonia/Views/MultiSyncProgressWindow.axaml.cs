@@ -14,6 +14,10 @@ public partial class MultiSyncProgressWindow : Window
     public MultiSyncProgressWindow()
     {
         InitializeComponent();
+        SubWindowKeys.BindEscape(this, () =>
+        {
+            if (DataContext is not MultiSyncProgressViewModel { SyncingCount: > 0 }) Close();
+        });
         Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
 #if DEBUG
         this.AttachDevTools();

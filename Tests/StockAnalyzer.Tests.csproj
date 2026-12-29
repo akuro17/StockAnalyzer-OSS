@@ -57,6 +57,11 @@
     <Compile Remove="Models\TimeIntervalTests.cs" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(EnableAI2T10DesktopEvidence)' == 'true'">
+    <Compile Include="E2E\E2ETestBase.cs" />
+    <Compile Include="E2E\IndicatorTests.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <Compile Include="StockAnalyzer.Core.Tests\TestHelpers\ParquetFixtureBuilder.cs" Link="ParquetFixtureBuilder.cs" />
     <Compile Include="StockAnalyzer.Core.Tests\TestHelpers\DeterministicNoise.cs" Link="DeterministicNoise.cs" />

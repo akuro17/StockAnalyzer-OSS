@@ -677,7 +677,10 @@ public static class ChartInformationDataProvider
                 count++;
                 seenKeys[fullLabel] = count;
                 string? itemKey = count > 1 ? $"{fullLabel} (#{count})" : null;
-                drawingItems.Add(new DrawingInformationItem(displayName, val.Label, val.FormattedText, val.Color, fullLabel, itemKey));
+                string shown = DistributionRangeObject.DisplayMetricLabel(provider, in val, LocalizeFromManager);
+                string displayedFull = shown == val.Label ? fullLabel : $"{displayName} - {shown}";
+                drawingItems.Add(new DrawingInformationItem(displayName, shown, val.FormattedText, val.Color, displayedFull,
+                    displayedFull == fullLabel ? itemKey : itemKey ?? fullLabel));
             }
         }
 

@@ -555,4 +555,33 @@ public class ViewModelServiceGraphResolutionTests
         Assert.IsType<StockAnalyzer.Core.Services.Notes.NoteQueryService>(queryService1);
         Assert.Same(queryService1, queryService2);
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AddCommonServices_WiresOhlcQuarantineStoreIntoAnalyticalAndRlServices()
+    {
+        var services = new ServiceCollection();
+        services.AddCommonServices(new ConfigurationBuilder().Build());
+        await using var provider = services.BuildServiceProvider();
+
+        var store = provider.GetRequiredService<StockAnalyzer.Core.Services.IOhlcQuarantineStore>();
+        const System.Reflection.BindingFlags nonPublicInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+
+        Assert.Same(store, typeof(StockAnalyzer.Core.Services.Backtest.Rebalance.RebalanceBacktestService).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(provider.GetRequiredService<StockAnalyzer.Core.Services.Backtest.Rebalance.IRebalanceBacktestService>()));
+        var pairService = provider.GetRequiredService<StockAnalyzer.Core.Services.PairTrading.IPairTradingService>();
+        var multivariateService = typeof(StockAnalyzer.Core.Services.PairTrading.PairTradingService).GetField("_multivariateService", nonPublicInstance)!.GetValue(pairService)!;
+        var pairLoader = typeof(StockAnalyzer.Core.Services.PairTrading.MultivariateStatArbService).GetField("_dataLoader", nonPublicInstance)!.GetValue(multivariateService)!;
+        Assert.Same(store, typeof(StockAnalyzer.Core.Services.PairTrading.PairMarketDataLoader).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(pairLoader));
+        Assert.Same(store, typeof(StockAnalyzer.Core.ReadOnly.ReadOnlyStockAnalyzerGateway).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(provider.GetRequiredService<StockAnalyzer.Core.ReadOnly.IReadOnlyStockAnalyzerGateway>()));
+        Assert.Same(store, typeof(StockAnalyzer.Core.Services.ReinforcementLearning.RlPortfolioService).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(provider.GetRequiredService<StockAnalyzer.Core.Services.ReinforcementLearning.IRlPortfolioService>()));
+        Assert.Same(store, typeof(StockAnalyzer.Core.Services.ReinforcementLearning.RlPortfolioTransferService).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(provider.GetRequiredService<StockAnalyzer.Core.Services.ReinforcementLearning.IRlPortfolioTransferService>()));
+        Assert.Same(store, typeof(StockAnalyzer.Core.Services.ReinforcementLearning.RlTrainingService).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(provider.GetRequiredService<StockAnalyzer.Core.Services.ReinforcementLearning.IRlTrainingService>()));
+        Assert.Same(store, typeof(StockAnalyzer.Core.Services.ReinforcementLearning.QValueService).GetField("_quarantineStore", nonPublicInstance)!
+            .GetValue(provider.GetRequiredService<StockAnalyzer.Core.Services.ReinforcementLearning.QValueService>()));
+    }
 }

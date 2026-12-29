@@ -27,17 +27,20 @@ public sealed class PairMarketDataLoader
     private readonly IReadOnlyMarketDataSource? _marketDataSource;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<PairMarketDataLoader>? _logger;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public PairMarketDataLoader(
         IPairRawBarSource rawBarSource,
         IReadOnlyMarketDataSource? marketDataSource = null,
         TimeProvider? timeProvider = null,
-        ILogger<PairMarketDataLoader>? logger = null)
+        ILogger<PairMarketDataLoader>? logger = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _rawBarSource = rawBarSource ?? throw new ArgumentNullException(nameof(rawBarSource));
         _marketDataSource = marketDataSource;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
+        _quarantineStore = quarantineStore;
     }
 
     /// <summary>Gets whether an optional read-only market metadata source is configured.</summary>
@@ -59,6 +62,11 @@ public sealed class PairMarketDataLoader
         DateOnly? endDate,
         CancellationToken cancellationToken)
     {
+        if (_quarantineStore is not null)
+        {
+            await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        }
+
         ImmutableArray<PairRawBar> raw = await _rawBarSource
             .ReadPairRawBarsAsync(symbol, startDate: startDate, endDate: endDate, cancellationToken)
             .ConfigureAwait(false);

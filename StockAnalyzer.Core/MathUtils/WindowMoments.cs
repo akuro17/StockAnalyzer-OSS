@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Runtime.CompilerServices;
 using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Core.MathUtils;
@@ -103,8 +104,33 @@ public readonly struct WindowMoments
     internal static bool TryComputeCancellable(ReadOnlySpan<double> window, FlatWindowRule rule,
         out WindowMoments moments, CancellationToken cancellationToken)
     {
+        DslExecutionBudget unused = default;
+        return TryComputeCore(window, rule, out moments, cancellationToken, ref unused);
+    }
+
+    // MP2: direct decimal reader. The caller reserves the moment phase once.
+    internal static bool TryCompute(scoped ReadOnlySpan<decimal> window, FlatWindowRule rule,
+        out WindowMoments moments, ref DslExecutionBudget budget)
+        => TryComputeCore(window, rule, out moments, default, ref budget);
+
+    private static void Poll<T>(CancellationToken token, ref DslExecutionBudget budget) where T : struct
+    {
+        if (typeof(T) == typeof(decimal)) budget.ThrowIfCancellationRequested();
+        else token.ThrowIfCancellationRequested();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Read<T>(in T value) where T : struct
+        => typeof(T) == typeof(decimal)
+            ? (double)Unsafe.As<T, decimal>(ref Unsafe.AsRef(in value))
+            : Unsafe.As<T, double>(ref Unsafe.AsRef(in value));
+
+    private static bool TryComputeCore<T>(scoped ReadOnlySpan<T> window, FlatWindowRule rule,
+        out WindowMoments moments, CancellationToken cancellationToken, ref DslExecutionBudget budget)
+        where T : struct
+    {
         moments = default;
-        cancellationToken.ThrowIfCancellationRequested();
+        Poll<T>(cancellationToken, ref budget);
         int n = window.Length;
         if (n == 0)
         {
@@ -112,18 +138,18 @@ public readonly struct WindowMoments
         }
 
         // A legacy call takes a single batch; cancellable callers poll without changing the sum order.
-        int batchSize = cancellationToken.CanBeCanceled ? CancellationBatchSize : n;
+        int batchSize = typeof(T) == typeof(decimal) ? 32 : cancellationToken.CanBeCanceled ? CancellationBatchSize : n;
         double sum = 0.0;
         for (int start = 0; start < n;)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            Poll<T>(cancellationToken, ref budget);
             int end = start + Math.Min(batchSize, n - start);
             for (int i = start; i < end; i++)
             {
-                double value = window[i];
+                double value = Read(in window[i]);
                 if (!double.IsFinite(value))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    Poll<T>(cancellationToken, ref budget);
                     return false;
                 }
 
@@ -139,11 +165,11 @@ public readonly struct WindowMoments
         double m4 = 0.0;
         for (int start = 0; start < n;)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            Poll<T>(cancellationToken, ref budget);
             int end = start + Math.Min(batchSize, n - start);
             for (int i = start; i < end; i++)
             {
-                double deviation = window[i] - mean;
+                double deviation = Read(in window[i]) - mean;
                 double square = deviation * deviation;
                 m2 += square;
                 m3 += square * deviation;
@@ -153,7 +179,7 @@ public readonly struct WindowMoments
             start = end;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        Poll<T>(cancellationToken, ref budget);
         if (!double.IsFinite(mean) || !double.IsFinite(m2) || !double.IsFinite(m3) || !double.IsFinite(m4))
         {
             return false;

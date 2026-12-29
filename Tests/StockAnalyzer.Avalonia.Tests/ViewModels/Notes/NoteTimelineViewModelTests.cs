@@ -4466,7 +4466,7 @@ public class NoteTimelineViewModelTests
         var first = Assert.Single(requests);
         Assert.Null(first.Criteria.Cursor);
         AssertNt04Page(first.Result, [Nt04R, Nt04P], [Nt04R], null);
-        Assert.Null(first.Result.TotalMatchedCount);
+        Assert.Equal(2, first.Result.TotalMatchedCount);
         AssertNt04Page((await AssertNt04ExactCountAsync(f.Query, first.Criteria, 2)), [Nt04R, Nt04P], [Nt04R], null);
         Assert.Equal(new[] { Nt04P, Nt04R }, f.Timeline.DisplayedNotes.Select(item => item.Note.Id));
         Assert.False(f.Timeline.HasMoreVisibleNotes);
@@ -4949,8 +4949,16 @@ public class NoteTimelineViewModelTests
         query.Page = async (criteria, ct) =>
         {
             var result = await query.QueryRealPageAsync(criteria, ct);
-            Assert.Equal(NoteCountMode.None, criteria.CountMode);
-            Assert.Null(result.TotalMatchedCount);
+            if (criteria.Cursor is null)
+            {
+                Assert.Equal(NoteCountMode.ExactTotal, criteria.CountMode);
+                Assert.NotNull(result.TotalMatchedCount);
+            }
+            else
+            {
+                Assert.Equal(NoteCountMode.None, criteria.CountMode);
+                Assert.Null(result.TotalMatchedCount);
+            }
             requests.Add((criteria, result));
             return result;
         };

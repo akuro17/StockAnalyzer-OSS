@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -9,6 +10,8 @@ using System.Threading.Tasks;
 using Polly;
 using Polly.CircuitBreaker;
 using Polly.Retry;
+using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Core.Services
 {
@@ -22,12 +25,25 @@ namespace StockAnalyzer.Core.Services
         // Unix: NamedPipeClientStream (Python binds the AF_UNIX socket that .NET maps named pipes onto).
         private PipeStream? _pipeClient;
         private BoundedLineReader? _pipeReader;
-        private StreamWriter? _pipeWriter;
+        private Stream? _wire;
+        private readonly MemoryStream _arrow = new();
+        // All access to a live wire takes exchange first, then lifecycle. Neither gate is disposed under waiters.
+        private readonly SemaphoreSlim _exchange = new(1, 1);
+        private readonly CancellationTokenSource _closing = new();
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Func<Stream>? _openStream;
+        private readonly AsyncLocal<TransactionScope?> _transaction = new();
+        private sealed class TransactionScope
+        {
+            internal volatile bool Active = true;
+            internal BoundedLineReader? Connection;
+        }
+        private static readonly ResiliencePropertyKey<bool> NoReplay = new("StockAnalyzer.Python.NoReplay");
+        private static readonly byte[] Lf = { (byte)'\n' };
         private bool _isConnected;
         private readonly SemaphoreSlim _lock = new(1, 1);
         private readonly IStockAnalyzerSettings _settings;
         private readonly IPerformanceProfileService? _performanceProfileService;
-        private CancellationTokenSource? _healthCheckCts;
         private Task? _healthCheckTask;
         private readonly ResiliencePipeline _resiliencePipeline;
         private CircuitState _currentCircuitState = CircuitState.Closed;
@@ -41,6 +57,7 @@ namespace StockAnalyzer.Core.Services
         public CircuitState CurrentState => _currentCircuitState;
 
         internal int WorkerProfileGeneration => Volatile.Read(ref _workerProfileGeneration);
+        internal int InFlightCommands => Volatile.Read(ref _inFlightCommands);
         internal bool IsRecyclePending => _recyclePending;
 
         /// <inheritdoc />
@@ -66,6 +83,10 @@ namespace StockAnalyzer.Core.Services
             _resiliencePipeline = BuildResiliencePipeline();
         }
 
+        // In-process byte-stream transport for deterministic offline protocol validation.
+        internal PythonProcessManager(Func<Stream> openStream, IStockAnalyzerSettings settings, IPerformanceProfileService? profiles = null)
+            : this(settings, profiles) => _openStream = openStream;
+
         private ResiliencePipeline BuildResiliencePipeline()
         {
             // Circuit breaker must be the OUTERMOST strategy (added first), wrapping retry
@@ -87,8 +108,7 @@ namespace StockAnalyzer.Core.Services
                     SamplingDuration = TimeSpan.FromMilliseconds(_settings.CircuitBreakerSamplingDurationMs),
                     ShouldHandle = new PredicateBuilder()
                         .Handle<IOException>()
-                        .Handle<InvalidOperationException>()
-                        .Handle<ObjectDisposedException>()
+                        .Handle<InvalidOperationException>(ex => ex is not ObjectDisposedException)
                         .Handle<UnauthorizedAccessException>()
                         .Handle<TimeoutException>(),
                     OnOpened = args =>
@@ -112,15 +132,13 @@ namespace StockAnalyzer.Core.Services
                     MaxRetryAttempts = _settings.PythonMaxRetries,
                     BackoffType = DelayBackoffType.Exponential,
                     Delay = TimeSpan.FromMilliseconds(_settings.PythonBackoffMs),
-                    ShouldHandle = new PredicateBuilder()
-                        .Handle<IOException>()
-                        .Handle<InvalidOperationException>()
-                        .Handle<ObjectDisposedException>()
-                        .Handle<UnauthorizedAccessException>(),
+                    ShouldHandle = args => ValueTask.FromResult(
+                        !args.Context.Properties.TryGetValue(NoReplay, out _)
+                        && args.Outcome.Exception is not ObjectDisposedException
+                        && args.Outcome.Exception is IOException or InvalidOperationException or UnauthorizedAccessException),
                     OnRetry = args =>
                     {
                         Debug.WriteLine($"[PythonProcessManager] Retry attempt {args.AttemptNumber + 1}/{_settings.PythonMaxRetries}. Exception: {args.Outcome.Exception?.Message}");
-                        _isConnected = false;
                         return ValueTask.CompletedTask;
                     }
                 })
@@ -140,16 +158,34 @@ namespace StockAnalyzer.Core.Services
         public async Task StartAsync(CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            if (!_recyclePending && _isConnected && !IsProcessDead()) return;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closing.Token);
+            try
+            {
+                await _exchange.WaitAsync(linked.Token).ConfigureAwait(false);
+                try { await EnsureAttemptConnectionAsync(linked.Token, pin: false).ConfigureAwait(false); }
+                finally { _exchange.Release(); }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _closing.IsCancellationRequested)
+            {
+                throw new ObjectDisposedException(nameof(PythonProcessManager));
+            }
+        }
 
+        private async Task StartForOwnerAsync(CancellationToken cancellationToken)
+        {
             await _lock.WaitAsync(cancellationToken);
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                if (!_recyclePending && _isConnected && !IsProcessDead()) return;
+                if (!_recyclePending && IsWireLive()) return;
 
                 _recyclePending = false;
                 CleanupConnection();
+                if (_openStream is not null)
+                {
+                    ConnectWire(_openStream());
+                    return;
+                }
 
                 string pythonExe;
                 if (!string.IsNullOrEmpty(_settings.PythonPath))
@@ -267,6 +303,7 @@ namespace StockAnalyzer.Core.Services
                             throw new Exception($"Python process exited immediately with code {exitCode}. Check python logs.");
                         }
 
+                        cancellationToken.ThrowIfCancellationRequested();
                         if (cts.Token.IsCancellationRequested)
                         {
                             throw new TimeoutException($"Pipe connection timed out after {_settings.PipeConnectionTimeoutMs}ms.");
@@ -286,35 +323,31 @@ namespace StockAnalyzer.Core.Services
                         }
                     }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
                     var processExited = IsProcessDead();
-                    CleanupConnection();
                     if (processExited) throw new Exception("Python process exited before the pipe connected.");
                     throw new TimeoutException($"Pipe connection timed out after {_settings.PipeConnectionTimeoutMs}ms.");
                 }
-                catch
-                {
-                    // Cancel the pending wait and discard the process and pipe instance completely.
-                    CleanupConnection();
-                    throw;
-                }
-
-                _pipeReader = new BoundedLineReader(_pipeClient, _settings.PythonMaxResponseBytes);
-                _pipeWriter = new StreamWriter(_pipeClient, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-
-                _isConnected = true;
-
-                if (_healthCheckCts == null)
-                {
-                    _healthCheckCts = new CancellationTokenSource();
-                    _healthCheckTask = Task.Run(() => HealthMonitorLoopAsync(_healthCheckCts.Token));
-                }
+                ConnectWire(_pipeClient!);
+            }
+            catch
+            {
+                CleanupConnection();
+                throw;
             }
             finally
             {
                 _lock.Release();
             }
+        }
+
+        private void ConnectWire(Stream wire)
+        {
+            _wire = wire;
+            _pipeReader = new BoundedLineReader(wire, _settings.PythonMaxResponseBytes, strict: true);
+            _isConnected = true;
+            _healthCheckTask ??= Task.Run(() => HealthMonitorLoopAsync(_closing.Token));
         }
 
         private readonly struct CommandRequest
@@ -330,77 +363,81 @@ namespace StockAnalyzer.Core.Services
 
         public Task<string> SendCommandAsync(string method, object? args = null, CancellationToken cancellationToken = default)
         {
-            return ExecuteWithResilienceAsync(
-                static async (context, state) =>
-                {
-                    var manager = state.manager;
-                    if (manager._recyclePending)
-                    {
-                        await manager.StartAsync(context.CancellationToken);
-                    }
-
-                    Interlocked.Increment(ref manager._inFlightCommands);
-                    try
-                    {
-                        var request = new CommandRequest(state.method, state.args);
-
-                        var jsonRequest = JsonSerializer.Serialize(request);
-                        return await manager.WithRequestTimeoutAsync(context.CancellationToken, async token =>
-                        {
-                            await manager._pipeWriter!.WriteAsync((jsonRequest + "\n").AsMemory(), token);
-                            await manager._pipeWriter.FlushAsync(); // Ensure JSON is sent
-
-                            var responseJson = await manager._pipeReader!.ReadLineAsync(token);
-
-                            if (string.IsNullOrEmpty(responseJson))
-                            {
-                                throw new IOException("Received empty response from Python process.");
-                            }
-
-                            return responseJson;
-                        });
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref manager._inFlightCommands);
-                    }
-                },
-                (manager: this, method: method, args: args),
-                cancellationToken);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            var frame = EncodeRequest(method, args);
+            return ExchangeAsync(token => CommandOnWireAsync(frame, token), cancellationToken);
         }
 
-        public Task<string> WaitForResponseAsync(CancellationToken cancellationToken = default)
+        private static byte[] EncodeRequest(string method, object? args)
         {
-            return ExecuteWithResilienceAsync(
-                static async (context, manager) =>
-                {
-                    return await manager.WithRequestTimeoutAsync(context.CancellationToken, async token =>
-                    {
-                        var responseJson = await manager._pipeReader!.ReadLineAsync(token);
-                        if (string.IsNullOrEmpty(responseJson)) throw new IOException("Received empty response.");
-                        return responseJson;
-                    });
-                },
-                this,
-                cancellationToken);
+            var frame = JsonSerializer.SerializeToUtf8Bytes(new CommandRequest(method, args));
+            if (frame.Length > PythonIpcLimits.MaxRequestBytes)
+                throw new ArgumentOutOfRangeException(nameof(args), frame.Length, "Python request exceeds the UTF-8 frame limit.");
+            return frame;
         }
 
-        public Task SendBinaryDataAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        private Task<string> CommandOnWireAsync(byte[] frame, CancellationToken cancellationToken) =>
+            WithRequestTimeoutAsync(cancellationToken, async token =>
+            {
+                await _wire!.WriteAsync(frame.AsMemory(), token);
+                await _wire.WriteAsync(Lf.AsMemory(), token);
+                await _wire.FlushAsync(token);
+                return await ReadOnWireAsync(token);
+            });
+
+        private async Task<string> ReadOnWireAsync(CancellationToken token)
         {
-            return ExecuteWithResilienceAsync(
-                static async (context, state) =>
-                {
-                    var manager = state.manager;
-                    await manager._pipeWriter!.FlushAsync(); // Ensure any pending text is gone
-                    return await manager.WithRequestTimeoutAsync(context.CancellationToken, async token =>
-                    {
-                        await manager._pipeClient!.WriteAsync(state.data, token);
-                        await manager._pipeClient.FlushAsync(token);
-                        return true;
-                    });
-                },
-                (manager: this, data: data),
-                cancellationToken);
+            string? line;
+            try { line = await _pipeReader!.ReadLineAsync(token); }
+            catch (InvalidDataException ex) { throw new IOException("Incomplete or invalid Python response frame.", ex); }
+            catch (DecoderFallbackException ex) { throw new IOException("Python response is not UTF-8.", ex); }
+            if (string.IsNullOrEmpty(line)) throw new IOException("Received empty response from Python process.");
+            return line;
+        }
+
+        public Task<string> WaitForResponseAsync(CancellationToken cancellationToken = default) =>
+            ExchangeAsync(token => WithRequestTimeoutAsync(token, ReadOnWireAsync), cancellationToken);
+
+        private Task<bool> BinaryOnWireAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken) =>
+            WithRequestTimeoutAsync(cancellationToken, async token =>
+            {
+                await _wire!.WriteAsync(data, token);
+                await _wire.FlushAsync(token);
+                return true;
+            });
+
+        public Task SendBinaryDataAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+            ExchangeAsync(token => BinaryOnWireAsync(data, token), cancellationToken);
+
+        internal Task<string> TransferCandlesAsync(List<CandleData> candles, CancellationToken cancellationToken = default) =>
+            ExchangeAsync(async token =>
+            {
+                _arrow.SetLength(0);
+                await ArrowConverter.WriteToArrowStreamAsync(candles, _arrow);
+                PythonIpcLimits.ValidateTransferSize(_arrow.Length);
+                var bytes = _arrow.GetBuffer().AsMemory(0, checked((int)_arrow.Length));
+                string ready = await CommandOnWireAsync(EncodeRequest("prepare_data_transfer", new { size = bytes.Length }), token);
+                RequireAcknowledgement(ready, "ready", null);
+                await BinaryOnWireAsync(bytes, token);
+                string complete = await WithRequestTimeoutAsync(token, ReadOnWireAsync);
+                RequireAcknowledgement(complete, "transfer_complete", candles.Count);
+                return complete;
+            }, cancellationToken);
+
+        private static void RequireAcknowledgement(string line, string expected, int? rows)
+        {
+            try
+            {
+                using var reply = JsonDocument.Parse(line);
+                var root = reply.RootElement;
+                if (root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                    && status.GetString() == expected
+                    && (!rows.HasValue || (root.TryGetProperty("rows", out var count)
+                        && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int actual) && actual == rows.Value))) return;
+            }
+            catch (JsonException ex) { throw new IOException("Invalid Python transfer acknowledgement.", ex); }
+            throw new IOException("Unexpected Python transfer acknowledgement.");
         }
 
         /// <summary>
@@ -422,31 +459,106 @@ namespace StockAnalyzer.Core.Services
             }
         }
 
-        private async Task<T> ExecuteWithResilienceAsync<TState, T>(
-            Func<ResilienceContext, TState, ValueTask<T>> callback,
-            TState state,
-            CancellationToken cancellationToken)
+        // ExecuteTransactionAsync owns the sole replay budget. Its exchanges do not re-enter the breaker.
+        internal Task<T> ExecuteTransactionWithBreakerAsync<T>(Func<Task<T>> action)
         {
-            var context = Polly.ResilienceContextPool.Shared.Get(cancellationToken);
-            try
-            {
-                return await _resiliencePipeline.ExecuteAsync<T, TState>(callback, context, state).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                CleanupConnection();
-                if (ex is BrokenCircuitException bce)
-                {
-                    Debug.WriteLine($"[PythonProcessManager] Circuit breaker is open. Fast-failing. {ex.Message}");
-                    throw new PythonUnavailableException(
-                        "Python service is temporarily unavailable (circuit breaker open). Feature will auto-recover when service is restored.",
-                        bce);
-                }
-                throw;
-            }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return TrackedAsync(_ => action(), _closing.Token, noReplay: true);
+        }
+
+        internal async Task<T> RunTransactionAttemptAsync<T>(Func<Task<T>> action)
+        {
+            var scope = new TransactionScope();
+            _transaction.Value = scope;
+            try { return await action(); }
             finally
             {
-                Polly.ResilienceContextPool.Shared.Return(context);
+                scope.Active = false;
+                scope.Connection = null;
+                _transaction.Value = null;
+            }
+        }
+
+        // Called only with the exchange gate held. A reader is a connection identity: it is
+        // created once per connection, even when the transport is restored before this call.
+        // A calculation must never be sent to a different worker from its data upload.
+        private async Task EnsureAttemptConnectionAsync(CancellationToken token, bool pin)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            token.ThrowIfCancellationRequested();
+            var scope = _transaction.Value is { Active: true } active ? active : null;
+            if (scope?.Connection is { } connection)
+            {
+                if (!ReferenceEquals(connection, _pipeReader))
+                    throw new IOException("Python connection changed during the transaction.");
+                if (!_recyclePending && IsWireLive()) return;
+
+                await _lock.WaitAsync(token);
+                try { CleanupConnection(); }
+                finally { _lock.Release(); }
+                throw new IOException("Python connection no longer available for the transaction.");
+            }
+
+            await StartForOwnerAsync(token);
+            if (pin && scope != null) scope.Connection = _pipeReader;
+        }
+
+        private async Task<T> TrackedAsync<T>(Func<ResilienceContext, Task<T>> operation, CancellationToken token, bool noReplay)
+        {
+            var ctx = ResilienceContextPool.Shared.Get(token);
+            try
+            {
+                if (noReplay) ctx.Properties.Set(NoReplay, true);
+                return await _resiliencePipeline.ExecuteAsync(async context => await operation(context), ctx);
+            }
+            catch (BrokenCircuitException ex)
+            {
+                throw new PythonUnavailableException("Python service is temporarily unavailable (circuit breaker open).", ex);
+            }
+            finally { ResilienceContextPool.Shared.Return(ctx); }
+        }
+
+        private async Task<T> ExchangeAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken caller)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(caller, _closing.Token);
+            var token = linked.Token;
+            try
+            {
+                await _exchange.WaitAsync(token);
+                try
+                {
+                    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                    Interlocked.Increment(ref _inFlightCommands);
+                    try
+                    {
+                        async Task<T> Attempt(ResilienceContext? ctx)
+                        {
+                            await EnsureAttemptConnectionAsync(token, pin: true);
+                            token.ThrowIfCancellationRequested();
+                            // Startup may be retried for a standalone command, but once a write/read could have
+                            // started there must never be a second attempt on this exchange.
+                            if (ctx != null) ctx.Properties.Set(NoReplay, true);
+                            try { return await operation(token); }
+                            catch
+                            {
+                                await _lock.WaitAsync();
+                                try { CleanupConnection(); }
+                                finally { _lock.Release(); }
+                                throw;
+                            }
+                        }
+                        return _transaction.Value is { Active: true }
+                            ? await Attempt(null)
+                            : await TrackedAsync(ctx => Attempt(ctx), token, noReplay: false);
+                    }
+                    finally { Interlocked.Decrement(ref _inFlightCommands); }
+                }
+                finally { _exchange.Release(); }
+            }
+            catch (OperationCanceledException) when (!caller.IsCancellationRequested && _closing.IsCancellationRequested)
+            {
+                throw new ObjectDisposedException(nameof(PythonProcessManager));
             }
         }
 
@@ -457,56 +569,22 @@ namespace StockAnalyzer.Core.Services
                 try
                 {
                     await Task.Delay(_settings.PythonHealthCheckIntervalMs, token);
-
-                    // Self-heal whenever the connection is known to be down (_isConnected
-                    // false, e.g. after CleanupConnection() tore the pipe down on an IOException
-                    // -- which also nulls _pythonProcess, making IsProcessDead() true too, but
-                    // that's a coincidence of CleanupConnection's own teardown, not something
-                    // this check should depend on), or when the process died out from under an
-                    // otherwise-still-"connected" state. Requiring _isConnected before checking
-                    // IsProcessDead() (the original condition) meant this loop could never
-                    // trigger once any prior failure had already flipped _isConnected to false.
-                    if (!_isConnected || IsProcessDead())
-                    {
-                        Debug.WriteLine("[PythonProcessManager] Health check failed. Connection is down. Attempting Self-Healing via resilience pipeline...");
-
-                        try
-                        {
-                            var context = Polly.ResilienceContextPool.Shared.Get(token);
-                            try
-                            {
-                                await _resiliencePipeline.ExecuteAsync<bool, PythonProcessManager>(
-                                    static async (ctx, manager) => { await manager.StartAsync(ctx.CancellationToken); return true; },
-                                    context,
-                                    this).ConfigureAwait(false);
-                            }
-                            finally
-                            {
-                                Polly.ResilienceContextPool.Shared.Return(context);
-                            }
-                            Debug.WriteLine("[PythonProcessManager] Self-Healing successful.");
-                        }
-                        catch (BrokenCircuitException ex)
-                        {
-                            Debug.WriteLine($"[PythonProcessManager] Self-Healing blocked by circuit breaker: {ex.Message}");
-                            _isConnected = false;
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            Debug.WriteLine($"[PythonProcessManager] Self-Healing failed after all retries: {ex.Message}");
-                            _isConnected = false;
-                        }
-                    }
+                    await CheckHealthAsync(token);
                 }
-                catch (TaskCanceledException)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"[PythonProcessManager] Health check loop exception: {ex.Message}");
-                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                catch (Exception ex) { Debug.WriteLine($"[PythonProcessManager] Health check failed: {ex.Message}"); }
             }
+        }
+
+        internal async Task CheckHealthAsync(CancellationToken token)
+        {
+            if (!_exchange.Wait(0)) return;
+            try
+            {
+                if (!IsWireLive())
+                    await TrackedAsync(async ctx => { await StartForOwnerAsync(ctx.CancellationToken); return true; }, token, noReplay: false);
+            }
+            finally { _exchange.Release(); }
         }
 
         private void CleanupConnection()
@@ -515,8 +593,11 @@ namespace StockAnalyzer.Core.Services
 
             _pipeReader = null;
 
-            try { _pipeWriter?.Dispose(); } catch { }
-            _pipeWriter = null;
+            if (!ReferenceEquals(_wire, _pipeClient))
+            {
+                try { _wire?.Dispose(); } catch { }
+            }
+            _wire = null;
 
             try { _pipeClient?.Dispose(); } catch { }
             _pipeClient = null;
@@ -535,8 +616,13 @@ namespace StockAnalyzer.Core.Services
             _jobHandle = null;
         }
 
+        private bool IsWireLive() =>
+            _isConnected && _pipeReader != null && _wire is { CanRead: true, CanWrite: true }
+            && (_openStream != null || _pipeClient is { IsConnected: true }) && !IsProcessDead();
+
         private bool IsProcessDead()
         {
+            if (_openStream != null) return _wire == null || !_wire.CanRead || !_wire.CanWrite;
             if (_pythonProcess == null) return true;
             try
             {
@@ -575,67 +661,42 @@ namespace StockAnalyzer.Core.Services
             Interlocked.Increment(ref _workerProfileGeneration);
             _recyclePending = true;
 
-            if (Volatile.Read(ref _inFlightCommands) != 0)
-            {
-                return;
-            }
-
+            if (!_exchange.Wait(0)) return;
             try
             {
-                if (_lock.Wait(0))
+                if (!_lock.Wait(0)) return;
+                try
                 {
-                    try
-                    {
-                        if (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _inFlightCommands) == 0 && _recyclePending)
-                        {
-                            if (_isConnected || _pythonProcess != null)
-                            {
-                                CleanupConnection();
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        _lock.Release();
-                    }
+                    if (Volatile.Read(ref _disposed) == 0 && _recyclePending && _isConnected) CleanupConnection();
                 }
+                finally { _lock.Release(); }
             }
-            catch (ObjectDisposedException)
-            {
-                // Disposed concurrently during profile change notification.
-            }
+            finally { _exchange.Release(); }
         }
 
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
+                await _closed.Task;
                 return;
             }
-
-            if (_performanceProfileService is not null)
-            {
-                _performanceProfileService.ActiveProfileChanged -= OnActiveProfileChanged;
-            }
-
-            _healthCheckCts?.Cancel();
             try
             {
-                if (_healthCheckTask != null)
+                if (_performanceProfileService != null)
+                    _performanceProfileService.ActiveProfileChanged -= OnActiveProfileChanged;
+                _closing.Cancel();
+                await _exchange.WaitAsync();
+                try
                 {
-                    var timeoutTask = Task.Delay(_settings.DisposeWaitMs);
-                    var completedTask = await Task.WhenAny(_healthCheckTask, timeoutTask).ConfigureAwait(false);
-                    if (completedTask != _healthCheckTask)
-                    {
-                        Debug.WriteLine("[PythonProcessManager] Health check task did not complete nicely within timeout, forcing cleanup.");
-                    }
+                    await _lock.WaitAsync();
+                    try { CleanupConnection(); _arrow.Dispose(); }
+                    finally { _lock.Release(); }
                 }
+                finally { _exchange.Release(); }
+                if (_healthCheckTask != null) await _healthCheckTask;
             }
-            catch { }
-
-            CleanupConnection();
-            _lock.Dispose();
-            _healthCheckCts?.Dispose();
+            finally { _closed.TrySetResult(); }
         }
     }
 }

@@ -215,6 +215,16 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
         RunBacktestTool.RequireDailyRequest(arguments, timeFrame, BacktestConditionValidator.ActiveSides(conditions.Tree));
         string conditionSource = templateText is null ? ConditionsArgument : TemplateIdArgument;
         await _comparisonSymbols.ResolveAsync(conditions.ComparisonSymbols, conditionSource, allowUnregistered, universeWarnings, cancellationToken).ConfigureAwait(false);
+        if (_gateway is ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            foreach (var comp in conditions.ComparisonSymbols)
+            {
+                if (!string.IsNullOrWhiteSpace(comp.Symbol))
+                {
+                    await concreteGateway.ThrowIfQuarantinedAsync(comp.Symbol, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
 
         // 6. Capital Allocation per Sleeve (D-11c: exact decimal division)
         decimal totalCapital = settings.Configuration.InitialCapital;
@@ -236,6 +246,10 @@ internal sealed class RunPortfolioBacktestTool : IMcpTool
         for (int i = 0; i < symbolCount; i++)
         {
             string symbol = universe[i];
+            if (_gateway is ReadOnlyStockAnalyzerGateway concreteGatewayForSleeve)
+            {
+                await concreteGatewayForSleeve.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+            }
 
             IReadOnlyList<CandleData> stored = await _gateway.GetCandlesAsync(symbol, timeFrame, _limits.MaxCandlesPerRequest, cancellationToken).ConfigureAwait(false);
             if (stored.Count == 0)

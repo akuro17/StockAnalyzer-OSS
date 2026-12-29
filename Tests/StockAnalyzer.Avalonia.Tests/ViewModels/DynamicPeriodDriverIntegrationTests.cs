@@ -19,7 +19,7 @@ using Xunit;
 namespace StockAnalyzer.Avalonia.Tests.ViewModels;
 
 [Collection("MessengerSharedState")]
-public class DynamicPeriodDriverIntegrationTests
+public class DynamicPeriodDriverIntegrationTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
     public async Task RegisteredSeries_ReadSelectReopen_PreservesTheStoredRecord()
@@ -854,7 +854,7 @@ public class DynamicPeriodDriverIntegrationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void SingleApply_ActualComboboxAndNoCrossChartConsent(bool callback)
+    public async Task SingleApply_ActualComboboxAndNoCrossChartConsent(bool callback)
     {
         var parts = StockAnalyzer.Avalonia.Tests.TestHelpers.MainWindowViewModelFactory.Create();
         using var main = parts.Vm;
@@ -876,9 +876,20 @@ public class DynamicPeriodDriverIntegrationTests
         editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(o => o.Id == "driver1");
         Assert.Empty(chart.PeriodSettings.Bindings);
         editor.ApplyCommand.Execute(null);
-        Assert.Equal(new DynamicPeriodBinding("driver1", "Main"), chart.PeriodSettings.Bindings["consumer"]);
+        var applied = new DynamicPeriodBinding("driver1", "Main");
+        Assert.Equal(applied, chart.PeriodSettings.Bindings["consumer"]);
+        chart.Candles = PeriodCandles();
+        await WaitForPeriods(chart, applied, native: true);
+        var prior = chart.IndicatorResults!["consumer"];
+        long generation = chart.PeriodSettings.Generation;
         editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver0");
-        Assert.Empty(chart.PeriodSettings.Bindings);
+        var live = chart.Indicators.Single(s => s.Id == "consumer");
+        Assert.Equal("driver1", live.DynamicPeriodIndicatorId);
+        Assert.Equal("Main", live.DynamicPeriodOutputSeriesName);
+        Assert.Equal(applied, chart.PeriodSettings.Bindings["consumer"]);
+        Assert.Equal(generation, chart.PeriodSettings.Generation);
+        Assert.Same(prior, chart.IndicatorResults!["consumer"]);
+        chart.Candles = Array.Empty<CoreCandleData>();
         editor.ApplyCommand.Execute(null);
         Assert.Equal(new DynamicPeriodBinding("driver0", "Main"), chart.PeriodSettings.Bindings["consumer"]);
         editor.HasDynamicPeriodDriver = false;
@@ -907,6 +918,127 @@ public class DynamicPeriodDriverIntegrationTests
         editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == "driver1");
         editor.ApplyCommand.Execute(null); // external reload invalidated the editor's generation
         Assert.Empty(chart.PeriodSettings.Bindings);
+    }
+
+    private static CoreCandleData[] PeriodCandles() => Enumerable.Range(0, 320).Select(i =>
+    {
+        decimal p = 100m + (decimal)Math.Sin(i * 0.29) * 10m + i / 10m;
+        return new CoreCandleData(new DateTime(2020, 1, 1).AddDays(i), p, p + 1m, p - 1m, p, 1000L);
+    }).ToArray();
+
+    private Task WaitForPeriods(StockAnalyzer.Avalonia.ViewModels.ChartViewModel chart,
+        DynamicPeriodBinding binding, bool native) => ChartViewModelTestWaits.EventuallyAsync(() =>
+    {
+        var results = chart.IndicatorResults!;
+        Assert.Same(results, chart.PeriodSettings.Proof);
+        var driver = results[binding.DriverId].GetSeries(binding.SeriesName);
+        Assert.Contains(driver, v => v.HasValue);
+        var smooth = AdaptiveSmoothingHelper.SmoothDriverSeries(driver);
+        var expected = native ? smooth : AdaptiveSmoothingHelper.NormalizeDriverSeriesCausal(smooth);
+        var result = results["consumer"];
+        Assert.Equal(expected.ToArray(), result.EffectiveDynamicPeriods!.ToArray());
+        Assert.NotNull(result.MainValues[^1]);
+        output.WriteLine($"{binding.DriverId}/{binding.SeriesName} native={native}, bars={expected.Count}, raw={driver[^1]}, expected={expected[^1]}, actual={result.EffectiveDynamicPeriods[^1]}, EMA={result.MainValues[^1]}");
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleBroadcast_TwoOwnersKeepTheirOwnConsentAndValues(bool originFirst)
+    {
+        using var origin = StockAnalyzer.Avalonia.Tests.TestHelpers.MainWindowViewModelFactory.Create().Vm;
+        using var other = StockAnalyzer.Avalonia.Tests.TestHelpers.MainWindowViewModelFactory.Create().Vm;
+        var owner = origin.ChartViewModel;
+        var peer = other.ChartViewModel;
+        foreach (var chart in new[] { owner, peer })
+        {
+            chart.Candles = Array.Empty<CoreCandleData>();
+            chart.Indicators.Clear();
+            chart.Indicators.Add(Driver(1));
+            chart.Indicators.Add(new CoreIndicatorSettings { Id = "ssa", TypeEnum = IndicatorType.SSACycle, DisplayName = "SSA Cycle",
+                IsEnabled = true, OutputSeriesName = "DominantPeriod", PriceSource = PriceType.Close });
+            chart.Indicators.Add(Consumer());
+        }
+
+        // Production receivers, dispatched in each explicit order without relying on weak-table enumeration.
+        var bus = new StrongReferenceMessenger();
+        CoreIndicatorSettings? delivered = null;
+        bus.Register<SingleIndicatorSettingsChangedMessage>(this, (_, message) =>
+        {
+            delivered = message.Value;
+            (originFirst ? origin : other).Receive(message);
+            (originFirst ? other : origin).Receive(message);
+        });
+        CoreIndicatorSettings Live(StockAnalyzer.Avalonia.ViewModels.ChartViewModel chart) =>
+            chart.Indicators.Single(s => s.Id == "consumer");
+        IndicatorPropertiesViewModel Open() => new(Live(owner), bus,
+            new StockAnalyzer.Avalonia.Tests.Services.SynchronousDispatcherService(), owner.Indicators);
+        using var editor = Open();
+        var fft = new DynamicPeriodBinding("driver1", "Oscillator");
+        var ssa = new DynamicPeriodBinding("ssa", "DominantPeriod");
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == fft.DriverId);
+        editor.ApplyCommand.Execute(null);
+        Assert.Equal(fft.DriverId, Live(peer).DynamicPeriodIndicatorId);
+        Assert.Equal(fft, owner.PeriodSettings.Bindings["consumer"]);
+        Assert.Empty(peer.PeriodSettings.Bindings);
+        Assert.NotSame(Live(owner), Live(peer));
+        Assert.NotSame(editor.EditingSettings, Live(owner));
+        Assert.NotSame(delivered, Live(owner));
+        Assert.NotSame(delivered, Live(peer));
+        Assert.Equal(editor.EditingSettings.MathematicalVersion, delivered!.MathematicalVersion);
+
+        owner.Candles = peer.Candles = PeriodCandles();
+        await WaitForPeriods(owner, fft, native: false);
+        await WaitForPeriods(peer, fft, native: true);
+        var oldOwner = owner.IndicatorResults!["consumer"];
+        var oldPeer = peer.IndicatorResults!["consumer"];
+        Assert.False(oldOwner.EffectiveDynamicPeriods!.SequenceEqual(oldPeer.EffectiveDynamicPeriods!));
+        long prior = owner.PeriodSettings.Generation;
+        using var canceled = Open();
+        canceled.SelectedDynamicPeriodDriverOption = canceled.AvailableDynamicPeriodDrivers.Single(s => s.Id == ssa.DriverId);
+        Assert.Equal(fft, owner.PeriodSettings.Bindings["consumer"]);
+        Assert.Equal(fft.DriverId, Live(owner).DynamicPeriodIndicatorId);
+        Assert.Equal(prior, owner.PeriodSettings.Generation);
+        Assert.Same(oldOwner, owner.IndicatorResults!["consumer"]);
+        canceled.CancelCommand.Execute(null);
+        Assert.Equal(false, canceled.DialogResult);
+        Assert.Equal(fft.DriverId, Live(owner).DynamicPeriodIndicatorId);
+        Assert.Equal(fft.DriverId, Live(peer).DynamicPeriodIndicatorId);
+        Assert.Equal(fft, owner.PeriodSettings.Bindings["consumer"]);
+        Assert.Equal(prior, owner.PeriodSettings.Generation);
+        Assert.Same(oldOwner, owner.IndicatorResults!["consumer"]);
+        Assert.Same(oldPeer, peer.IndicatorResults!["consumer"]);
+
+        // Reuse the original editor: a foreign receiver must not have made its accepted generation stale.
+        editor.SelectedDynamicPeriodDriverOption = editor.AvailableDynamicPeriodDrivers.Single(s => s.Id == ssa.DriverId);
+        editor.OkCommand.Execute(null);
+        Assert.Equal(true, editor.DialogResult);
+        Assert.Equal(ssa, owner.PeriodSettings.Bindings["consumer"]);
+        Assert.Empty(peer.PeriodSettings.Bindings);
+        Assert.Equal(ssa.DriverId, Live(peer).DynamicPeriodIndicatorId);
+        await WaitForPeriods(owner, ssa, native: true);
+        await WaitForPeriods(peer, ssa, native: false);
+        Assert.False(owner.IndicatorResults!["consumer"].EffectiveDynamicPeriods!
+            .SequenceEqual(peer.IndicatorResults!["consumer"].EffectiveDynamicPeriods!));
+
+        using var unlink = Open();
+        unlink.HasDynamicPeriodDriver = false;
+        Assert.Equal(ssa.DriverId, Live(owner).DynamicPeriodIndicatorId);
+        Assert.Equal(ssa, owner.PeriodSettings.Bindings["consumer"]);
+        unlink.ApplyCommand.Execute(null);
+        Assert.Null(Live(owner).DynamicPeriodIndicatorId);
+        Assert.Null(Live(peer).DynamicPeriodIndicatorId);
+        Assert.Empty(owner.PeriodSettings.Bindings);
+        Assert.Empty(peer.PeriodSettings.Bindings);
+        var expected = IndicatorFactory.CreateStatic(IndicatorType.EMA, new CoreEmaParameter { Period = 10 })!
+            .Calculate(owner.Candles).MainValues;
+        foreach (var chart in new[] { owner, peer })
+            await ChartViewModelTestWaits.EventuallyAsync(() =>
+            {
+                var actual = chart.IndicatorResults!["consumer"];
+                Assert.Null(actual.EffectiveDynamicPeriods);
+                Assert.Equal(expected.ToArray(), actual.MainValues.ToArray());
+            });
     }
 
     [Fact]

@@ -300,12 +300,15 @@ public sealed class FilterRuleExtendedEvaluatorTests
     }
 
     [Fact]
-    public void AMissingTagIsAnEmptyListWhileOtherMissingTextMatchesNeither()
+    public void AMissingOrBlankTagMatchesNeitherListOperatorJustLikeOtherMissingText()
     {
-        var row = new TickerRow { Symbol = "X", Tag = null, Notes = null };
+        var nullRow = new TickerRow { Symbol = "X", Tag = null, Notes = null };
+        var blankRow = new TickerRow { Symbol = "X", Tag = "   ", Notes = "" };
 
-        Assert.Equal((false, true), Lists(row, "Tag", "AI, Cloud"));
-        Assert.Equal((false, false), Lists(row, "Notes", "AI, Cloud"));
+        Assert.Equal((false, false), Lists(nullRow, "Tag", "AI, Cloud"));
+        Assert.Equal((false, false), Lists(nullRow, "Notes", "AI, Cloud"));
+        Assert.Equal((false, false), Lists(blankRow, "Tag", "AI, Cloud"));
+        Assert.Equal((false, false), Lists(blankRow, "Notes", "AI, Cloud"));
     }
 
     [Theory]

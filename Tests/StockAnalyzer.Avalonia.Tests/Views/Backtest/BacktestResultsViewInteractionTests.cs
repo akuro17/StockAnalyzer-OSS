@@ -293,8 +293,8 @@ public class BacktestResultsViewInteractionTests
             var topBorder = Assert.IsType<Border>(metricsStack.Children[metricsIndex - 1]);
             Assert.Equal(1, topBorder.Height);
 
-            // Verify Trades column 8 has expected min width
-            Assert.True(tradesHeader.ColumnDefinitions[8].ActualWidth >= 110);
+            var forcedLiquidation = tradesHeader.ColumnDefinitions.Single(c => c.SharedSizeGroup == "ForcedLiquidation");
+            Assert.True(forcedLiquidation.ActualWidth >= 110, $"ForcedLiquidation width: {forcedLiquidation.ActualWidth}");
         }
         finally
         {

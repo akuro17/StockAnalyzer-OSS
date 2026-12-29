@@ -114,7 +114,7 @@ public sealed class MultiSymbolComparisonTests
     }
 
 
-    private static ChartViewModel CreateViewModel(Func<GlobalChartSettings, GlobalChartSettings>? configureSettings = null, StockAnalyzer.Core.Services.Analysis.IAnalysisPipelineService? pipeline = null)
+    private static ChartViewModel CreateViewModel(Func<GlobalChartSettings, GlobalChartSettings>? configureSettings = null, StockAnalyzer.Core.Services.Analysis.IAnalysisPipelineService? pipeline = null, SynchronousDispatcherService? dispatcher = null)
     {
         var settings = new GlobalChartSettings { IsSubWindowVisible = false };
         if (configureSettings != null)
@@ -132,7 +132,7 @@ public sealed class MultiSymbolComparisonTests
             null!,
             new ThemeManager(),
             settingsManager,
-            new SynchronousDispatcherService(),
+            dispatcher ?? new SynchronousDispatcherService(),
             null,
             pipeline!,
             null,
@@ -144,18 +144,32 @@ public sealed class MultiSymbolComparisonTests
     [Fact]
     public async Task GuiMemberIndicatorAndSavedShapesUseRealOwnerTimeAxisAndReplayWithoutAllocations()
     {
-        using var vm=CreateViewModel(pipeline:new StockAnalyzer.Core.Services.Analysis.AnalysisPipelineService());
+        var dispatcher = new SynchronousDispatcherService();
+        using var vm=CreateViewModel(pipeline:new StockAnalyzer.Core.Services.Analysis.AnalysisPipelineService(), dispatcher:dispatcher);
         var start=new DateTime(2025,2,3,0,0,0,DateTimeKind.Utc);
         var cut=DateOnly.FromDateTime(start);
         CoreCandleData Bar(int day,decimal price,long volume=9)=>new(start.AddDays(day),price,price+2,price-2,price,volume);
         var a=new[]{Bar(-1,100),Bar(0,100),Bar(4,110,0)};
         var b=new[]{Bar(-1,200),Bar(0,200),Bar(1,180,0)};
-        vm.Symbol="EXT20A";vm.Candles=a;
-        vm.ConfigureSameAxisComparison(true,[new("EXT20A",ChartType.Line),new("EXT20B",ChartType.Line)],ChartNormalizationMode.Index100);
-        vm.Indicators.Add(new CoreIndicatorSettings { Id="ma",TypeEnum=IndicatorType.SMA,IsEnabled=true,IsOverlay=true,
-            ParameterObject=new StockAnalyzer.Core.Models.Parameters.CoreSmaParameter{Period=2}});
-        Assert.True(vm.SetSameAxisComparisonDataFromMemory(new Dictionary<string,IReadOnlyList<CoreCandleData>>{{"EXT20A",a},{"EXT20B",b}},windowStart:cut,windowEnd:cut.AddDays(4)));
-        vm.SetComparisonIndicatorTarget("ma","EXT20B");
+        vm.Symbol="EXT20A";
+        await ViewModels.ChartViewModelTestWaits.AwaitLoadsAsync(vm).WaitAsync(TimeSpan.FromSeconds(30));
+        dispatcher.Run(() =>
+        {
+            vm.Candles=a;
+            vm.Indicators.Add(new CoreIndicatorSettings { Id="ma",TypeEnum=IndicatorType.SMA,IsEnabled=true,IsOverlay=true,
+                ParameterObject=new StockAnalyzer.Core.Models.Parameters.CoreSmaParameter{Period=2}});
+        });
+        // Finish the primary calculation before it can trigger another comparison output generation.
+        await ViewModels.ChartViewModelTestWaits.EventuallyAsync(() =>
+            Assert.True(dispatcher.Run(() => vm.IndicatorResults?.ContainsKey("ma") == true)));
+        dispatcher.Run(() =>
+        {
+            // Install the fixed calendar and target in one UI turn, before any posted data-load completion.
+            vm.ConfigureSameAxisComparison(true,[new("EXT20A",ChartType.Line),new("EXT20B",ChartType.Line)],ChartNormalizationMode.Index100);
+            Assert.True(vm.SetSameAxisComparisonDataFromMemory(new Dictionary<string,IReadOnlyList<CoreCandleData>>{{"EXT20A",a},{"EXT20B",b}},windowStart:cut,windowEnd:cut.AddDays(4)));
+            vm.SetComparisonIndicatorTarget("ma","EXT20B");
+            Assert.Equal(new[]{cut,cut.AddDays(1),cut.AddDays(4)},vm.SameAxisComparisonPrepared!.Dates);
+        });
         await vm.RefreshComparisonOutputsAsync();
         Assert.True(vm.ComparisonOutputs.ContainsKey("ma"),vm.IndicatorSoftWarningText);
         Assert.Equal(new decimal?[]{100,95,null},vm.ComparisonOutputs["ma"].MainValues);

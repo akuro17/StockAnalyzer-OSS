@@ -49,6 +49,15 @@ public static class PythonIpcLimits
     public const int MinQueryStartIndex = -1;
     public const double MinThreshold = 0.0;
     public const double MaxThreshold = 1.0;
+    public const int MaxRequestBytes = 16 * 1024 * 1024;
+    public const int MaxTransferBytes = 256 * 1024 * 1024;
+
+    internal static void ValidateTransferSize(long bytes)
+    {
+        if (bytes is <= 0 or > MaxTransferBytes)
+            throw new ArgumentOutOfRangeException(nameof(bytes), bytes, "Arrow transfer size is outside the supported range.");
+    }
+
     public const int MaxTransferRows = 100000;
     public const int MaxTransferColumns = 32;
 }

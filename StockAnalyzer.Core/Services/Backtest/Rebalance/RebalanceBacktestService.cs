@@ -36,6 +36,7 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
     private readonly IReadOnlyFundamentalsSource? _fundamentalsSource;
     private readonly ISplitDividendSource? _splitDividendSource;
     private readonly TimeProvider? _timeProvider;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public RebalanceBacktestService(
         IDataService dataService,
@@ -43,7 +44,8 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         IReadOnlyMarketDataSource? metadataSource = null,
         IReadOnlyFundamentalsSource? fundamentalsSource = null,
         ISplitDividendSource? splitDividendSource = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _screenerService = screenerService ?? throw new ArgumentNullException(nameof(screenerService));
@@ -51,6 +53,7 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         _fundamentalsSource = fundamentalsSource;
         _splitDividendSource = splitDividendSource;
         _timeProvider = timeProvider;
+        _quarantineStore = quarantineStore;
     }
 
     public async Task<RebalanceBacktestResult> RunAsync(
@@ -829,6 +832,11 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (_quarantineStore is not null)
+            {
+                await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+            }
 
             IReadOnlyList<CandleData> rawBars = await _dataService.LoadCandlesAsync(symbol, TimeFrame.D1, count: 0).ConfigureAwait(false);
             IReadOnlyList<CandleData> boundedBars = BoundBarsUpToEndDate(rawBars, endDate, out DateOnly? lastBarDate);

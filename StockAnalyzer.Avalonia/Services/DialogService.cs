@@ -756,7 +756,7 @@ public partial class DialogService : IDialogService
         StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService)
         => ShowDrawingSettingsDialogAsync(drawing, onApply, coordinator, candles, transformResolver, layerService, null);
 
-    public async Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
+    public Task<DrawingSettingsResult> ShowDrawingSettingsDialogAsync(
         StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
         Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
         StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
@@ -764,19 +764,67 @@ public partial class DialogService : IDialogService
         Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
         StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService,
         StockAnalyzer.Avalonia.Drawing.DrawingViewportEligibilityContext? eligibilityContext)
+        => ShowDrawingSettingsWithPreviewAsync(drawing, onApply, coordinator, candles, transformResolver, layerService, eligibilityContext);
+
+    public async Task<DrawingSettingsResult> ShowDrawingSettingsWithPreviewAsync(
+        StockAnalyzer.Avalonia.Drawing.IChartObject drawing,
+        Action<StockAnalyzer.Avalonia.Drawing.IChartObject>? onApply,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        IReadOnlyList<CoreCandleData>? candles,
+        Func<int, StockAnalyzer.Avalonia.Drawing.ICoordinateTransform?>? transformResolver,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingLayerService? layerService,
+        StockAnalyzer.Avalonia.Drawing.DrawingViewportEligibilityContext? eligibilityContext,
+        Action? redrawPreview = null,
+        Func<Guid, StockAnalyzer.Avalonia.Drawing.IChartObject?>? resolveTarget = null)
     {
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             return await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 var registry = _serviceProvider?.GetService<IDrawingSettingsPanelRegistry>();
-                var dialog = new Views.Dialogs.DrawingSettingsDialog(drawing, registry, onApply, coordinator, candles, transformResolver, layerService, eligibilityContext);
-                var result = await dialog.ShowDialog<DrawingSettingsResult?>(desktop.MainWindow!);
-                return result ?? DrawingSettingsResult.None;
+                bool retriedAcquisition = false;
+                while (true)
+                {
+                    var id = drawing.Id;
+                    var dialog = new Views.Dialogs.DrawingSettingsDialog(drawing, registry, onApply, coordinator, candles, transformResolver, layerService, eligibilityContext)
+                    {
+                        RedrawPreview = redrawPreview
+                    };
+                    if (dialog.RetryAfterRestore)
+                    {
+                        // A stale tab was refreshed before panel binding. Bound automatic retries.
+                        dialog.Close();
+                        if (retriedAcquisition) return DrawingSettingsResult.None;
+                        retriedAcquisition = true;
+                    }
+                    else
+                    {
+                        var result = await dialog.ShowDialog<DrawingSettingsResult?>(desktop.MainWindow!);
+                        if (!dialog.RetryAfterRestore) return result ?? DrawingSettingsResult.None;
+                        retriedAcquisition = false;
+                    }
+
+                    if (ResolveRestoredDrawing(drawing, id, coordinator, resolveTarget) is not { } live)
+                        return DrawingSettingsResult.None;
+                    drawing = live;
+                }
             });
         }
         return DrawingSettingsResult.None;
     }
+
+    internal static StockAnalyzer.Avalonia.Drawing.IChartObject? ResolveRestoredDrawing(
+        StockAnalyzer.Avalonia.Drawing.IChartObject retired, Guid originalId,
+        StockAnalyzer.Avalonia.Services.Drawing.IDrawingEditCoordinator? coordinator,
+        Func<Guid, StockAnalyzer.Avalonia.Drawing.IChartObject?>? resolveTarget)
+    {
+        if (coordinator == null || !coordinator.TryResolveCurrentRuntimeId(originalId, out var currentId)
+            || resolveTarget?.Invoke(currentId) is not { } live || live.Id != currentId
+            || live.GetType() != retired.GetType() || ReferenceEquals(live, retired))
+            return null;
+        return live;
+    }
+
     public async Task<Color?> ShowColorPickerAsync(Color initialColor)
     {
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

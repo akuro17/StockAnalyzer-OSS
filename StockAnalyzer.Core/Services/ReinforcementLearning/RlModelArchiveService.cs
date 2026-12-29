@@ -60,7 +60,7 @@ public enum RlArchiveImportFailure
 
 /// <summary>
 /// Safety bounds of one archive extraction (decompression-bomb guard). They are code constants, not settings: a bound that protects the disk must not be
-/// editable. No total bound is needed, it follows from the two: at most <see cref="MaxEntries"/> files of at most <see cref="MaxEntryBytes"/> each.
+/// editable. These two bounds apply to payloads only; the archive manifest has a separate <see cref="RlContract.BufferByteLimit"/> allowance.
 /// </summary>
 /// <param name="MaxEntryBytes">Largest uncompressed size of one entry.</param>
 /// <param name="MaxEntries">Largest number of payload entries (the archive manifest is not counted).</param>
@@ -100,12 +100,18 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
     private const string BackupSuffix = ".bak";
     private const int CopyBufferBytes = 81_920;
     private readonly RlArchiveLimits _limits;
+    private readonly long _manifestByteLimit;
 
     /// <param name="limits">The extraction bounds; null uses <see cref="RlArchiveLimits.Default"/>.</param>
-    public RlModelArchiveService(RlArchiveLimits? limits = null)
+    public RlModelArchiveService(RlArchiveLimits? limits = null) : this(limits, RlContract.BufferByteLimit) { }
+
+    internal RlModelArchiveService(RlArchiveLimits? limits, long manifestByteLimit)
     {
         _limits = limits ?? RlArchiveLimits.Default;
         _limits.Validate();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(manifestByteLimit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(manifestByteLimit, RlContract.BufferByteLimit);
+        _manifestByteLimit = manifestByteLimit;
     }
 
     public async Task<string> ExportCheckpointArchiveAsync(string checkpointDirectory, string destinationZipPath, CancellationToken ct = default)
@@ -162,12 +168,18 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
             using var archive = ZipFile.OpenRead(sourceZipPath);
             ct.ThrowIfCancellationRequested();
 
+            var payload = new List<(string Key, ZipArchiveEntry Entry)>();
+            var limitFailure = CheckLimits(archive, payload, out var manifestEntry, ct);
+            if (limitFailure is not null)
+                return Failure(destinationDirectory, limitFailure);
+
             RlArchiveManifest? manifest = null;
-            var manifestEntry = archive.GetEntry(ManifestEntryName);
             if (manifestEntry is not null)
             {
                 using var stream = manifestEntry.Open();
-                manifest = await JsonSerializer.DeserializeAsync<RlArchiveManifest>(stream, cancellationToken: ct).ConfigureAwait(false);
+                var parsed = await ReadManifestAsync(stream, destinationDirectory, ct).ConfigureAwait(false);
+                if (parsed.Failure is not null) return parsed.Failure;
+                manifest = parsed.Manifest;
             }
 
             string safeBasePrefix = fullDest.EndsWith(Path.DirectorySeparatorChar)
@@ -203,13 +215,9 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
                 ? fullTargetDir
                 : fullTargetDir + Path.DirectorySeparatorChar;
 
-            var limitFailure = CheckLimits(archive);
-            if (limitFailure is not null)
-                return Failure(destinationDirectory, limitFailure);
-
             // No manifest: nothing to verify against, imported as GenericKind. It still goes through the same staging, collision check and
             // publish-with-rollback as a verified archive; only the checksum comparison is skipped.
-            var staged = ExtractStaged(archive, manifest, targetDir, safeTargetPrefix, pathComparison, ct);
+            var staged = ExtractStaged(payload, manifest, targetDir, safeTargetPrefix, pathComparison, ct);
             if (staged.Failure is not null)
                 return Failure(destinationDirectory, staged.Failure);
             int fileCount = staged.FileCount;
@@ -241,7 +249,7 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
     /// without one (<paramref name="manifest"/> is null) only that checksum comparison is skipped.
     /// </summary>
     private (int FileCount, Refusal? Failure) ExtractStaged(
-        ZipArchive archive,
+        List<(string Key, ZipArchiveEntry Entry)> payload,
         RlArchiveManifest? manifest,
         string targetDir,
         string safeTargetPrefix,
@@ -252,18 +260,15 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
         string stagingPrefix = stagingDir + Path.DirectorySeparatorChar;
 
         var entries = new List<(string Key, ZipArchiveEntry Entry, string StagedPath, string FinalPath)>();
-        foreach (var entry in archive.Entries)
+        foreach (var (key, entry) in payload)
         {
             ct.ThrowIfCancellationRequested();
-            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\')) continue;
-            if (entry.FullName == ManifestEntryName) continue;
-
-            string finalPath = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
-            string stagedPath = Path.GetFullPath(Path.Combine(stagingDir, entry.FullName));
+            string finalPath = Path.GetFullPath(Path.Combine(targetDir, key));
+            string stagedPath = Path.GetFullPath(Path.Combine(stagingDir, key));
             if (!finalPath.StartsWith(safeTargetPrefix, pathComparison) || !stagedPath.StartsWith(stagingPrefix, pathComparison))
                 throw EscapesTarget(entry.FullName);
 
-            entries.Add((entry.FullName.Replace('\\', '/'), entry, stagedPath, finalPath));
+            entries.Add((key, entry, stagedPath, finalPath));
         }
 
         // Null without a manifest: nothing is listed, so nothing is compared.
@@ -351,8 +356,8 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
         }
     }
 
-    private Refusal TooLarge(string key)
-        => new(RlArchiveImportFailure.EntryTooLarge, key, $"Archive entry '{key}' exceeds the size limit of {_limits.MaxEntryBytes} bytes.");
+    private static Refusal TooLarge(string key, long limit)
+        => new(RlArchiveImportFailure.EntryTooLarge, key, $"Archive entry '{key}' exceeds the size limit of {limit} bytes.");
 
     private static ArchiveRefusedException EscapesTarget(string entryName)
         => new(new Refusal(RlArchiveImportFailure.PathEscape, entryName, $"Entry '{entryName}' escapes target directory (ZipSlip prevention)."));
@@ -369,21 +374,102 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
         public Refusal Refusal { get; } = refusal;
     }
 
-    /// <summary>Rejects an archive with too many payload entries or an entry whose declared size is above the bound; nothing has been extracted yet.</summary>
-    private Refusal? CheckLimits(ZipArchive archive)
+    /// <summary>Preflight every entry before reading the manifest or extracting a payload.</summary>
+    private Refusal? CheckLimits(ZipArchive archive, List<(string Key, ZipArchiveEntry Entry)> payload,
+        out ZipArchiveEntry? manifest, CancellationToken ct)
     {
-        int count = 0;
+        manifest = null;
         foreach (var entry in archive.Entries)
         {
-            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\')) continue;
-            if (entry.FullName == ManifestEntryName) continue;
-            if (++count > _limits.MaxEntries)
+            ct.ThrowIfCancellationRequested();
+            string key = entry.FullName.Replace('\\', '/');
+            if (IsUnsafeArchivePath(key, entry.ExternalAttributes)) throw EscapesTarget(entry.FullName);
+            if (entry.FullName.Equals(ManifestEntryName, StringComparison.Ordinal))
+            {
+                if (manifest is not null)
+                    return new Refusal(RlArchiveImportFailure.EntryCollision, ManifestEntryName, $"Archive entry '{ManifestEntryName}' collides with another entry of the archive.");
+                if (entry.Length > _manifestByteLimit) return TooLarge(ManifestEntryName, _manifestByteLimit);
+                manifest = entry;
+                continue;
+            }
+
+            if (key.EndsWith('/')) continue;
+            if (payload.Count == _limits.MaxEntries)
                 return new Refusal(RlArchiveImportFailure.TooManyEntries, _limits.MaxEntries.ToString(CultureInfo.InvariantCulture), $"Archive holds more than {_limits.MaxEntries} entries.");
-            if (entry.Length > _limits.MaxEntryBytes)
-                return TooLarge(entry.FullName.Replace('\\', '/'));
+            if (entry.Length > _limits.MaxEntryBytes) return TooLarge(key, _limits.MaxEntryBytes);
+            payload.Add((key, entry));
+        }
+        return null;
+    }
+
+    private static bool IsUnsafeArchivePath(string key, int attributes)
+    {
+        const int unixFileTypeMask = 0xF000, unixSymbolicLink = 0xA000;
+        return ((attributes >> 16) & unixFileTypeMask) == unixSymbolicLink || (attributes & (int)FileAttributes.ReparsePoint) != 0
+            || key.StartsWith('/') || (key.Length >= 2 && char.IsAsciiLetter(key[0]) && key[1] == ':') || key.Contains('\0')
+            || key == ".." || key.StartsWith("../", StringComparison.Ordinal)
+            || key.EndsWith("/..", StringComparison.Ordinal) || key.Contains("/../", StringComparison.Ordinal);
+    }
+
+    internal async Task<(RlArchiveManifest? Manifest, RlArchiveImportResult? Failure)> ReadManifestAsync(
+        Stream input, string destinationDirectory, CancellationToken ct)
+    {
+        using var limited = new ManifestReadStream(input, _manifestByteLimit);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var manifest = await JsonSerializer.DeserializeAsync<RlArchiveManifest>(limited, cancellationToken: ct).ConfigureAwait(false);
+            // DeserializeAsync reads a single JSON value and trailing whitespace to EOF. Never accept a partial read.
+            if (!limited.ReachedEof) throw new JsonException("Archive manifest did not reach the end of the stream.");
+            return (manifest, null);
+        }
+        catch (ArchiveRefusedException ex)
+        {
+            return (null, Failure(destinationDirectory, ex.Refusal));
+        }
+    }
+
+    // The caller owns the entry stream. Reading at the ceiling is a one-byte EOF probe, not a synthetic EOF.
+    private sealed class ManifestReadStream(Stream source, long limit) : Stream
+    {
+        private readonly long _limit = limit;
+        private long _remaining = limit;
+        public bool ReachedEof { get; private set; }
+        private int RequestSize(int requested) => requested <= _remaining ? requested : (int)_remaining + 1;
+
+        private int CountRead(int count, int requested)
+        {
+            if (count > _remaining) throw new ArchiveRefusedException(TooLarge(ManifestEntryName, _limit));
+            _remaining -= count;
+            if (count == 0 && requested > 0) ReachedEof = true;
+            return count;
         }
 
-        return null;
+        public override int Read(byte[] buffer, int offset, int count)
+            => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+            => CountRead(source.Read(buffer[..RequestSize(buffer.Length)]), buffer.Length);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct)
+            => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            int read = await source.ReadAsync(buffer[..RequestSize(buffer.Length)], ct).ConfigureAwait(false);
+            return CountRead(read, buffer.Length);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
     }
 
     /// <summary>
@@ -403,7 +489,7 @@ public sealed class RlModelArchiveService : IRlModelArchiveService
             {
                 written += read;
                 if (written > _limits.MaxEntryBytes)
-                    throw new ArchiveRefusedException(TooLarge(key));
+                    throw new ArchiveRefusedException(TooLarge(key, _limits.MaxEntryBytes));
                 output.Write(buffer, 0, read);
             }
         }

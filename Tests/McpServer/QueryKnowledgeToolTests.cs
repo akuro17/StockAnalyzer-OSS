@@ -607,6 +607,87 @@ public sealed class QueryKnowledgeToolTests : IDisposable
         Assert.Equal(cts.Token, error.CancellationToken); Assert.Empty(h.SnapshotMostRecentFirst());
     }
 
+    [Fact]
+    public async Task EntityRegistrationDetails_RequiresEntitiesModeAndChecksLiveMasterBeforeMissing()
+    {
+        using var provider = Fixture(KnowledgeStoreStatus.Missing);
+        var handles = new McpResultHandleStore();
+
+        var wrongMode = await Assert.ThrowsAsync<ToolException>(() => Invoke(
+            CreateTool(provider, new RegisteredGateway("AAA"), handles),
+            """{"mode":"relations","entityId":"entity:a","includeEntityRegistrationDetails":true}"""));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, wrongMode.Code);
+        Assert.Equal("includeEntityRegistrationDetails", wrongMode.Parameter);
+        Assert.Equal(0, provider.ReadCount);
+
+        var brokenMaster = await Assert.ThrowsAsync<ToolException>(() => Invoke(
+            CreateTool(provider, new RegisteredGateway() { MasterUnavailable = true }, handles),
+            """{"mode":"entities","includeEntityRegistrationDetails":true}"""));
+        Assert.Equal(ToolErrorCodes.DataUnavailable, brokenMaster.Code);
+        Assert.Equal(0, provider.ReadCount);
+
+        using var missingOk = JsonDocument.Parse(await Invoke(
+            CreateTool(provider, new RegisteredGateway("AAA"), handles),
+            """{"mode":"entities","includeEntityRegistrationDetails":true}"""));
+        Assert.Equal("missing", missingOk.RootElement.GetProperty("storeStatus").GetString());
+        Assert.Equal(0, missingOk.RootElement.GetProperty("unregisteredEntityCount").GetInt32());
+        Assert.Equal(0, missingOk.RootElement.GetProperty("unresolvedEntityCount").GetInt32());
+        Assert.Empty(missingOk.RootElement.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task EntityRegistrationDetails_SeparatesDictionaryAndLiveRegistrationAndCountsWithoutChangingDefault()
+    {
+        using var fixture = Fixture();
+        KnowledgeSnapshot baseline = await fixture.GetSnapshotAsync();
+        var invalidRow = baseline.Entities[1] with { EntityId = "entity:invalid", CanonicalSymbol = "X/Y", IsRegistered = true };
+        var staleRegisteredRow = baseline.Entities[2] with { EntityId = "entity:stale", CanonicalSymbol = "STALE", IsRegistered = true };
+        using var provider = new StubProvider(baseline with
+        {
+            Entities = baseline.Entities.Add(invalidRow).Add(staleRegisteredRow),
+        });
+        var gateway = new RegisteredGateway("AAA", "BBB", "CCC");
+        var handles = new McpResultHandleStore();
+        var tool = CreateTool(provider, gateway, handles);
+
+        string defaultJson = await Invoke(tool, """{"mode":"entities"}""");
+        using var defaultDoc = JsonDocument.Parse(defaultJson);
+        Assert.False(defaultDoc.RootElement.TryGetProperty("unregisteredEntityCount", out _));
+        Assert.Equal(0, gateway.ReadCount);
+
+        using var detailed = JsonDocument.Parse(await Invoke(
+            tool,
+            """{"mode":"entities","includeEntityRegistrationDetails":true,"storeResult":true}"""));
+        var root = detailed.RootElement;
+        // UNREG (dict=false), CURRENCY (dict=true, not live), STALE (dict=true, not live) -> 3 unregistered; X/Y -> 1 unresolved.
+        Assert.Equal(3, root.GetProperty("unregisteredEntityCount").GetInt32());
+        Assert.Equal(1, root.GetProperty("unresolvedEntityCount").GetInt32());
+
+        var byId = root.GetProperty("items").EnumerateArray().ToDictionary(e => e.GetProperty("entityId").GetString()!);
+        Assert.Equal("BBB", byId["entity:b"].GetProperty("resolvedSymbol").GetString());
+        Assert.True(byId["entity:b"].GetProperty("dictionaryIsRegistered").GetBoolean());
+        Assert.True(byId["entity:b"].GetProperty("isLiveRegistered").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, byId["entity:b"].GetProperty("unresolvedReason").ValueKind);
+
+        Assert.Equal("STALE", byId["entity:stale"].GetProperty("resolvedSymbol").GetString());
+        Assert.True(byId["entity:stale"].GetProperty("dictionaryIsRegistered").GetBoolean());
+        Assert.False(byId["entity:stale"].GetProperty("isLiveRegistered").GetBoolean());
+
+        Assert.Equal("UNREG", byId["entity:unregistered"].GetProperty("resolvedSymbol").GetString());
+        Assert.False(byId["entity:unregistered"].GetProperty("dictionaryIsRegistered").GetBoolean());
+        Assert.False(byId["entity:unregistered"].GetProperty("isLiveRegistered").GetBoolean());
+
+        Assert.Equal(JsonValueKind.Null, byId["entity:invalid"].GetProperty("resolvedSymbol").ValueKind);
+        Assert.True(byId["entity:invalid"].GetProperty("dictionaryIsRegistered").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, byId["entity:invalid"].GetProperty("isLiveRegistered").ValueKind);
+        Assert.Equal("no_valid_canonical_symbol", byId["entity:invalid"].GetProperty("unresolvedReason").GetString());
+
+        // EC1705-U1 = A1: result handle strictly retains registered canonical symbols only,
+        // and preloaded live master is reused without a duplicate gateway read.
+        Assert.Equal(new[] { "AAA", "BBB", "CCC" }, handles.ResolveSymbols(ResultId(detailed), 0, 10));
+        Assert.Equal(1, gateway.ReadCount);
+    }
+
     private QueryKnowledgeTool CreateTool(IKnowledgeSnapshotProvider provider, RegisteredGateway gateway, McpResultHandleStore handles) =>
         new(gateway, provider, new RelationGraphQueryService(provider), new StructuredTagQueryService(provider),
             new FileReadOnlyTemplateSource(_tempDir), new EmbeddedRelationPresetCatalog(), handles, new McpLimits());

@@ -8,6 +8,11 @@ using StockAnalyzer.Core.Models.Drawing;
 
 namespace StockAnalyzer.Avalonia.Services.Drawing;
 
+internal interface IDrawingSettingsEditGuard
+{
+    DrawingBeginResult BeginSettingsEdit(IChartObject target);
+}
+
 /// <summary>
 /// Interface for the central coordinator mediating drawing mutations,
 /// in-memory undo/redo history, and disk persistence events.
@@ -55,7 +60,7 @@ public interface IDrawingEditCoordinator : IDisposable
 /// - Single authoritative persistence notification via <see cref="CommitSucceeded"/> on change.
 /// - Fresh runtime object materialization and deferred recalculation on Undo/Redo (P3-04/S07).
 /// </summary>
-public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
+public sealed class DrawingEditCoordinator : IDrawingEditCoordinator, IDrawingSettingsEditGuard
 {
     private readonly object _lock = new();
     private readonly ChartObjectManager _manager;
@@ -120,45 +125,42 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
         }
     }
 
-    public DrawingBeginResult BeginEdit(DrawingOperationKind kind)
+    public DrawingBeginResult BeginEdit(DrawingOperationKind kind) => BeginEditCore(kind, null);
+
+    DrawingBeginResult IDrawingSettingsEditGuard.BeginSettingsEdit(IChartObject target) =>
+        BeginEditCore(DrawingOperationKind.SettingsApply, target);
+
+    private DrawingBeginResult BeginEditCore(DrawingOperationKind kind, IChartObject? target)
     {
         lock (_lock)
         {
             ThrowIfDisposed();
 
-            // F02: If coordinator already has an active edit in progress, reject as Busy immediately
-            // without touching session lock or history state.
-            if (_activeEditToken.HasValue)
-            {
+            // Synchronous history/session notifications can re-enter this lock during acquisition or publication.
+            if (_activeEditToken.HasValue || _sessionOwnerToken.HasValue || !_session.TryAcquireEdit(out var owner))
                 return DrawingBeginResult.Busy();
-            }
 
-            bool acquiredSessionThisCall = false;
-            if (!_sessionOwnerToken.HasValue)
+            _sessionOwnerToken = owner;
+            try
             {
-                if (!_session.TryAcquireEdit(out var sToken))
+                var originalId = target?.Id;
+                RunBeforeMutation();
+                if (target != null && originalId is Guid id)
                 {
-                    return DrawingBeginResult.Busy();
+                    // Reload may retire the target before a history token exists.
+                    if (_session.TryResolveCurrentRuntimeId(id, out var currentId)) id = currentId;
+                    if (!ReferenceEquals(_manager.GetObject(id), target))
+                        return DrawingBeginResult.Fail(DrawingCommandStatus.NotFound);
                 }
-                _sessionOwnerToken = sToken;
-                acquiredSessionThisCall = true;
-            }
-
-            RunBeforeMutation();
-            var before = CaptureActiveContextState();
-            var beginResult = _historyService.BeginEdit(kind, before);
-            if (!beginResult.IsSuccess)
-            {
-                if (acquiredSessionThisCall && _sessionOwnerToken.HasValue)
-                {
-                    _session.ReleaseEdit(_sessionOwnerToken.Value);
-                    _sessionOwnerToken = null;
-                }
+                var before = CaptureActiveContextState(CaptureFullDocument());
+                var beginResult = _historyService.BeginEdit(kind, before);
+                if (beginResult.IsSuccess) _activeEditToken = beginResult.Token;
                 return beginResult;
             }
-
-            _activeEditToken = beginResult.Token;
-            return beginResult;
+            finally
+            {
+                if (!_activeEditToken.HasValue) ReleaseCompletedEdit();
+            }
         }
     }
 
@@ -178,74 +180,44 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
                 return DrawingCommandResult.Fail(DrawingCommandStatus.InvalidArgument, "Edit token mismatch or not active.");
             }
 
-            // F05: Validate session update acceptance BEFORE committing history destructively
-            if (!_session.CanUpdateDocument(Key, _sessionOwnerToken))
-            {
-                var cancelRes = _historyService.Cancel(token);
-                _activeEditToken = null;
-                if (cancelRes.IsSuccess && cancelRes.RestoredState.HasValue)
-                {
-                    RestoreContextState(cancelRes.RestoredState.Value, notifyPersistence: false);
-                }
-                if (_sessionOwnerToken.HasValue)
-                {
-                    _session.ReleaseEdit(_sessionOwnerToken.Value);
-                    _sessionOwnerToken = null;
-                }
-                return DrawingCommandResult.Fail(DrawingCommandStatus.Busy, "Session rejected update.");
-            }
-
             DrawingCommandResult result;
+            DrawingDocumentState fullDoc;
             try
             {
-                var after = CaptureActiveContextState();
-                result = _historyService.Commit(token, after);
-            }
-            catch
-            {
+                if (!_session.CanUpdateDocument(Key, _sessionOwnerToken))
+                {
+                    var cancelled = _historyService.Cancel(token);
+                    _activeEditToken = null;
+                    if (cancelled.IsSuccess && cancelled.RestoredState.HasValue)
+                        RestoreContextState(cancelled.RestoredState.Value, notifyPersistence: false);
+                    return DrawingCommandResult.Fail(DrawingCommandStatus.Busy, "Session rejected update.");
+                }
+
+                // Freeze the exact document published on success before history becomes irreversible.
+                fullDoc = CaptureFullDocument();
+                result = _historyService.Commit(token, CaptureActiveContextState(fullDoc));
                 _activeEditToken = null;
-                if (_sessionOwnerToken.HasValue)
+                if (result.IsSuccess)
                 {
-                    _session.ReleaseEdit(_sessionOwnerToken.Value);
-                    _sessionOwnerToken = null;
+                    _sessionStore?.EnforceGlobalHistoryBudget();
+                    _session.TryUpdateDocument(fullDoc, _sessionOwnerToken);
                 }
-                throw;
-            }
-            _activeEditToken = null;
-
-            if (result.IsSuccess)
-            {
-                _sessionStore?.EnforceGlobalHistoryBudget();
-
-                var fullDoc = CaptureFullDocument();
-                _session.TryUpdateDocument(fullDoc, _sessionOwnerToken);
-
-                if (_sessionOwnerToken.HasValue)
-                {
-                    _session.ReleaseEdit(_sessionOwnerToken.Value);
-                    _sessionOwnerToken = null;
-                }
-                try
-                {
-                    CommitSucceeded?.Invoke(this, fullDoc);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"CommitSucceeded subscriber error: {ex.Message}");
-                }
-            }
-            else
-            {
-                if (result.Status == DrawingCommandStatus.CapacityExceeded && result.RestoredState.HasValue)
+                else if (result.Status == DrawingCommandStatus.CapacityExceeded && result.RestoredState.HasValue)
                 {
                     RestoreContextState(result.RestoredState.Value, notifyPersistence: false);
                 }
-                if (_sessionOwnerToken.HasValue)
-                {
-                    _session.ReleaseEdit(_sessionOwnerToken.Value);
-                    _sessionOwnerToken = null;
-                }
             }
+            catch
+            {
+                if (_activeEditToken.HasValue && _historyService.IsEditing) _historyService.Cancel(token);
+                throw;
+            }
+            finally
+            {
+                ReleaseCompletedEdit();
+            }
+
+            if (result.IsSuccess) DrawingNotifications.Publish(CommitSucceeded, this, fullDoc);
 
             return result;
         }
@@ -266,20 +238,27 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
                 return DrawingCommandResult.Fail(DrawingCommandStatus.InvalidArgument, "Edit token mismatch or not active.");
             }
 
-            var result = _historyService.Cancel(token);
-            _activeEditToken = null;
-
-            if (result.IsSuccess && result.RestoredState.HasValue)
+            try
             {
-                RestoreContextState(result.RestoredState.Value, notifyPersistence: false);
+                var result = _historyService.Cancel(token);
+                _activeEditToken = null;
+                if (result.IsSuccess && result.RestoredState.HasValue)
+                    RestoreContextState(result.RestoredState.Value, notifyPersistence: false);
+                return result;
             }
-            if (_sessionOwnerToken.HasValue)
+            finally
             {
-                _session.ReleaseEdit(_sessionOwnerToken.Value);
-                _sessionOwnerToken = null;
+                ReleaseCompletedEdit();
             }
-            return result;
         }
+    }
+
+    private void ReleaseCompletedEdit()
+    {
+        _activeEditToken = null;
+        if (_sessionOwnerToken is not Guid owner) return;
+        _session.ReleaseEdit(owner);
+        _sessionOwnerToken = null;
     }
 
     /// <summary>
@@ -428,9 +407,8 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
         }
     }
 
-    private FrozenContextState CaptureActiveContextState()
+    private FrozenContextState CaptureActiveContextState(DrawingDocumentState fullDoc)
     {
-        var fullDoc = CaptureFullDocument();
         string activeContextName = _manager.CurrentContext.ToString();
 
         var matched = fullDoc.Contexts.FirstOrDefault(c => c.ContextName == activeContextName);
@@ -594,24 +572,10 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
             {
                 var freshDoc = CaptureFullDocument();
                 _session.TryUpdateDocument(freshDoc, ownerToken ?? _sessionOwnerToken);
-                try
-                {
-                    CommitSucceeded?.Invoke(this, freshDoc);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"CommitSucceeded subscriber error: {ex.Message}");
-                }
+                DrawingNotifications.Publish(CommitSucceeded, this, freshDoc);
             }
 
-            try
-            {
-                SnapshotRestored?.Invoke(this, EventArgs.Empty);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"SnapshotRestored subscriber error: {ex.Message}");
-            }
+            DrawingNotifications.Publish(SnapshotRestored, this);
         }
         finally
         {
@@ -629,7 +593,7 @@ public sealed class DrawingEditCoordinator : IDrawingEditCoordinator
 
     private void OnHistoryChanged(object? sender, EventArgs e)
     {
-        StateChanged?.Invoke(this, EventArgs.Empty);
+        DrawingNotifications.Publish(StateChanged, this);
     }
 
     private void ThrowIfDisposed()

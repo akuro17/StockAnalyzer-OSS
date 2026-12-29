@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models.ReinforcementLearning;
@@ -186,6 +187,195 @@ public sealed class RlModelArchiveAndMetricsTests : IDisposable
     }
 
     private const string VerifiedArchiveId = "generation_verified";
+
+    [Fact]
+    public async Task ArchiveService_DuplicateExactManifest_IsRejectedBeforeAnyPublication()
+    {
+        string zipPath = BuildZip(new(), new());
+        using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Update))
+        {
+            byte[] content;
+            using (var memory = new MemoryStream())
+            {
+                using var original = archive.GetEntry(RlModelArchiveService.ManifestEntryName)!.Open();
+                original.CopyTo(memory);
+                content = memory.ToArray();
+            }
+
+            using var second = archive.CreateEntry(RlModelArchiveService.ManifestEntryName).Open();
+            second.Write(content);
+        }
+        string dest = Path.Combine(_testRoot, "duplicate_manifest");
+        var result = await new RlModelArchiveService().ImportArchiveAsync(zipPath, dest);
+        Assert.Equal((RlArchiveImportFailure.EntryCollision, RlModelArchiveService.ManifestEntryName), (result.Reason, result.ReasonArgument));
+        Assert.False(result.Success);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(dest));
+    }
+
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task ArchiveService_DeclaredManifestAllowance_IsIndependentOfPayload(int excess, bool accepted)
+    {
+        string zip = BuildZip(SamplePayload(), HashesOf(SamplePayload()));
+        long declared;
+        using (var archive = ZipFile.OpenRead(zip))
+            declared = archive.GetEntry(RlModelArchiveService.ManifestEntryName)!.Length;
+        long limit = declared - excess;
+        var service = new RlModelArchiveService(new RlArchiveLimits(16, 2), limit);
+        string dest = Path.Combine(_testRoot, "declared");
+        Directory.CreateDirectory(dest);
+        string existing = Path.Combine(dest, "existing.txt");
+        await File.WriteAllTextAsync(existing, "unchanged");
+
+        var result = await service.ImportArchiveAsync(zip, dest);
+
+        Assert.Equal(accepted, result.Success);
+        Assert.Equal("unchanged", await File.ReadAllTextAsync(existing));
+        if (accepted)
+        {
+            Assert.Equal(2, result.FileCount);
+            Assert.Equal(VerifiedArchiveId, result.Id);
+        }
+        else
+        {
+            Assert.Equal((RlArchiveImportFailure.EntryTooLarge, RlModelArchiveService.ManifestEntryName), (result.Reason, result.ReasonArgument));
+            Assert.Equal($"Archive entry '{RlModelArchiveService.ManifestEntryName}' exceeds the size limit of {limit} bytes.", result.Error);
+            Assert.Equal(new[] { existing }, Directory.GetFileSystemEntries(dest));
+        }
+    }
+
+    [Theory]
+    [InlineData(2, "item")]
+    [InlineData(1, RlModelArchiveService.ManifestEntryName)]
+    public async Task ArchiveService_DeclaredManifestLimitIsCheckedInPreflight(int manifestLimit, string expectedKey)
+    {
+        // Two ordinary two-byte entries. Their separate limits determine which check refuses the import.
+        string zip = BuildZip(new()
+        {
+            [RlModelArchiveService.ManifestEntryName] = "{}"u8.ToArray(),
+            ["item"] = "ok"u8.ToArray(),
+        }, null, includeManifest: false);
+        string dest = Path.Combine(_testRoot, "preflight");
+        var result = await new RlModelArchiveService(new RlArchiveLimits(1, 1), manifestLimit).ImportArchiveAsync(zip, dest);
+        Assert.Equal((RlArchiveImportFailure.EntryTooLarge, expectedKey), (result.Reason, result.ReasonArgument));
+        Assert.Empty(Directory.GetFileSystemEntries(dest));
+    }
+
+    // Each short read records the request *before* making progress, including the final one-byte EOF probe.
+    private sealed class ObservedManifestStream(byte[] bytes, int chunk, Action? afterRead = null) : MemoryStream(bytes)
+    {
+        internal List<(long Before, int Requested, int Read)> Reads { get; } = new();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            long before = Position;
+            int n = Read(buffer.Span[..Math.Min(chunk, buffer.Length)]);
+            Reads.Add((before, buffer.Length, n));
+            afterRead?.Invoke();
+            return ValueTask.FromResult(n);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ArchiveService_ActualManifestAllowance_CountsThroughTrailingWhitespace(int extra)
+    {
+        // The 32nd byte is ordinary trailing whitespace. No zip size declaration is consulted on this path.
+        const int limit = 32, chunk = 8;
+        byte[] bytes = Encoding.UTF8.GetBytes("{\"Id\":\"observed\"}".PadRight(limit + extra));
+        using var stream = new ObservedManifestStream(bytes, chunk);
+        var service = new RlModelArchiveService(null, limit);
+        var parsed = await service.ReadManifestAsync(stream, _testRoot, default);
+
+        Assert.Equal(limit + extra, stream.Position);
+        Assert.Equal(new[] { (0L, 33, 8), (8L, 25, 8), (16L, 17, 8), (24L, 9, 8), (32L, 1, extra) }, stream.Reads);
+        if (extra == 0)
+        {
+            Assert.Null(parsed.Failure);
+            Assert.Equal("observed", parsed.Manifest!.Id);
+        }
+        else
+        {
+            Assert.Null(parsed.Manifest);
+            Assert.Equal((RlArchiveImportFailure.EntryTooLarge, RlModelArchiveService.ManifestEntryName),
+                (parsed.Failure!.Reason, parsed.Failure.ReasonArgument));
+        }
+    }
+
+    [Fact]
+    public async Task ArchiveService_CancellationDuringManifestRead_IsNotARefusal()
+    {
+        using var cts = new CancellationTokenSource();
+        using var stream = new ObservedManifestStream("{}      "u8.ToArray(), 2, cts.Cancel);
+        var service = new RlModelArchiveService(null, 8);
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ReadManifestAsync(stream, _testRoot, cts.Token));
+        Assert.Equal(cts.Token, error.CancellationToken);
+        Assert.Single(stream.Reads);
+
+        string zip = BuildZip(new(), new());
+        string dest = Path.Combine(_testRoot, "cancelled");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ImportArchiveAsync(zip, dest, cts.Token));
+        Assert.Empty(Directory.GetFileSystemEntries(dest));
+    }
+
+    [Fact]
+    public async Task ArchiveService_TruncatedManifest_IsOtherAndLeavesExistingFilesAlone()
+    {
+        string zip = BuildZip(new() { [RlModelArchiveService.ManifestEntryName] = "{"u8.ToArray() }, null, includeManifest: false);
+        string dest = Path.Combine(_testRoot, "truncated");
+        Directory.CreateDirectory(dest);
+        string existing = Path.Combine(dest, "existing.txt");
+        await File.WriteAllTextAsync(existing, "original");
+
+        var result = await new RlModelArchiveService(null, 1).ImportArchiveAsync(zip, dest);
+        Assert.Equal((RlArchiveImportFailure.Other, (string?)null), (result.Reason, result.ReasonArgument));
+        Assert.Equal(new[] { existing }, Directory.GetFileSystemEntries(dest));
+        Assert.Equal("original", await File.ReadAllTextAsync(existing));
+    }
+
+    [Fact]
+    public async Task ArchiveService_CaseVariantOfManifestIsAnOrdinaryPayload()
+    {
+        string key = RlModelArchiveService.ManifestEntryName.ToUpperInvariant();
+        string zip = BuildZip(new() { [key] = "ordinary"u8.ToArray() }, null, includeManifest: false);
+        var result = await new RlModelArchiveService(new RlArchiveLimits(8, 1), 1)
+            .ImportArchiveAsync(zip, Path.Combine(_testRoot, "case"));
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(RlModelArchiveService.GenericKind, result.ArchiveKind);
+        Assert.Equal("ordinary", File.ReadAllText(Path.Combine(result.TargetDirectory, key)));
+    }
+
+    [Theory]
+    [InlineData((int)FileAttributes.ReparsePoint)]
+    [InlineData(unchecked((int)0xA0000000))]
+    public async Task ArchiveService_LinkAttributeOnEmptyEntry_IsRejectedBeforePublication(int attributes)
+    {
+        string zip = BuildZip(new() { ["metadata"] = Array.Empty<byte>() }, null, includeManifest: false);
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Update))
+            archive.GetEntry("metadata")!.ExternalAttributes = attributes;
+        string dest = Path.Combine(_testRoot, "metadata");
+        var result = await new RlModelArchiveService().ImportArchiveAsync(zip, dest);
+        Assert.Equal((RlArchiveImportFailure.PathEscape, "metadata"), (result.Reason, result.ReasonArgument));
+        Assert.Empty(Directory.GetFileSystemEntries(dest));
+    }
+
+    [Fact]
+    public async Task ArchiveService_ExportAndImportGeneration_PreservesNestedFile()
+    {
+        var service = new RlModelArchiveService(new RlArchiveLimits(16, 1));
+        string source = Path.Combine(_testRoot, VerifiedArchiveId);
+        Directory.CreateDirectory(Path.Combine(source, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(source, "sub", "sample.bin"), "model data");
+        string zip = await service.ExportGenerationArchiveAsync(source, Path.Combine(_testRoot, "generation.zip"));
+        var result = await service.ImportArchiveAsync(zip, Path.Combine(_testRoot, "generation_out"));
+        Assert.True(result.Success, result.Error);
+        Assert.Equal((RlModelArchiveService.GenerationKind, VerifiedArchiveId, 1), (result.ArchiveKind, result.Id, result.FileCount));
+        Assert.Equal("model data", await File.ReadAllTextAsync(Path.Combine(result.TargetDirectory, "sub", "sample.bin")));
+        Assert.Empty(Directory.GetDirectories(result.TargetDirectory, ".import-*"));
+    }
 
     /// <summary>Builds a zip whose manifest lists <paramref name="hashes"/>; payload entries are written as given.</summary>
     private string BuildZip(

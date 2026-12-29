@@ -8,6 +8,11 @@ public partial class IndicatorPropertiesDialog : Window
     public IndicatorPropertiesDialog()
     {
         InitializeComponent();
+        SubWindowKeys.BindEscape(this, () =>
+        {
+            if (DataContext is IndicatorPropertiesViewModel vm) vm.CancelCommand.Execute(null);
+            else Close(false);
+        });
     }
 
     protected override void OnDataContextChanged(System.EventArgs e)

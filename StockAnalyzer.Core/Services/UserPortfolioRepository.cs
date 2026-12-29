@@ -410,9 +410,10 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
     internal const string CashFileName = "cash.parquet";
     internal const string CashBalancesFileName = "cash_balances.parquet";
     public const string ExternalChangesFileName = "external_changes.json";
+    public const string ExternalChangesArchiveFileName = "external_changes.archive.jsonl";
     private const string BackupSuffix = ".bak";
 
-    /// <summary>Core Parquet and external change journal filenames backed up and recovered together.</summary>
+    /// <summary>Core Parquet and external change journal filenames backed up and recovered together (archive is excluded from 20-gen backups).</summary>
     internal static readonly string[] BackupAndRecoveryFileNames =
     {
         PositionsFileName,
@@ -430,6 +431,7 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
         CashFileName,
         CashBalancesFileName,
         ExternalChangesFileName,
+        ExternalChangesArchiveFileName,
         SwapMarkerFileName,
     };
 
@@ -649,7 +651,8 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
         (string TempPath, string TargetPath)? extraSwapMember,
         Func<CancellationToken, Task>? beforeSwapAsync,
         Action? onEnteringSwap,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<CancellationToken, Task<Action?>>? commitArchiveBeforeSwapAsync = null)
     {
         string positionsPath = Path.Combine(portfolioDirectory, PositionsFileName);
         string transactionsPath = Path.Combine(portfolioDirectory, TransactionsFileName);
@@ -861,8 +864,22 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
                 pairs.Add(extra);
             }
 
-            onEnteringSwap?.Invoke();
-            SwapInTemporaryFiles(portfolioDirectory, pairs, logger);
+            Action? rollbackArchive = null;
+            if (commitArchiveBeforeSwapAsync is not null)
+            {
+                rollbackArchive = await commitArchiveBeforeSwapAsync(ct).ConfigureAwait(false);
+            }
+
+            try
+            {
+                onEnteringSwap?.Invoke();
+                SwapInTemporaryFiles(portfolioDirectory, pairs, logger);
+            }
+            catch
+            {
+                rollbackArchive?.Invoke();
+                throw;
+            }
         }
         catch (Exception ex)
         {

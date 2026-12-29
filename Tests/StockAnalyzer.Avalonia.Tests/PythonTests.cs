@@ -6,24 +6,73 @@ using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.Tests
 {
-    public class PythonTests
+    public class PythonTests(Xunit.Abstractions.ITestOutputHelper output)
     {
         [Fact]
         public async Task PythonProcessManager_CanStartAndConnect()
         {
             var settings = new StockAnalyzer.Avalonia.Services.MockStockAnalyzerSettings();
-            await using var svc = new PythonService(settings);
+            await using var svc = new PythonService(settings) { IsUpdateSuppressed = true };
             
             try 
             {
                 await svc.InitializeExternalProcessAsync();
-                Assert.True(true);
+                using var reply = System.Text.Json.JsonDocument.Parse(await svc.PingExternalProcessAsync());
+                output.WriteLine("ping: " + reply.RootElement.GetRawText());
+                Assert.Equal("pong", reply.RootElement.GetProperty("result").GetString());
+                var rows = new List<StockAnalyzer.Core.Models.CandleData>();
+                int attempts = 0;
+                string complete = await svc.ExecuteTransactionAsync(async () =>
+                {
+                    using var empty = System.Text.Json.JsonDocument.Parse(await svc.SendCandlesAsync(rows));
+                    output.WriteLine("empty transfer: " + empty.RootElement.GetRawText());
+                    Assert.Equal(0, empty.RootElement.GetProperty("rows").GetInt32());
+                    if (++attempts == 1) throw new System.IO.IOException("Test: repeat the whole transaction.");
+                    rows.Add(new(new DateTime(2025, 1, 2), 10m, 12m, 9m, 11m, 4));
+                    return await svc.SendCandlesAsync(rows);
+                });
+                Assert.Equal(2, attempts);
+                using var one = System.Text.Json.JsonDocument.Parse(complete);
+                output.WriteLine("one-row transfer: " + one.RootElement.GetRawText());
+                Assert.Equal(1, one.RootElement.GetProperty("rows").GetInt32());
             }
             catch (Exception ex)
             {
                 Console.WriteLine("PYTHON FAIL: " + ex.Message);
                 throw;
             }
+        }
+
+        [Fact]
+        public async Task ProfileChangeBetweenUploadAndCalculation_ReplaysTheEntireTransaction()
+        {
+            var caps = new StockAnalyzer.Core.Models.Settings.HardwareCapabilitySnapshot(16, 16L << 30, true);
+            var profiles = new PerformanceProfileService(configFilePath: System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                Guid.NewGuid().ToString("N"), "profiles.json"), snapshot: caps, startupGpuOverrideBytes: null,
+                legacyRenderingOptions: null, legacyInfrastructureOptions: null);
+            var settings = new StockAnalyzer.Avalonia.Services.MockStockAnalyzerSettings();
+            await using var svc = new PythonService(settings, performanceProfileService: profiles) { IsUpdateSuppressed = true };
+            await svc.InitializeExternalProcessAsync();
+            var rows = new List<StockAnalyzer.Core.Models.CandleData>();
+            for (int i = 0; i < 4; i++)
+                rows.Add(new(new DateTime(2025, 1, 1).AddDays(i), 10m, 11m, 9m, 10m, 1));
+            int attempts = 0;
+            string response = await svc.ExecuteTransactionAsync(async () =>
+            {
+                ++attempts;
+                using var upload = System.Text.Json.JsonDocument.Parse(await svc.SendCandlesAsync(rows));
+                Assert.Equal(4, upload.RootElement.GetProperty("rows").GetInt32());
+                output.WriteLine($"attempt={attempts}; upload={upload.RootElement.GetRawText()}");
+                if (attempts == 1)
+                    await profiles.CreateCustomProfileAsync("Two", StockAnalyzer.Core.Models.Settings.PerformanceProfile.BuiltInEcoId,
+                        profiles.ActiveProfile.Parameters with { AutoScaleParallelism = false, MaxParallelism = 2 }, setActive: true);
+                return await svc.CalculateFftTrendFilterAsync(4, 1);
+            });
+            output.WriteLine($"attempts={attempts}; calculation={response}");
+            using var reply = System.Text.Json.JsonDocument.Parse(response);
+            Assert.Equal("ok", reply.RootElement.GetProperty("status").GetString());
+            Assert.Equal(2, attempts);
+            Assert.Equal(10d, reply.RootElement.GetProperty("result").GetProperty("trend")[3].GetDouble());
         }
 
         [Fact]

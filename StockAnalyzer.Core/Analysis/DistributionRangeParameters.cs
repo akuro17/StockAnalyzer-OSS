@@ -11,6 +11,11 @@ public sealed record DistributionRangeParameters
     public const int MaxFixedBinCount = 100;
     public const int DefaultFixedBinCount = 20;
 
+    public const DistributionOverlayFlags OverlayMask = DistributionOverlayFlags.RobustLocations | DistributionOverlayFlags.TailLines
+        | DistributionOverlayFlags.ZScoreMarker | DistributionOverlayFlags.CdfCurve;
+    public const decimal DefaultTrimFraction = .10m, MinTrimFraction = 0m, MaxTrimFraction = .49m;
+    public const decimal DefaultTailConfidence = .95m, MinTailConfidence = .50m, MaxTailConfidence = .999m;
+
     public const int CurveSamplePoints = 128;
     public const int LowSampleThreshold = 30;
 
@@ -48,6 +53,16 @@ public sealed record DistributionRangeParameters
     public double BandwidthMultiplier { get; init; } = DefaultBandwidthMultiplier;
 
     public bool IncludeKde { get; init; } = true;
+    public DistributionOverlayFlags OverlayFlags { get; init; }
+    public bool ShowExtendedStatistics { get; init; }
+    public decimal TrimFraction { get; init; } = DefaultTrimFraction;
+    public decimal TailConfidence { get; init; } = DefaultTailConfidence;
+
+    public bool IsExtended => UsesExtended(ShowExtendedStatistics, OverlayFlags, ReferenceDistribution);
+
+    public static bool UsesExtended(bool showExtendedStatistics, DistributionOverlayFlags overlayFlags, ReferenceDistributionType distribution)
+        => showExtendedStatistics || (overlayFlags & OverlayMask) != 0
+            || distribution is ReferenceDistributionType.Beta or ReferenceDistributionType.Levy;
 
     /// <summary>
     /// Returns a clamped copy respecting all documented parameter bounds.
@@ -66,7 +81,10 @@ public sealed record DistributionRangeParameters
             FixedBinCount = bins,
             StudentTDegreesOfFreedom = df,
             GevShapeParameter = xi,
-            BandwidthMultiplier = bw
+            BandwidthMultiplier = bw,
+            OverlayFlags = OverlayFlags & OverlayMask,
+            TrimFraction = Math.Clamp(TrimFraction, MinTrimFraction, MaxTrimFraction),
+            TailConfidence = Math.Clamp(TailConfidence, MinTailConfidence, MaxTailConfidence)
         };
     }
 

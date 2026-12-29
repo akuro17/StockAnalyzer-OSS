@@ -24,7 +24,7 @@ public sealed record RlDialogBlocks(ImmutableArray<RlEpisodeBlock> Blocks,
 /// <summary>Background artifact reads and replay with one lease covering their full dependent lifetime.</summary>
 /// <param name="dataRoot">The <c>Data</c> folder that receives temporary calendar reads; null resolves the application data folder.</param>
 /// <param name="sourceFolders">The daily and metadata folders the anchor ranges are read from; null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
-public class RlDialogDataService(IRlModelGenerationRegistry registry, IQValueService replay, string? dataRoot = null, RlLocalSourceFolders? sourceFolders = null)
+public class RlDialogDataService(IRlModelGenerationRegistry registry, IQValueService replay, string? dataRoot = null, RlLocalSourceFolders? sourceFolders = null, IOhlcQuarantineStore? quarantineStore = null)
 {
     public virtual Task<RlDialogBlocks> LoadBlocksAsync(string modelId, CancellationToken ct) => Task.Run(() =>
     {
@@ -135,6 +135,11 @@ public class RlDialogDataService(IRlModelGenerationRegistry registry, IQValueSer
             if (string.IsNullOrWhiteSpace(symbol))
                 throw new ArgumentException("Symbol must not be null or empty.", nameof(symbol));
 
+            if (quarantineStore is not null)
+            {
+                await quarantineStore.ThrowIfQuarantinedAsync(symbol, ct).ConfigureAwait(false);
+            }
+
             var limits = RlTrainingValidation.FreezeLimits(continuous: false);
             using var workspace = RlReplayWorkspace.Create(dataRoot);
             return await RlExternalEpisodeFactory.ReadAnchorRangeAsync(symbol, limits, workspace, ct, sourceFolders).ConfigureAwait(false);
@@ -146,6 +151,10 @@ public class RlDialogDataService(IRlModelGenerationRegistry registry, IQValueSer
         {
             using var lease = registry.AcquireRl(modelId) ?? throw new InvalidDataException("Generation is unavailable.");
             ct.ThrowIfCancellationRequested();
+            if (quarantineStore is not null && !string.IsNullOrWhiteSpace(symbol))
+            {
+                await quarantineStore.ThrowIfQuarantinedAsync(symbol, ct).ConfigureAwait(false);
+            }
             var limits = QValueService.LoadLimits(Path.GetDirectoryName(lease.ModelPath)!);
             using var workspace = RlReplayWorkspace.Create(dataRoot);
             return await RlExternalEpisodeFactory.ReadAnchorRangeAsync(symbol, limits, workspace, ct, sourceFolders).ConfigureAwait(false);

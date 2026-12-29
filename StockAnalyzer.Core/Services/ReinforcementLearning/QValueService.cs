@@ -26,15 +26,17 @@ public sealed class QValueService : IQValueService
     private readonly ILogger<QValueService> _logger;
     private readonly string? _dataRoot;
     private readonly RlLocalSourceFolders? _sourceFolders;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     /// <param name="dataRoot">The <c>Data</c> folder that receives the temporary external-replay workspaces; null resolves the application data folder.</param>
     /// <param name="sourceFolders">The daily and metadata folders the external replays read the ticker from; null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
-    public QValueService(IRlModelGenerationRegistry registry, ILogger<QValueService>? logger = null, string? dataRoot = null, RlLocalSourceFolders? sourceFolders = null)
+    public QValueService(IRlModelGenerationRegistry registry, ILogger<QValueService>? logger = null, string? dataRoot = null, RlLocalSourceFolders? sourceFolders = null, IOhlcQuarantineStore? quarantineStore = null)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _logger = logger ?? NullLogger<QValueService>.Instance;
         _dataRoot = dataRoot;
         _sourceFolders = sourceFolders;
+        _quarantineStore = quarantineStore;
     }
 
     /// <summary>Compare exported native Q fixtures to real C# CPU ONNX execution and exact greedy actions.</summary>
@@ -262,6 +264,10 @@ public sealed class QValueService : IQValueService
         var limits = RlTrainingValidation.FreezeLimits(continuous: false);
         string modelDir = Path.GetDirectoryName(onnxModelPath) ?? string.Empty;
         var costs = ResolveEphemeralCosts(modelDir);
+        if (_quarantineStore is not null)
+        {
+            await _quarantineStore.ThrowIfQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
+        }
         using var workspace = RlReplayWorkspace.Create(_dataRoot, _logger);
         var episode = await RlExternalEpisodeFactory.PrepareAsync(symbol, asOfDate, limits, workspace, cancellationToken, timings: timings, folders: _sourceFolders).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
@@ -331,6 +337,10 @@ public sealed class QValueService : IQValueService
             throw new InvalidDataException("Unavailable: the generation's source files do not match its immutable dataset.");
         long replayStart = RlReplayTimings.Start();
         var timings = new RlReplayTimings();
+        if (_quarantineStore is not null)
+        {
+            await _quarantineStore.ThrowIfQuarantinedAsync(request.Symbol, cancellationToken).ConfigureAwait(false);
+        }
         using var workspace = RlReplayWorkspace.Create(_dataRoot, _logger);
         var episode = await RlExternalEpisodeFactory.PrepareAsync(request.Symbol, request.AnchorDate, limits, workspace, cancellationToken,
             timings: timings, folders: _sourceFolders).ConfigureAwait(false);

@@ -337,7 +337,7 @@ public sealed class DrawingHistoryService : IDisposable
 
     private void NotifyStateChanged()
     {
-        HistoryChanged?.Invoke(this, EventArgs.Empty);
+        DrawingNotifications.Publish(HistoryChanged, this);
     }
 
     private void ThrowIfDisposed()

@@ -11,6 +11,9 @@ using StockAnalyzer.Core.Models;
 
 namespace StockAnalyzer.Avalonia.Drawing;
 
+/// <summary>General Color.A does not control an editable stroke on this tool, even without a panel.</summary>
+public interface IIndependentStrokeAlpha { }
+
 /// <summary>
 /// Interface for all drawable chart objects (Avalonia Version)
 /// </summary>

@@ -145,12 +145,10 @@ class TestOhlcvIngestionDiagnostics(unittest.TestCase):
             parquet_path = Path(tmpdir) / "AAA.parquet"
             frame.write_parquet(parquet_path)
 
-            with self.assertLogs(level="WARNING") as captured_resync:
-                problems = update_daily.validate_resync_file(str(parquet_path), stored_dates)
+            problems = update_daily.validate_resync_file(str(parquet_path), stored_dates)
 
-            self.assertEqual(problems, [])
-            resync_msgs = "\n".join(r.getMessage() for r in captured_resync.records if r.levelno == logging.WARNING)
-            self.assertIn("1 invalid OHLCV bar(s)", resync_msgs)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("1 invalid OHLCV bar(s) present in resynced frame", problems[0])
 
     def test_verify_data_prints_invalid_ohlcv_bar_count(self):
         frame = (
@@ -196,12 +194,138 @@ class TestOhlcvIngestionDiagnostics(unittest.TestCase):
                  mock.patch.object(update_daily, "StockDataProvider", return_value=provider), \
                  mock.patch.object(sys, "argv", ["update_daily.py", "--ticker", "AAA"]):
                 with self.assertLogs(level="INFO") as captured:
-                    update_daily.main()
+                    with self.assertRaises(SystemExit) as cm:
+                        update_daily.main()
 
+            self.assertEqual(cm.exception.code, 1)
             msgs = "\n".join(r.getMessage() for r in captured.records)
-            self.assertIn("tickers_updated=1", msgs)
+            self.assertIn("tickers_updated=0", msgs)
             self.assertIn("total_invalid_bars=1", msgs)
             self.assertIn("tickers_with_invalid_bars=1", msgs)
+            self.assertIn("invalid candidates refused before publication", msgs)
+
+    def test_write_paths_never_call_or_reference_warn_invalid_bars(self):
+        import ast
+
+        source_path = PYTHON_ROOT / "update_daily.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        forbidden_callers = {
+            "prepare_ticker",
+            "fetch_split_resync_frame",
+            "prepare_daily_stage",
+            "publish_ticker",
+            "_update_ticker_impl",
+            "update_ticker",
+            "run_daily_update",
+        }
+        refs_found = []
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in forbidden_callers:
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Name) and child.id == "warn_invalid_bars":
+                        refs_found.append(node.name)
+        self.assertEqual(refs_found, [])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            df_pd = pd.DataFrame({
+                "date": pd.to_datetime(["2025-01-02", "2025-01-03"]),
+                "open": [100.0, 100.0],
+                "high": [105.0, 106.0],
+                "low": [95.0, 99.0],
+                "close": [101.0, 104.0],
+                "volume": [1000.0, 1000.0],
+                "adj_close": [101.0, 104.0],
+                "dividends": [0.0, 0.0],
+                "stock_splits": [0.0, 0.0],
+            })
+            provider = _ScriptedUpdateProvider(df_pd)
+
+            def _forbid(*args, **kwargs):
+                raise AssertionError("warn_invalid_bars must never be called by write paths")
+
+            with mock.patch.object(update_daily, "DATA_ROOT", tmpdir), \
+                 mock.patch.object(update_daily, "warn_invalid_bars", side_effect=_forbid):
+                invalid_bars = update_daily.update_ticker(provider, "AAA")
+            self.assertEqual(invalid_bars, 0)
+            self.assertTrue((Path(tmpdir) / "AAA.parquet").is_file())
+
+    def test_warn_invalid_bars_respects_continuous_futures_and_non_finite(self):
+        futures_neg = (
+            pl.DataFrame({
+                "date": [datetime.date(2025, 1, 2)],
+                "open": [-5.0],
+                "high": [-1.0],
+                "low": [-6.0],
+                "close": [-2.0],
+                "volume": [10],
+            })
+            .with_columns([pl.col(c).cast(pl.Float32) for c in ("open", "high", "low", "close")])
+            .with_columns(pl.col("volume").cast(pl.Int64))
+        )
+        self.assertEqual(update_daily.warn_invalid_bars("CL=F", futures_neg), 0)
+
+        futures_nan = (
+            pl.DataFrame({
+                "date": [datetime.date(2025, 1, 2)],
+                "open": [-5.0],
+                "high": [-1.0],
+                "low": [-6.0],
+                "close": [float("nan")],
+                "volume": [10],
+            })
+            .with_columns([pl.col(c).cast(pl.Float32) for c in ("open", "high", "low", "close")])
+            .with_columns(pl.col("volume").cast(pl.Int64))
+        )
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(update_daily.warn_invalid_bars("CL=F", futures_nan), 1)
+
+    def test_publish_ticker_reconciles_quarantine_and_fails_on_corrupt_manifest(self):
+        import json
+        import ohlc_quarantine
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            daily_dir = Path(tmpdir) / "Daily"
+            quarantine_dir = Path(tmpdir) / "Quarantine"
+            daily_dir.mkdir(parents=True)
+            quarantine_dir.mkdir(parents=True)
+            manifest = Path(ohlc_quarantine.manifest_path(daily_dir))
+            ohlc_quarantine.save_manifest(
+                manifest,
+                {
+                    "AAA": {
+                        "symbol": "AAA",
+                        "dailyFileSizeBytes": 1,
+                        "dailyLastWriteTimeUtcTicks": 1,
+                        "invalidBarCount": 1,
+                        "nonMonotonicBarCount": 0,
+                        "firstInvalidDate": None,
+                        "reasonCodes": ["NonPositivePrice"],
+                        "detectedAtUtc": "2026-12-29T00:00:00Z",
+                    }
+                },
+            )
+            df_pd = pd.DataFrame({
+                "date": pd.to_datetime(["2025-01-02", "2025-01-03"]),
+                "open": [100.0, 101.0],
+                "high": [105.0, 106.0],
+                "low": [95.0, 99.0],
+                "close": [101.0, 104.0],
+                "volume": [1000.0, 1000.0],
+                "adj_close": [101.0, 104.0],
+                "dividends": [0.0, 0.0],
+                "stock_splits": [0.0, 0.0],
+            })
+            provider = _ScriptedUpdateProvider(df_pd)
+
+            with mock.patch.object(update_daily, "DATA_ROOT", str(daily_dir)):
+                invalid_bars = update_daily.update_ticker(provider, "AAA")
+            self.assertEqual(invalid_bars, 0)
+            self.assertEqual(ohlc_quarantine.load_manifest(manifest), {})
+
+            manifest.write_text("{corrupt-json", encoding="utf-8")
+            with mock.patch.object(update_daily, "DATA_ROOT", str(daily_dir)):
+                with self.assertRaises(ohlc_quarantine.QuarantineManifestCorruptError):
+                    update_daily.update_ticker(provider, "AAA")
 
 
 if __name__ == "__main__":

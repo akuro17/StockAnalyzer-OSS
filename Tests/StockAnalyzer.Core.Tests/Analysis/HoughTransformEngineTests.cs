@@ -9,6 +9,7 @@ using Xunit;
 namespace StockAnalyzer.Core.Tests.Analysis;
 
 [Collection("LongRunningMeasurement")]
+[Trait(StockAnalyzer.TestSupport.TestTraits.CategoryKey, StockAnalyzer.TestSupport.TestTraits.Slow)]
 public class HoughTransformEngineTests
 {
     [Fact]

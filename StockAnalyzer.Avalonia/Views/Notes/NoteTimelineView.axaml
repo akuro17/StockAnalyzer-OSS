@@ -318,6 +318,13 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+
+                    <TextBlock x:Name="TimelinePageCount"
+                               Text="{Binding TimelinePageCount}"
+                               IsVisible="{Binding HasConfirmedTimelineSummary}"
+                               FontSize="{DynamicResource HelperFontSize}"
+                               Foreground="{DynamicResource Brush.Text.Secondary}"
+                               TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
 

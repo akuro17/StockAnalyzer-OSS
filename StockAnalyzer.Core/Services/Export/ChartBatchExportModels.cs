@@ -443,14 +443,27 @@ public sealed class CoreChartBatchCandleLoader : IChartBatchCandleLoader
 {
     private const int DaysBeforePeriodStart = 1;
     private readonly IReadOnlyStockAnalyzerGateway _gateway;
+    private readonly bool _allowQuarantined;
 
-    public CoreChartBatchCandleLoader(IReadOnlyStockAnalyzerGateway gateway)
+    public CoreChartBatchCandleLoader(IReadOnlyStockAnalyzerGateway gateway, bool allowQuarantined = false)
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
+        _allowQuarantined = allowQuarantined;
+    }
+
+    private Task EnsureNotQuarantinedAsync(string symbol, CancellationToken cancellationToken)
+    {
+        if (_allowQuarantined || string.IsNullOrWhiteSpace(symbol) || _gateway is not ReadOnlyStockAnalyzerGateway concreteGateway)
+        {
+            return Task.CompletedTask;
+        }
+
+        return concreteGateway.ThrowIfQuarantinedAsync(symbol, cancellationToken);
     }
 
     public async Task<DateOnly?> GetLatestDailyDateAsync(string symbol, CancellationToken cancellationToken)
     {
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<CandleData> latest = await _gateway.GetCandlesAsync(symbol, TimeFrame.D1, 1, cancellationToken).ConfigureAwait(false);
         if (latest.Count == 0 && SyntheticSymbolParser.TryParse(symbol, out _))
         {
@@ -495,6 +508,8 @@ public sealed class CoreChartBatchCandleLoader : IChartBatchCandleLoader
                 $"'startDate' ({startDate.Value:yyyy-MM-dd}) must be on or before 'endDate' ({endDate.Value:yyyy-MM-dd}).",
                 "startDate");
         }
+
+        await EnsureNotQuarantinedAsync(symbol, cancellationToken).ConfigureAwait(false);
 
         DateOnly lastStoredDaily;
         DateTime latestDailyTimestamp;

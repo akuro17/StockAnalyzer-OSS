@@ -13,9 +13,9 @@ namespace StockAnalyzer.Core.Tests.Docs;
 /// <summary>Machine checks of the public Training / Reinforcement Learning guide and of its release plumbing (PLAN-B2).</summary>
 public sealed class TrainingGuidePublicationTests
 {
-    private const string GuideName = "TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md";
-    private const string DrawingGuideName = "DRAWING_TOOLS_GUIDE.md";
-    private const string McpGuideName = "MCP_SERVER_COMMAND_REFERENCE.md";
+    internal const string GuideName = "TRAINING_AND_REINFORCEMENT_LEARNING_GUIDE.md";
+    internal const string DrawingGuideName = "DRAWING_TOOLS_GUIDE.md";
+    internal const string McpGuideName = "MCP_SERVER_COMMAND_REFERENCE.md";
     private const string SettingsHeader = "| Setting | Where | Default | Allowed values | What it does |";
     private const string KeyHeader = "| Key | Where | Default | Allowed values | What it does |";
 
@@ -137,27 +137,10 @@ public sealed class TrainingGuidePublicationTests
     }
 
     [Fact]
-    public void TheReleasePlumbingNamesTheGuide()
+    public void Readme_LinksTrainingAndMcpGuides()
     {
-        string files = ReadRepoFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
-        string patch = ReadRepoFile(".agent", "skills", "sa_release_patch_file", "scripts", "prepare_oss_patch.ps1");
-        string skill = ReadRepoFile(".agent", "skills", "sa_release_file", "SKILL.md");
-        Assert.Contains(GuideName, files); Assert.Contains(GuideName, patch); Assert.Contains(GuideName, skill);
         Assert.Contains(GuideName, ReadRepoFile("README.md"));
-        Assert.Contains(McpGuideName, files); Assert.Contains(McpGuideName, patch); Assert.Contains(McpGuideName, skill);
         Assert.Contains(McpGuideName, ReadRepoFile("README.md"));
-
-        var expected = new[] { DrawingGuideName, GuideName, McpGuideName }.OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        Assert.Equal(expected, NamesIn(files, "$PublicDocsToCopy"));
-        Assert.Equal(expected, NamesIn(files, "$AllowedPublicDocs"));
-        Assert.Equal(expected, NamesIn(patch, "$AllowedPublicDocs"));
-
-        static string[] NamesIn(string script, string variable)
-        {
-            var match = Regex.Match(script, Regex.Escape(variable) + @"\s*=\s*@\((?<body>[^)]*)\)", RegexOptions.CultureInvariant);
-            Assert.True(match.Success, variable + " was not found.");
-            return Regex.Matches(match.Groups["body"].Value, "\"([^\"]+)\"").Select(m => Path.GetFileName(m.Groups[1].Value.Replace('\\', '/'))).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        }
     }
 
     [Fact]
@@ -228,6 +211,37 @@ public sealed class TrainingGuidePublicationTests
         {
             string text = File.ReadAllText(file);
             foreach (string key in keys) Assert.False(text.Contains(key, StringComparison.Ordinal), key + " is still used in " + Path.GetFileName(file));
+        }
+    }
+}
+
+public sealed class TrainingGuidePrivateReleaseTests
+{
+    [PrerequisiteFact]
+    public void TheReleasePlumbingNamesTheGuide()
+    {
+        string files = File.ReadAllText(TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1"));
+        string patch = File.ReadAllText(TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(".agent", "skills", "sa_release_patch_file", "scripts", "prepare_oss_patch.ps1"));
+        string skill = File.ReadAllText(TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(".agent", "skills", "sa_release_file", "SKILL.md"));
+        Assert.Contains(TrainingGuidePublicationTests.GuideName, files);
+        Assert.Contains(TrainingGuidePublicationTests.GuideName, patch);
+        Assert.Contains(TrainingGuidePublicationTests.GuideName, skill);
+        Assert.Contains(TrainingGuidePublicationTests.McpGuideName, files);
+        Assert.Contains(TrainingGuidePublicationTests.McpGuideName, patch);
+        Assert.Contains(TrainingGuidePublicationTests.McpGuideName, skill);
+
+        var expected = new[] { TrainingGuidePublicationTests.DrawingGuideName, TrainingGuidePublicationTests.GuideName, TrainingGuidePublicationTests.McpGuideName }
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(expected, NamesIn(files, "$PublicDocsToCopy"));
+        Assert.Equal(expected, NamesIn(files, "$AllowedPublicDocs"));
+        Assert.Equal(expected, NamesIn(patch, "$AllowedPublicDocs"));
+
+        static string[] NamesIn(string script, string variable)
+        {
+            var match = Regex.Match(script, Regex.Escape(variable) + @"\s*=\s*@\((?<body>[^)]*)\)", RegexOptions.CultureInvariant);
+            Assert.True(match.Success, variable + " was not found.");
+            return Regex.Matches(match.Groups["body"].Value, "\"([^\"]+)\"").Select(m => Path.GetFileName(m.Groups[1].Value.Replace('\\', '/'))).OrderBy(n => n, StringComparer.Ordinal).ToArray();
         }
     }
 }

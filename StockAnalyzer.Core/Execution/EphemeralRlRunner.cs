@@ -42,15 +42,18 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
     private readonly RlEnvironmentProbe _environment;
 
     private readonly ITrainingResourceSettings? _resourceSettings;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     /// <param name="resourceSettings">The user's training limits; only values below the legacy limits take effect. Null reads nothing.</param>
     /// <param name="resolveInterpreter">Locates the trainer script and its interpreter; only a test replaces <see cref="RlWorkerProcess.ResolveInterpreter"/>.</param>
     public EphemeralRlRunner(RlLocalSourceFolders folders, TimeProvider? clock = null, ITrainingResourceSettings? resourceSettings = null,
-        Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null)
+        Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _resourceSettings = resourceSettings;
         _folders = folders;
         _clock = clock ?? TimeProvider.System;
+        _quarantineStore = quarantineStore;
         _environment = new RlEnvironmentProbe(() =>
         {
             var (_, pythonRoot, python) = (resolveInterpreter ?? RlWorkerProcess.ResolveInterpreter)(RlFiles.TrainerScript);
@@ -66,7 +69,7 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
     public async Task<RlTrainingResult> RunAsync(RlTrainingJob job, string jobDirectory, IProgress<RlTrainingProgress> progress, CancellationToken cancellationToken)
     {
         using var registry = new ModelGenerationRegistry(Path.Combine(jobDirectory, RegistryFolder));
-        var service = new RlTrainingService(registry, new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)), _resourceSettings, dataRoot: jobDirectory)
+        var service = new RlTrainingService(registry, new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)), _resourceSettings, dataRoot: jobDirectory, quarantineStore: _quarantineStore)
         {
             LocalSourceFolders = _folders,
         };

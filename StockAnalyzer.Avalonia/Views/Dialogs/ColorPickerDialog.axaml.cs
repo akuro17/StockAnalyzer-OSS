@@ -12,6 +12,7 @@ public partial class ColorPickerDialog : Window
     public ColorPickerDialog()
     {
         InitializeComponent();
+        SubWindowKeys.BindEscape(this, Cancel);
         Opened += (_, _) => StockAnalyzer.Avalonia.Common.WindowWorkingAreaFit.ClampHeight(this);
     }
 
@@ -60,8 +61,7 @@ public partial class ColorPickerDialog : Window
         Close((Color?)_selectedColor);
     }
 
-    private void OnCancelClick(object sender, RoutedEventArgs e)
-    {
-        Close((Color?)null);
-    }
+    private void OnCancelClick(object sender, RoutedEventArgs e) => Cancel();
+
+    private void Cancel() => Close((Color?)null);
 }

@@ -20,12 +20,15 @@ namespace StockAnalyzer.Core.Services
         private bool _isInitializing = false;
         private readonly System.Threading.SemaphoreSlim _initLock = new(1, 1);
         private readonly SemaphoreSlim _transactionLock = new(1, 1);
-        private readonly System.IO.MemoryStream _sharedIpcStream = new(); // Used under _transactionLock
+        private readonly Lazy<PythonProcessManager> _manager;
+        private readonly object _managerSync = new();
+        private volatile bool _closing;
         private PythonProcessManager? _processManager;
         private readonly IStockAnalyzerSettings _settings;
         private readonly ResiliencePipeline _resiliencePipeline;
         private readonly ILogger<PythonService> _logger;
         private readonly ITimeFrameParquetGenerator? _timeframeGenerator;
+        private readonly IOhlcQuarantineStore? _quarantineStore;
         private bool _hasPromptedUpdate = false;
 
         /// <summary>Progress percent reported while the weekly and monthly files are generated (after the daily update, before completion at 100).</summary>
@@ -148,7 +151,8 @@ namespace StockAnalyzer.Core.Services
             ITimeFrameParquetGenerator? timeframeGenerator = null,
             Common.IDataStorageState? dataStorageState = null,
             IPerformanceProfileService? performanceProfileService = null,
-            IUserSeriesGuard? userSeriesGuard = null)
+            IUserSeriesGuard? userSeriesGuard = null,
+            IOhlcQuarantineStore? quarantineStore = null)
             : this(
                 settings,
                 logger,
@@ -159,7 +163,8 @@ namespace StockAnalyzer.Core.Services
                 isWindows: null,
                 fileExists: null,
                 tryResolveExecutable: null,
-                batchModuleProbe: null)
+                batchModuleProbe: null,
+                quarantineStore: quarantineStore)
         {
         }
 
@@ -173,14 +178,17 @@ namespace StockAnalyzer.Core.Services
             Func<bool>? isWindows,
             Func<string, bool>? fileExists,
             TryResolveExecutableDelegate? tryResolveExecutable,
-            BatchModuleProbeDelegate? batchModuleProbe)
+            BatchModuleProbeDelegate? batchModuleProbe,
+            IOhlcQuarantineStore? quarantineStore = null)
         {
             _userSeriesGuard = userSeriesGuard;
             _dataStorageState = dataStorageState;
             _performanceProfileService = performanceProfileService;
             _settings = settings;
+            _manager = new(() => new PythonProcessManager(settings, performanceProfileService));
             _logger = logger ?? NullLogger<PythonService>.Instance;
             _timeframeGenerator = timeframeGenerator;
+            _quarantineStore = quarantineStore;
             _isWindows = isWindows ?? (() => System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows));
             _fileExists = fileExists ?? System.IO.File.Exists;
             _tryResolveExecutable = tryResolveExecutable ?? PythonInterpreterLocator.TryResolveExecutable;
@@ -216,6 +224,7 @@ namespace StockAnalyzer.Core.Services
         /// </summary>
         private bool ShouldRetry(Exception? exception, ResilienceContext context)
         {
+            if (exception is ObjectDisposedException) return false;
             if (exception is System.IO.IOException or System.InvalidOperationException)
             {
                 return true;
@@ -240,8 +249,14 @@ namespace StockAnalyzer.Core.Services
                 // The whole transaction (data upload + calculation) is the unit of retry: a lost connection also loses the
                 // data Python holds, so a partial replay cannot succeed. Retries reconnect first because the failed attempt
                 // tore the connection down.
+                PythonProcessManager manager;
+                lock (_managerSync)
+                {
+                    ObjectDisposedException.ThrowIf(_closing, this);
+                    manager = _manager.Value;
+                }
                 bool firstAttempt = true;
-                return await _resiliencePipeline.ExecuteAsync(async ctx =>
+                return await manager.ExecuteTransactionWithBreakerAsync(async () => await _resiliencePipeline.ExecuteAsync(async ctx =>
                 {
                     if (!firstAttempt)
                     {
@@ -251,7 +266,7 @@ namespace StockAnalyzer.Core.Services
                     firstAttempt = false;
                     try
                     {
-                        return await action();
+                        return await manager.RunTransactionAttemptAsync(action);
                     }
                     catch (TimeoutException)
                     {
@@ -259,7 +274,7 @@ namespace StockAnalyzer.Core.Services
                         ctx.Properties.Set(TransactionTimeoutCountKey, timeouts + 1);
                         throw;
                     }
-                }, context);
+                }, context));
             }
             finally
             {
@@ -429,6 +444,7 @@ namespace StockAnalyzer.Core.Services
 
         public async Task InitializeExternalProcessAsync()
         {
+            lock (_managerSync) ObjectDisposedException.ThrowIf(_closing, this);
             if (!_isInitialized) await InitializeAsync();
 
             // StartAsync() itself is a cheap no-op when the existing connection is still
@@ -438,14 +454,26 @@ namespace StockAnalyzer.Core.Services
             // (PythonProcessManager.CleanupConnection), _processManager stays non-null
             // forever and this method becomes a permanent no-op, leaving every subsequent
             // Python-backed indicator to dereference the now-null pipe fields.
-            _processManager ??= new PythonProcessManager(_settings, _performanceProfileService);
+            lock (_managerSync)
+            {
+                ObjectDisposedException.ThrowIf(_closing, this);
+                _processManager ??= _manager.Value;
+            }
             await _processManager.StartAsync();
+        }
+
+        private PythonProcessManager ConnectedManager
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_closing, this);
+                return _processManager ?? throw new InvalidOperationException("External process not initialized.");
+            }
         }
 
         public async Task<string> PingExternalProcessAsync()
         {
-            if (_processManager == null) throw new InvalidOperationException("External process not initialized.");
-            return await _processManager.SendCommandAsync("ping");
+            return await ConnectedManager.SendCommandAsync("ping");
         }
 
         public async Task<string> SendCandlesAsync(System.Collections.Generic.List<StockAnalyzer.Core.Models.CandleData> candles)
@@ -459,44 +487,9 @@ namespace StockAnalyzer.Core.Services
                     $"Candle count cannot exceed {Models.Settings.PythonIpcLimits.MaxTransferRows}.");
             }
 
-            if (_processManager == null) throw new InvalidOperationException("External process not initialized.");
 
-            // IMPORTANT: Do NOT acquire _transactionLock here.
-            // Callers (e.g., CoreMesaIndicator.CalculateAsync) wrap this call inside
-            // ExecuteTransactionAsync which already holds _transactionLock.
-            // SemaphoreSlim(1,1) is NOT reentrant, so double-acquiring would deadlock.
-
-            // 1. Convert to Arrow IPC bytes using shared buffer
-            _sharedIpcStream.Position = 0;
-            _sharedIpcStream.SetLength(0); // clear
-
-            await ArrowConverter.WriteToArrowStreamAsync(candles, _sharedIpcStream);
-
-            if (!_sharedIpcStream.TryGetBuffer(out ArraySegment<byte> buffer))
-            {
-                // Fallback just in case, though default MemoryStream allows TryGetBuffer
-                buffer = new ArraySegment<byte>(_sharedIpcStream.ToArray());
-            }
-
-            ReadOnlyMemory<byte> arrowBytes = buffer;
-
-            // 2. Notify Python to expect data
-            var response = await _processManager.SendCommandAsync("prepare_data_transfer", new { size = arrowBytes.Length });
-
-            using (var doc = System.Text.Json.JsonDocument.Parse(response))
-            {
-                if (!doc.RootElement.TryGetProperty("status", out var statusProp) || statusProp.GetString() != "ready")
-                {
-                    string errorMsg = doc.RootElement.TryGetProperty("error", out var errProp) ? errProp.GetString() ?? response : response;
-                    throw new InvalidOperationException($"Python data transfer preparation rejected: {errorMsg}");
-                }
-            }
-
-            // 3. Send raw bytes
-            await _processManager.SendBinaryDataAsync(arrowBytes);
-
-            // 4. Wait for confirmation
-            return await _processManager.WaitForResponseAsync();
+            // The caller owns the transaction lock; the manager owns the wire and its Arrow buffer.
+            return await ConnectedManager.TransferCandlesAsync(candles);
         }
 
         public async Task<string> CalculateFftTrendFilterAsync(int windowSize = IndicatorDefaultConstants.FftTrendFilterDefaultWindowSize, int numHarmonics = IndicatorDefaultConstants.FftTrendFilterDefaultNumHarmonics)
@@ -518,25 +511,21 @@ namespace StockAnalyzer.Core.Services
                     $"numHarmonics must be between 1 and {maxHarmonics}.");
             }
 
-            if (_processManager == null) throw new InvalidOperationException("External process not initialized.");
 
-            return await _processManager.SendCommandAsync("calculate_fft_trend_filter", new { windowSize = windowSize, numHarmonics = numHarmonics });
+            return await ConnectedManager.SendCommandAsync("calculate_fft_trend_filter", new { windowSize = windowSize, numHarmonics = numHarmonics });
         }
 
         public async Task<string> CalculateBacktestStatsAsync(System.Collections.Generic.IEnumerable<StockAnalyzer.Core.Models.Backtest.Trade> trades)
         {
-            if (_processManager == null) throw new InvalidOperationException("External process not initialized.");
-
-            return await _processManager.SendCommandAsync("calculate_backtest_stats", new { trades = trades });
+            return await ConnectedManager.SendCommandAsync("calculate_backtest_stats", new { trades = trades });
         }
 
         public async Task<string> SearchSimilarPatternsAsync(int lookback = 0, int topK = 5, int futureSteps = 20, double threshold = 0.3, int queryLength = 30, int queryStartIndex = -1, bool useStructural = false, int warpingRadius = ChartConstants.DtwDefaultWarpingRadius, System.Collections.Generic.IReadOnlyList<double>? volatility = null)
         {
             ValidateSearchSimilarPatternsArgs(lookback, topK, futureSteps, threshold, queryLength, queryStartIndex, warpingRadius);
 
-            if (_processManager == null) throw new InvalidOperationException("External process not initialized.");
 
-            return await _processManager.SendCommandAsync("search_similar_patterns", new
+            return await ConnectedManager.SendCommandAsync("search_similar_patterns", new
             {
                 lookback = lookback,
                 topK = topK,
@@ -711,6 +700,7 @@ namespace StockAnalyzer.Core.Services
                     if (result.Status == PythonSyncOutcome.Rejected) rejected.Add(result);
                     else if (result.Status == "Published")
                     {
+                        if (_quarantineStore is not null) { await _quarantineStore.ReconcileSymbolAsync(result.Symbol, ct).ConfigureAwait(false); }
                         generated = _timeframeGenerator != null;
                         string? failure = await GenerateTimeFramesAsync(result.Symbol, progress, ct).ConfigureAwait(false);
                         if (failure != null) failures.Add(failure);
@@ -729,6 +719,7 @@ namespace StockAnalyzer.Core.Services
             if (!publishedIndependentTrim && (terminal.Results.Count == 0
                 || System.Linq.Enumerable.All(terminal.Results, r => r.Status is "Protected" or "NothingToDo")))
                 return terminal.ToReceipt(PythonSyncGenerationState.NotPerformed);
+            if (_quarantineStore is not null) { foreach (var r in terminal.Results) { if (r.Status == "Published" || (publishedIndependentTrim && r.Status == "NothingToDo")) { await _quarantineStore.ReconcileSymbolAsync(r.Symbol, ct).ConfigureAwait(false); } } }
             string? generationFailure = await GenerateTimeFramesAsync(symbol, progress, ct, guardVendorOmnibus: true).ConfigureAwait(false);
             if (generationFailure != null)
                 throw new PythonSyncOutcomeException(generationFailure) { Receipt = terminal.ToReceipt(PythonSyncGenerationState.Failed) };
@@ -1255,6 +1246,30 @@ namespace StockAnalyzer.Core.Services
         internal const string UpdateCheckScript = """
             import importlib.metadata, json, re, sys, urllib.parse, urllib.request
 
+            MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+            READ_CHUNK_BYTES = 64 * 1024
+
+            def read_metadata(response):
+                too_large = 'update metadata exceeds the byte limit'
+                length = response.headers.get('Content-Length')
+                if length and length.isascii() and length.isdecimal():
+                    digits = length.lstrip('0') or '0'
+                    # Check digit count first; even arbitrarily long decimal headers need no large integer.
+                    if len(digits) > len(str(MAX_RESPONSE_BYTES)) or int(digits) > MAX_RESPONSE_BYTES:
+                        raise ValueError(too_large)
+                body = bytearray()
+                while True:
+                    remaining = MAX_RESPONSE_BYTES - len(body)
+                    chunk = response.read(min(READ_CHUNK_BYTES, remaining + 1))
+                    if not chunk:
+                        # Sized HTTPResponse.read can silently end before its effective Content-Length.
+                        if response.length is not None and response.length > 0:
+                            raise ValueError('incomplete update metadata response')
+                        return json.loads(body.decode('utf-8'))
+                    if len(chunk) > remaining:
+                        raise ValueError(too_large)
+                    body.extend(chunk)
+
             def parse_v(v):
                 return tuple(int(x) for x in v.split('.') if x.isdigit())
 
@@ -1281,7 +1296,7 @@ namespace StockAnalyzer.Core.Services
                 encoded_name = urllib.parse.quote(name, safe='')
                 req = urllib.request.Request(f'https://pypi.org/pypi/{encoded_name}/json', headers={'User-Agent': 'StockAnalyzer'})
                 with urllib.request.urlopen(req, timeout=request_timeout) as r:
-                    doc = json.loads(r.read().decode())
+                    doc = read_metadata(r)
                 if len(sys.argv) >= 5:
                     # Pinned package: the latest release inside >=sys.argv[3],<sys.argv[4] (final, not yanked).
                     lower = norm(parse_v(sys.argv[3]))
@@ -1767,11 +1782,13 @@ namespace StockAnalyzer.Core.Services
 
         public async ValueTask DisposeAsync()
         {
-            if (_processManager != null)
+            PythonProcessManager? manager;
+            lock (_managerSync)
             {
-                await _processManager.DisposeAsync().ConfigureAwait(false);
+                _closing = true;
+                manager = _manager.IsValueCreated ? _manager.Value : null;
             }
-            _sharedIpcStream.Dispose();
+            if (manager != null) await manager.DisposeAsync().ConfigureAwait(false);
         }
     }
 }

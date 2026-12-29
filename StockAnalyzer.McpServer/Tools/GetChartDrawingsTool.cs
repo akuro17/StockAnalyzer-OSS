@@ -186,18 +186,19 @@ internal sealed class GetChartDrawingsTool : IMcpTool
         }
 
         // Calculate first so the warnings are complete before they are written.
-        var evaluated = new List<(DrawingObjectRecord Record, bool Supported, IReadOnlyList<DrawingCalculatedValue> Values)>(storedObjects.Count);
+        var evaluated = new List<(DrawingObjectRecord Record, bool Supported, IReadOnlyList<DrawingCalculatedValue> Values, StatisticalRangeWindow? Window)>(storedObjects.Count);
         foreach (DrawingObjectRecord record in storedObjects)
         {
             IReadOnlyList<DrawingCalculatedValue> values = Array.Empty<DrawingCalculatedValue>();
+            StatisticalRangeWindow? metadata = null;
             bool supported = false;
             if (includeCalculatedValues && IsCalculable(record, out DrawingValueDescriptor? descriptor) && evaluationTime is { } time && (!descriptor!.RequiresCandles || coreBars is not null))
             {
                 supported = true;
-                values = Calculate(descriptor!, record, time, currentPrice, coreBars, warnings, ref supported);
+                values = Evaluate(descriptor!, record, time, currentPrice, coreBars, warnings, ref supported, out metadata, cancellationToken);
             }
 
-            evaluated.Add((record, supported, values));
+            evaluated.Add((record, supported, values, metadata));
         }
 
         return ToolJson.Build(writer =>
@@ -246,7 +247,7 @@ internal sealed class GetChartDrawingsTool : IMcpTool
             writer.WriteEndArray();
 
             writer.WriteStartArray("objects");
-            foreach (var (record, supported, values) in evaluated)
+            foreach (var (record, supported, values, metadata) in evaluated)
             {
                 writer.WriteStartObject();
                 writer.WriteString("objectId", record.ObjectId);
@@ -289,6 +290,7 @@ internal sealed class GetChartDrawingsTool : IMcpTool
 
                 if (includeCalculatedValues)
                 {
+                    if (metadata is not null) CalculateDrawingValuesTool.WriteTruncation(writer, metadata);
                     writer.WriteStartArray("calculatedValues");
                     foreach (DrawingCalculatedValue value in values)
                     {
@@ -348,8 +350,13 @@ internal sealed class GetChartDrawingsTool : IMcpTool
         decimal? currentPrice,
         IReadOnlyList<CoreCandleData>? candles,
         List<string> warnings,
-        ref bool supported)
+        ref bool supported) => Evaluate(descriptor, record, evaluationTime, currentPrice, candles, warnings, ref supported, out _, default);
+
+    private static IReadOnlyList<DrawingCalculatedValue> Evaluate(DrawingValueDescriptor descriptor, DrawingObjectRecord record, DateTime evaluationTime,
+        decimal? currentPrice, IReadOnlyList<CoreCandleData>? candles, List<string> warnings, ref bool supported,
+        out StatisticalRangeWindow? metadata, CancellationToken token)
     {
+        metadata = null;
         // The stored time is the chart time labelled UTC; the bars carry no zone, so only the ticks matter.
         DrawingAnchor[] anchors = record.Points
             .Select(point => new DrawingAnchor(DateTime.SpecifyKind(point.UtcTime!.Value, DateTimeKind.Unspecified), point.YValue))
@@ -362,17 +369,26 @@ internal sealed class GetChartDrawingsTool : IMcpTool
             warnings.Add($"Object {record.ObjectId} ({record.TypeName}): Entry, Stop and Target are not in the order {rule}; the values are calculated as saved.");
         }
 
-        DrawingValueOptions options = DrawingStoredOptions.Read(record.StyleAndParameters);
-        var request = new DrawingValueRequest(anchors, evaluationTime, currentPrice, IndicatorColor.Gray, options, candles);
         try
         {
-            IReadOnlyList<DrawingCalculatedValue> values = descriptor.Calculate(request);
+            DrawingValueOptions options = descriptor.Name == DrawingValueCatalog.DistributionRangeName
+                ? DrawingStoredOptions.ReadDistribution(record.StyleAndParameters) : descriptor.Name == DrawingValueCatalog.RegimeCardName ? DrawingStoredOptions.ReadRegime(record.StyleAndParameters) : DrawingStoredOptions.Read(record.StyleAndParameters);
+            var request = new DrawingValueRequest(anchors, evaluationTime, currentPrice, IndicatorColor.Gray, options, candles);
+            IReadOnlyList<DrawingCalculatedValue> values;
+            if (DrawingValueCatalog.IsExtended(descriptor.Name, options)) (values, metadata) = DrawingValueCatalog.CalculateExtended(request, token);
+            else values = descriptor.Calculate(request);
             if (values.Count == 0)
             {
                 warnings.Add($"Object {record.ObjectId} ({record.TypeName}): the tool returned no values for its saved control points.");
             }
 
             return values;
+        }
+        catch (Exception error) when (descriptor.Name is DrawingValueCatalog.DistributionRangeName or DrawingValueCatalog.RegimeCardName && error is FormatException or ArgumentException)
+        {
+            supported = false;
+            warnings.Add($"Object {record.ObjectId} ({record.TypeName}): {error.Message}");
+            return Array.Empty<DrawingCalculatedValue>();
         }
         catch (OverflowException)
         {

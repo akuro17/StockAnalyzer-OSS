@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Reactive.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -64,6 +65,20 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
     private readonly IDesignTimeDetector _designTimeDetector;
     private readonly ILocalizationService _localizationService;
     private readonly IPortfolioLedgerStore? _ledgerStore;
+    private sealed class SelectionRequest(TreeNode? node)
+    {
+        public TreeNode? Node { get; } = node;
+        public bool Loading = true;
+        public bool Loaded;
+        public bool FromStrictProfiles;
+        public bool Cleared;
+        public bool Published;
+        public object? Evaluation;
+    }
+
+    private SelectionRequest? _selectionRequest;
+    private TreeNode? _displayedNode;
+    private bool _disposed;
     private bool _isRefreshing;
     private readonly System.Threading.SemaphoreSlim _refreshSemaphore = new(1, 1);
     private bool _isSyncingSelection;
@@ -238,11 +253,11 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
         }
     }
 
-    private IReadOnlyDictionary<CurrencyCode, ExchangeRate> GetLatestExchangeRates()
+    private static IReadOnlyDictionary<CurrencyCode, ExchangeRate> GetLatestExchangeRates(Portfolio? portfolio)
     {
-        return _currentPortfolio?.History == null
+        return portfolio?.History == null
             ? new Dictionary<CurrencyCode, ExchangeRate>()
-            : PortfolioExchangeRates.ExtractLatest(_currentPortfolio.History);
+            : PortfolioExchangeRates.ExtractLatest(portfolio.History);
     }
 
     public PortfolioSummaryViewModel(
@@ -363,78 +378,150 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
         }, (Vm: this, Portfolios: portfolios));
     }
 
+    private bool IsCurrentSelection(SelectionRequest request) =>
+        !Volatile.Read(ref _disposed) && ReferenceEquals(request, Volatile.Read(ref _selectionRequest));
+
+    private bool IsCurrentEvaluation(SelectionRequest request, object evaluation) =>
+        IsCurrentSelection(request) && ReferenceEquals(evaluation, Volatile.Read(ref request.Evaluation));
+
+    private static bool IsSameDisplayedSelection(TreeNode? previous, TreeNode current) =>
+        previous != null && (previous.IsAggregate && current.IsAggregate ||
+            !previous.IsAggregate && !current.IsAggregate && previous.NodeId == current.NodeId &&
+            previous.ParentNodeId == current.ParentNodeId &&
+            (current.ParentNodeId == null || string.Equals(previous.Name, current.Name, StringComparison.OrdinalIgnoreCase)));
+
+    private void ClearDisplayedTotals()
+    {
+        Metrics = default;
+        TotalRealizedPnL = 0m;
+        SyncCashBalances(PortfolioFactory.Empty.CashBalances);
+        UnconvertedNotice = null;
+    }
+
     partial void OnSelectedNodeChanged(TreeNode? value)
     {
-        if (value == null) return;
+        if (value == null)
+        {
+            Interlocked.Exchange(ref _selectionRequest, new SelectionRequest(null) { Cleared = true, Loading = false });
+            _displayedNode = null;
+            Positions.Clear();
+            Transactions.Clear();
+            ClosedPositions.Clear();
+            ClearDisplayedTotals();
+            HasError = false;
+            IsLoading = false;
+            return;
+        }
         _ = EvaluateAndSelectNodeAsync(value);
     }
 
-    private async Task EvaluateAndSelectNodeAsync(TreeNode node)
+    private Task EvaluateAndSelectNodeAsync(TreeNode node)
     {
-        _logger.LogInformation("Selected portfolio node: {Name} (Id: {Id})", node.Name, node.NodeId);
+        var request = new SelectionRequest(node);
+        Interlocked.Exchange(ref _selectionRequest, request);
+        return _dispatcherService.CheckAccess() ? SelectNodeAsync(node, request)
+            : _dispatcherService.PostAsync(static state => state.Vm.SelectNodeAsync(state.Node, state.Request),
+                (Vm: this, Node: node, Request: request));
+    }
 
-        // Synchronously clear UI collections and set IsLoading = true to prevent rendering old/stale data
+    private async Task SelectNodeAsync(TreeNode node, SelectionRequest request)
+    {
+        if (!IsCurrentSelection(request)) return;
+        _logger.LogInformation("Selected portfolio node: {Name} (Id: {Id})", node.Name, node.NodeId);
         IsLoading = true;
+        HasError = false;
         Positions.Clear();
         Transactions.Clear();
         ClosedPositions.Clear();
-
-        Guid profileId = node.ParentNodeId ?? node.NodeId;
-        bool isTickerNode = node.ParentNodeId != null;
-
-        // Try to load from database first to avoid redundant price fetching in PortfolioFactory
-        var saved = await _portfolioManager.LoadPortfolioAsync();
-        Portfolio portfolio;
-
-        if (saved != null)
+        if (!IsSameDisplayedSelection(_displayedNode, node))
         {
-            var history = saved.History;
-            if (!node.IsAggregate)
-            {
-                if (isTickerNode)
-                {
-                    history = saved.History
-                        .Where(t => t.Type.IsCashFlow() ||
-                                    string.Equals(t.Ticker, node.Name, StringComparison.OrdinalIgnoreCase))
-                        .ToList();
-                }
-            }
-            portfolio = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
+            ClearDisplayedTotals();
         }
-        else
+        _displayedNode = node;
+
+        var category = "DatabaseLoad";
+        try
         {
-            if (node.IsAggregate)
+            Guid profileId = node.ParentNodeId ?? node.NodeId;
+            bool isTickerNode = node.ParentNodeId != null;
+
+            // Try to load from database first to avoid redundant price fetching in PortfolioFactory
+            var saved = await _portfolioManager.LoadPortfolioAsync();
+            if (!IsCurrentSelection(request)) return;
+            Portfolio portfolio;
+
+            if (saved != null)
             {
-                var portfolios = _watchlistManager.GetAllProfiles().Where(p => p.IsPortfolio).ToList();
-                portfolio = await PortfolioFactory.CreateFromProfilesAsync(portfolios, _marketDataProvider);
+                var history = saved.History;
+                if (!node.IsAggregate)
+                {
+                    if (isTickerNode)
+                    {
+                        history = saved.History
+                            .Where(t => t.Type.IsCashFlow() ||
+                                        string.Equals(t.Ticker, node.Name, StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                    }
+                }
+                portfolio = _portfolioManager.RebuildPortfolio(InitialCash, history, PortfolioAccountingDefaults.CostBasis);
             }
             else
             {
-                var profile = _watchlistManager.GetProfileById(profileId);
-                if (profile != null)
+                category = "ProfileValuation";
+                if (node.IsAggregate)
                 {
-                    portfolio = await PortfolioFactory.CreateFromProfileAsync(profile, _marketDataProvider);
+                    var portfolios = _watchlistManager.GetAllProfiles().Where(p => p.IsPortfolio).ToList();
+                    portfolio = await PortfolioFactory.CreateFromProfilesStrictAsync(portfolios, _marketDataProvider);
+                    request.FromStrictProfiles = true;
                 }
                 else
                 {
-                    portfolio = PortfolioFactory.Empty;
+                    var profile = _watchlistManager.GetProfileById(profileId);
+                    if (profile != null)
+                    {
+                        portfolio = await PortfolioFactory.CreateFromProfilesStrictAsync(new[] { profile }, _marketDataProvider);
+                        request.FromStrictProfiles = true;
+                    }
+                    else
+                    {
+                        portfolio = PortfolioFactory.Empty;
+                    }
                 }
             }
+
+            await ApplyLoadedPortfolioAsync(request, portfolio, force: true);
         }
+        catch (OperationCanceledException) { PostLoadFailure(request, null, null); }
+        catch (Exception) { PostLoadFailure(request, null, category); }
+    }
 
-        _currentPortfolio = portfolio;
+    private Task ApplyLoadedPortfolioAsync(SelectionRequest request, Portfolio portfolio, bool force) =>
+        _dispatcherService.PostAsync(static async state =>
+        {
+            var vm = state.Vm;
+            if (!vm.IsCurrentSelection(state.Request)) return;
+            vm._currentPortfolio = state.Portfolio;
+            state.Request.Loaded = true;
+            state.Request.Loading = false;
+            await vm.EvaluateLoadedPortfolioAsync(state.Request, state.Force);
+        }, (Vm: this, Request: request, Portfolio: portfolio, Force: force));
 
-        // Trigger evaluation and refresh UI
-        await RefreshDataAsync(force: true);
-
-        // Publish selected message to other tabs
-        var type = node.IsAggregate ? PortfolioSelectionType.Aggregate : PortfolioSelectionType.SingleProfile;
-        var message = new PortfolioSelectedMessage(node.NodeId, _currentPortfolio, type, DateTimeOffset.UtcNow);
-
+    private void PostLoadFailure(SelectionRequest request, object? evaluation, string? category)
+    {
         _dispatcherService.Post(static state =>
         {
-            state.Messenger.Send(state.Message);
-        }, (Messenger: _messenger, Message: message));
+            var vm = state.Vm;
+            if (!vm.IsCurrentSelection(state.Request) ||
+                (state.Evaluation != null && !vm.IsCurrentEvaluation(state.Request, state.Evaluation))) return;
+            state.Request.Loading = false;
+            if (state.Category != null)
+            {
+                vm._logger.LogError("Portfolio load failed ({Category}).", state.Category);
+                vm.HasError = true; // The view displays the existing localized Portfolio_LoadError once.
+            }
+            else vm.HasError = false;
+            vm.IsLoading = false;
+        }, (Vm: this, Request: request, Evaluation: evaluation, Category: category));
     }
 
     partial void OnSelectedPositionChanged(PortfolioPositionViewModel? value)
@@ -502,28 +589,27 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
 
     private async Task ReloadStartupPortfolioAsync(bool forceRefresh)
     {
+        var request = new SelectionRequest(null);
+        Interlocked.Exchange(ref _selectionRequest, request);
         try
         {
             var saved = await _portfolioManager.LoadPortfolioAsync();
-            if (saved != null)
-            {
-                _currentPortfolio = _portfolioManager.RebuildPortfolio(InitialCash, saved.History, PortfolioAccountingDefaults.CostBasis);
-            }
+            if (!IsCurrentSelection(request)) return;
+            var portfolio = saved == null ? _currentPortfolio :
+                _portfolioManager.RebuildPortfolio(InitialCash, saved.History, PortfolioAccountingDefaults.CostBasis);
+            await ApplyLoadedPortfolioAsync(request, portfolio, forceRefresh);
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to load persisted portfolio on startup.");
-        }
-        await RefreshDataAsync(force: forceRefresh);
+        catch (OperationCanceledException) { PostLoadFailure(request, null, null); }
+        catch (Exception) { PostLoadFailure(request, null, "Startup"); }
     }
 
     private void StartUpdateLoop()
     {
-        // Initial load with jitter to prevent startup congestion
+        // Retry the current selection after startup jitter, not the identity captured before BuildGroups runs.
         _ = Task.Run(async () =>
         {
             await Task.Delay(Random.Shared.Next(LayoutConstants.PortfolioJitterMinMs, LayoutConstants.PortfolioJitterMaxMs));
-            await ReloadStartupPortfolioAsync(forceRefresh: false);
+            await RefreshDataAsync();
         });
 
         // Use a much slower interval for desktop (60 seconds)
@@ -531,23 +617,50 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
             .Subscribe(async _ => await RefreshDataAsync());
     }
 
-    public async Task RefreshDataAsync(bool force = false)
-    {
-        if (_isRefreshing && !force) return;
+    public Task RefreshDataAsync(bool force = false) =>
+        _dispatcherService.CheckAccess() ? RefreshCurrentAsync(force)
+            : _dispatcherService.PostAsync(static state => state.Vm.RefreshCurrentAsync(state.Force), (Vm: this, Force: force));
 
+    private Task RefreshCurrentAsync(bool force)
+    {
+        if (Volatile.Read(ref _disposed)) return Task.CompletedTask;
+        var request = Volatile.Read(ref _selectionRequest);
+        if (request == null) return ReloadStartupPortfolioAsync(force);
+        if (request.Cleared || request.Loading) return Task.CompletedTask;
+        if (!request.Loaded)
+            return request.Node != null ? EvaluateAndSelectNodeAsync(request.Node) : ReloadStartupPortfolioAsync(force);
+        return EvaluateLoadedPortfolioAsync(request, force);
+    }
+
+    private async Task EvaluateLoadedPortfolioAsync(SelectionRequest request, bool force)
+    {
+        if (!IsCurrentSelection(request) || (_isRefreshing && !force)) return;
+        var evaluation = new object();
+        Volatile.Write(ref request.Evaluation, evaluation);
+        try { await RefreshDataCoreAsync(request, evaluation); }
+        catch (OperationCanceledException) { PostLoadFailure(request, evaluation, null); }
+        catch (Exception) { PostLoadFailure(request, evaluation, "Evaluation"); }
+    }
+
+    private async Task RefreshDataCoreAsync(SelectionRequest request, object evaluationId)
+    {
         await _refreshSemaphore.WaitAsync();
         _isRefreshing = true;
 
         try
         {
-            if (_currentPortfolio == null)
+            if (!IsCurrentEvaluation(request, evaluationId)) return;
+            var portfolio = _currentPortfolio;
+            if (portfolio == null)
             {
-                _dispatcherService.Post(static vm =>
+                _dispatcherService.Post(static state =>
                 {
+                    var vm = state.Vm;
+                    if (!vm.IsCurrentEvaluation(state.Request, state.Evaluation)) return;
                     vm.IsLoading = false;
                     vm.IsEmpty = true;
                     vm.UnconvertedNotice = null;
-                }, this);
+                }, (Vm: this, Request: request, Evaluation: evaluationId));
                 return;
             }
 
@@ -592,7 +705,7 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
 
             _distinctSymbolsBuffer.Clear();
             _symbolsBuffer.Clear();
-            foreach (var pos in _currentPortfolio.Positions.Values)
+            foreach (var pos in portfolio.Positions.Values)
             {
                 string ticker = pos.Ticker;
                 if (!hasFilter || (SelectedNode != null && SelectedNode.IsAggregate) || _filterTickersBuffer.Contains(ticker.ToUpperInvariant()))
@@ -615,12 +728,19 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
             }
 
             var prices = await _marketDataProvider.GetLatestPricesAsync(_symbolsBuffer);
-            var rates = GetLatestExchangeRates();
-            var result = _portfolioManager.Evaluate(_currentPortfolio, prices, rates, BaseCurrency);
+            if (!IsCurrentEvaluation(request, evaluationId)) return;
+            if (request.FromStrictProfiles && !PortfolioFactory.HasRequiredProfilePrices(portfolio, prices))
+            {
+                PostLoadFailure(request, evaluationId, "Evaluation");
+                return;
+            }
+            var rates = GetLatestExchangeRates(portfolio);
+            var result = _portfolioManager.Evaluate(portfolio, prices, rates, BaseCurrency);
 
             _dispatcherService.Post(static state =>
             {
                 var vm = state.Vm;
+                if (!vm.IsCurrentEvaluation(state.Request, state.Evaluation)) return;
                 var result = state.Result;
                 var prices = state.Prices;
                 var currentPortfolio = state.CurrentPortfolio;
@@ -845,16 +965,14 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
                 vm.IsLoading = false;
                 vm.IsEmpty = false;
                 vm.HasError = false;
-            }, (Vm: this, Result: result, Prices: prices, CurrentPortfolio: _currentPortfolio, HasFilter: hasFilter));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to refresh portfolio data.");
-            _dispatcherService.Post(static vm =>
-            {
-                vm.HasError = true;
-                vm.IsLoading = false; // Prevent getting stuck on "Evaluating Portfolio..."
-            }, this);
+                if (vm.IsCurrentEvaluation(state.Request, state.Evaluation) &&
+                    state.Request.Node is { } node && !state.Request.Published)
+                {
+                    state.Request.Published = true;
+                    var type = node.IsAggregate ? PortfolioSelectionType.Aggregate : PortfolioSelectionType.SingleProfile;
+                    vm._messenger.Send(new PortfolioSelectedMessage(node.NodeId, currentPortfolio, type, DateTimeOffset.UtcNow));
+                }
+            }, (Vm: this, Result: result, Prices: prices, CurrentPortfolio: portfolio, HasFilter: hasFilter, Request: request, Evaluation: evaluationId));
         }
         finally
         {
@@ -994,7 +1112,7 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
                     if (originalPos.AverageCost.Currency != CurrencyCode.USD)
                     {
                         // Get latest rate for this currency from history if available
-                        var rates = GetLatestExchangeRates();
+                        var rates = GetLatestExchangeRates(_currentPortfolio);
                         if (rates.TryGetValue(originalPos.AverageCost.Currency, out var currentRate))
                         {
                             vm.AppliedRateValue = currentRate.Rate;
@@ -1308,6 +1426,8 @@ public partial class PortfolioSummaryViewModel : ViewModelBase, IDisposable, IRe
 
     public void Dispose()
     {
+        Volatile.Write(ref _disposed, true);
+        Interlocked.Exchange(ref _selectionRequest, null);
         _watchlistManager.WatchlistsChanged -= OnWatchlistsChanged;
         _messenger.Unregister<TickerSelectedMessage>(this);
         _messenger.Unregister<ColumnChooserAppliedMessage>(this);

@@ -60,13 +60,25 @@ public sealed record SavedFilterRefusal(Guid FilterId, string FilterName, int Ru
         : $"Saved filter '{FilterName}' ({FilterId}) refused rule index {RuleIndex}: {Part}/{Reason}.";
 }
 
+/// <summary>Why a saved rule's result can change under unified missing/whitespace semantics.</summary>
+public enum FilterRuleMissingMigrationReason
+{
+    TagNegationOrEmpty,
+    TextEmptyLiteralComparison,
+    MissingAwareFieldComparison,
+}
+
+/// <summary>A saved or inline rule whose outcome can change under unified missing/whitespace evaluation.</summary>
+public sealed record FilterRuleMissingMigrationWarning(int RuleIndex, string Field, string Operator, FilterRuleMissingMigrationReason Reason);
+
 public sealed record SavedFilterAdmission(FilterSettings? Snapshot, SavedFilterRefusal? Refusal);
 
 /// <summary>
-/// Strict check of a <see cref="FilterRule"/> before it is evaluated. <see cref="FilterRuleEvaluator"/> is lenient on purpose (a saved filter
-/// that names an unknown field, or an operator the field cannot use, just matches nothing or falls back to "contains"); a rule that is typed in
-/// by a caller must be told about such a mistake instead. The operator tables below are the spellings the evaluator really implements for each
-/// family; <c>FilterRuleValidatorTests</c> pins every spelling to the evaluator's measured behaviour, so the two cannot drift apart unnoticed.
+/// Strict check of a <see cref="FilterRule"/> before it is evaluated. <see cref="FilterRuleEvaluator"/> fails closed (returns <c>false</c>)
+/// on empty or unknown operators, and its <see cref="FilterRuleEvaluator.TryEvaluateRule"/> entry point returns structured rejection reasons
+/// for direct callers; <see cref="FilterRuleValidator"/> validates field names, cross-field types, and value operands upfront. The operator
+/// tables below are the spellings the evaluator implements for each family; <c>FilterRuleValidatorTests</c> pins every spelling to the
+/// evaluator's measured behaviour, so the two cannot drift apart unnoticed.
 /// </summary>
 public static class FilterRuleValidator
 {
@@ -123,7 +135,7 @@ public static class FilterRuleValidator
         }
 
         string op = rule.Operator?.Trim() ?? string.Empty;
-        if (!OperatorsFor(kind).Contains(op, StringComparer.OrdinalIgnoreCase))
+        if (!FilterOperatorCatalog.IsAcceptedOperator(op, kind))
         {
             return new FilterRuleProblem(
                 FilterRuleProblemPart.Operator,
@@ -260,5 +272,58 @@ public static class FilterRuleValidator
         return string.IsNullOrWhiteSpace(rule.Value)
             ? null
             : new FilterRuleProblem(FilterRuleProblemPart.Value, $"Operator '{rule.Operator}' takes no value; leave it empty instead of '{rule.Value}'.", FilterRuleProblemReason.UnaryValueMustBeEmpty);
+    }
+
+    /// <summary>
+    /// Detects rules whose result can change under unified missing/whitespace evaluation (including Tag negations/empty checks,
+    /// non-Tag text comparisons against empty/whitespace literals, and field comparisons involving Tag).
+    /// Non-blocking: callers emit migration warnings recommending <c>IsEmpty</c> or <c>IsNotEmpty</c>.
+    /// </summary>
+    public static IReadOnlyList<FilterRuleMissingMigrationWarning> FindMissingValueAffectedRules(IReadOnlyList<FilterRule>? rules)
+    {
+        if (rules is null || rules.Count == 0)
+        {
+            return Array.Empty<FilterRuleMissingMigrationWarning>();
+        }
+
+        var warnings = new List<FilterRuleMissingMigrationWarning>();
+        for (int i = 0; i < rules.Count; i++)
+        {
+            FilterRule? rule = rules[i];
+            if (rule is null || !TryGetFieldKind(rule.Field, out FilterFieldKind kind))
+            {
+                continue;
+            }
+
+            string canonical = FilterOperatorCatalog.ToEditorOperator(rule.Operator, kind);
+            if (!FilterOperatorCatalog.IsAcceptedOperator(canonical, kind))
+            {
+                continue;
+            }
+
+            if (rule.IsCompareToField)
+            {
+                bool involvesTag = kind == FilterFieldKind.Tag || string.Equals(rule.Value?.Trim(), TagFieldName, StringComparison.OrdinalIgnoreCase);
+                if (involvesTag && canonical is "==" or "!=" or "*=" or "!*=" or "StartsWith" or "EndsWith")
+                {
+                    warnings.Add(new FilterRuleMissingMigrationWarning(i, rule.Field, canonical, FilterRuleMissingMigrationReason.MissingAwareFieldComparison));
+                }
+
+                continue;
+            }
+
+            if (kind == FilterFieldKind.Tag && (canonical is "!=" or "!*=" or "NotIn" || (canonical is "==" or "*=" && string.IsNullOrWhiteSpace(rule.Value))))
+            {
+                warnings.Add(new FilterRuleMissingMigrationWarning(i, rule.Field, canonical, FilterRuleMissingMigrationReason.TagNegationOrEmpty));
+                continue;
+            }
+
+            if (kind == FilterFieldKind.Text && canonical is "==" or "!=" or "*=" or "!*=" && string.IsNullOrWhiteSpace(rule.Value))
+            {
+                warnings.Add(new FilterRuleMissingMigrationWarning(i, rule.Field, canonical, FilterRuleMissingMigrationReason.TextEmptyLiteralComparison));
+            }
+        }
+
+        return warnings;
     }
 }

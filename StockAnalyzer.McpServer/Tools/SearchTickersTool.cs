@@ -158,9 +158,11 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
         }
 
         string querySyntax = explicitSyntax ?? "plain";
+        bool syntaxFromSaved = false;
+        SearchQueryTemplate? saved = null;
         if (savedQueryId is not null)
         {
-            SearchQueryTemplate? saved = await ResolveSavedQueryAsync(savedQueryId, cancellationToken).ConfigureAwait(false);
+            saved = await ResolveSavedQueryAsync(savedQueryId, cancellationToken).ConfigureAwait(false);
             if (saved is null)
             {
                 throw new ToolException(ToolErrorCodes.TemplateNotFound, $"Saved query '{savedQueryId}' was not found.", SavedQueryIdArgument);
@@ -184,7 +186,28 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
             {
                 querySyntax = saved.QuerySyntax;
                 ValidateQuerySyntax(querySyntax, SavedQueryIdArgument);
+                syntaxFromSaved = true;
             }
+        }
+
+        // Step 1b: Resolve effective searchFields, matchMode, and sortBy once (explicit > saved > default)
+        ImmutableArray<TickerSearchField> searchFields = ResolveEffectiveSearchFields(arguments, saved, out bool explicitSearchFieldsProvided);
+        (TickerSearchMatchMode matchMode, string matchModeText) = ResolveEffectiveMatchMode(arguments, saved, out bool modeFromSaved);
+        (TickerSearchSortBy sortBy, string sortByText) = ResolveEffectiveSortBy(arguments, saved);
+
+        if (querySyntax == "advanced" && matchMode == TickerSearchMatchMode.Any)
+        {
+            string conflictParam = (syntaxFromSaved, modeFromSaved) switch
+            {
+                (true, true) => SavedQueryIdArgument,
+                (true, false) => MatchModeArgument,
+                (false, true) => QuerySyntaxArgument,
+                (false, false) => MatchModeArgument,
+            };
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                "querySyntax 'advanced' cannot be combined with matchMode 'Any'.",
+                conflictParam);
         }
 
         bool checkOutOfScope = ToolArgs.Boolean(arguments, CheckOutOfScopeArgument) ?? false;
@@ -208,20 +231,25 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
         }
 
         int unregisteredLimit = (int)candidateLimit;
+        string queryErrorParameter = savedQueryId is not null ? SavedQueryIdArgument : QueryArgument;
 
         TickerSearchQueryParseResult parsedQuery;
         AndQueryNode? advancedRoot = null;
         if (querySyntax == "advanced")
         {
-            ImmutableArray<TickerSearchField> previewFields = ReadSearchFields(arguments);
-            (TickerSearchMatchMode previewMode, _) = ReadMatchMode(arguments);
-            AstQueryParseResult astRes = AstQueryParser.Parse(rawQuery, previewFields, previewMode);
+            AstQueryParseResult astRes = AstQueryParser.Parse(rawQuery, searchFields, matchMode);
             if (!astRes.IsSuccess)
             {
+                string astParam = savedQueryId is not null
+                    && explicitSearchFieldsProvided
+                    && astRes.Error == TickerSearchQueryValidationError.InvalidArgument
+                    && astRes.ErrorMessage?.Contains("is not in active searchFields.", StringComparison.Ordinal) == true
+                    ? SearchFieldsArgument
+                    : queryErrorParameter;
                 throw new ToolException(
                     astRes.Error == TickerSearchQueryValidationError.LimitExceeded ? ToolErrorCodes.LimitExceeded : ToolErrorCodes.InvalidArgument,
                     astRes.ErrorMessage ?? "Invalid advanced query.",
-                    QueryArgument);
+                    astParam);
             }
 
             advancedRoot = astRes.Root;
@@ -238,19 +266,18 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
                     parsedQuery.ErrorMessage ?? "Query exceeded allowed length or token limits.",
-                    QueryArgument,
+                    queryErrorParameter,
                     $"Use at most {TickerSearchTextNormalizer.MaxRawQueryLength} raw characters and {TickerSearchTextNormalizer.MaxUniqueTokenCount} unique tokens.");
             }
 
             throw new ToolException(
                 ToolErrorCodes.InvalidArgument,
                 parsedQuery.ErrorMessage ?? "Invalid search query.",
-                QueryArgument,
+                queryErrorParameter,
                 $"Provide 1..{TickerSearchTextNormalizer.MaxUniqueTokenCount} non-empty tokens (each up to {TickerSearchTextNormalizer.MaxTokenLength} NFKC characters).");
         }
 
-        // Step 2: Validate searchFields (closed set of 10, Ordinal, deduplicated)
-        ImmutableArray<TickerSearchField> searchFields = ReadSearchFields(arguments);
+        // Step 2: Validate hashtag-only search token requirement against resolved searchFields
         if (searchFields.Length == 1
             && searchFields[0] == TickerSearchField.Hashtags
             && TickerSearchTextNormalizer.PrepareHashtagTokens(parsedQuery.NormalizedTokens).IsEmpty)
@@ -258,13 +285,11 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
             throw new ToolException(
                 ToolErrorCodes.InvalidArgument,
                 "Query has no searchable hashtag tokens after trimming leading '#'.",
-                QueryArgument,
+                queryErrorParameter,
                 "Include at least one non-'#' character in query when searching only hashtags.");
         }
 
-        // Step 3: Validate matchMode, sortBy, offset, includeSnippets, storeResult, includeMatches, limit
-        (TickerSearchMatchMode matchMode, string matchModeText) = ReadMatchMode(arguments);
-        (TickerSearchSortBy sortBy, string sortByText) = ReadSortBy(arguments);
+        // Step 3: Validate offset, includeSnippets, storeResult, includeMatches, limit
 
         long rawOffset = ToolArgs.Integer(arguments, OffsetArgument) ?? 0;
         if (rawOffset < 0 || rawOffset > int.MaxValue)
@@ -518,6 +543,7 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
         {
             writer.WriteStartObject();
             writer.WriteString("query", parsedQuery.NormalizedQuery);
+            writer.WriteString("querySyntax", querySyntax);
             ToolJson.WriteStringArray(writer, "normalizedTokens", parsedQuery.NormalizedTokens);
             ToolJson.WriteStringArray(writer, "searchFields", searchFieldJsonNames);
             writer.WriteString("matchMode", matchModeText);
@@ -1278,8 +1304,77 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
         return registered;
     }
 
+    private static ImmutableArray<TickerSearchField> ResolveEffectiveSearchFields(
+        JsonElement arguments,
+        SearchQueryTemplate? saved,
+        out bool explicitProvided)
+    {
+        if (arguments.ValueKind == JsonValueKind.Object
+            && arguments.TryGetProperty(SearchFieldsArgument, out _))
+        {
+            explicitProvided = true;
+            return ReadSearchFields(arguments);
+        }
+
+        explicitProvided = false;
+        if (saved is not null && saved.SearchFields is { Count: > 0 })
+        {
+            return ParseSearchFields(saved.SearchFields, SavedQueryIdArgument, indexedParameter: false, savedContext: true);
+        }
+
+        return TickerSearchFieldNames.DefaultFields;
+    }
+
+    private static (TickerSearchMatchMode Mode, string Text) ResolveEffectiveMatchMode(
+        JsonElement arguments,
+        SearchQueryTemplate? saved,
+        out bool fromSaved)
+    {
+        if (ToolArgs.String(arguments, MatchModeArgument) is not null)
+        {
+            fromSaved = false;
+            return ReadMatchMode(arguments);
+        }
+
+        if (saved is not null && !string.IsNullOrWhiteSpace(saved.MatchMode))
+        {
+            fromSaved = true;
+            return ParseMatchMode(saved.MatchMode, SavedQueryIdArgument, savedContext: true);
+        }
+
+        fromSaved = false;
+        return (TickerSearchMatchMode.All, "All");
+    }
+
+    private static (TickerSearchSortBy SortBy, string Text) ResolveEffectiveSortBy(
+        JsonElement arguments,
+        SearchQueryTemplate? saved)
+    {
+        if (ToolArgs.String(arguments, SortByArgument) is not null)
+        {
+            return ReadSortBy(arguments);
+        }
+
+        if (saved is not null && !string.IsNullOrWhiteSpace(saved.SortBy))
+        {
+            return ParseSortBy(saved.SortBy, SavedQueryIdArgument, savedContext: true);
+        }
+
+        return (TickerSearchSortBy.MatchCount, "matchCount");
+    }
+
     private static ImmutableArray<TickerSearchField> ReadSearchFields(JsonElement arguments)
     {
+        if (arguments.ValueKind == JsonValueKind.Object
+            && arguments.TryGetProperty(SearchFieldsArgument, out JsonElement rawElement)
+            && rawElement.ValueKind == JsonValueKind.Null)
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"Argument '{SearchFieldsArgument}' must be of type array.",
+                SearchFieldsArgument);
+        }
+
         IReadOnlyList<string>? rawFields = ToolArgs.StringArray(arguments, SearchFieldsArgument);
         if (rawFields is null)
         {
@@ -1295,17 +1390,30 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
                 $"Valid fields: {ValidFieldsHintList}.");
         }
 
+        return ParseSearchFields(rawFields, SearchFieldsArgument, indexedParameter: true, savedContext: false);
+    }
+
+    private static ImmutableArray<TickerSearchField> ParseSearchFields(
+        IReadOnlyList<string> rawFields,
+        string parameterName,
+        bool indexedParameter,
+        bool savedContext)
+    {
         ImmutableArray<TickerSearchField>.Builder builder = ImmutableArray.CreateBuilder<TickerSearchField>(rawFields.Count);
         var seen = new HashSet<TickerSearchField>();
         for (int index = 0; index < rawFields.Count; index++)
         {
-            string name = rawFields[index];
+            string? name = rawFields[index];
             if (!TickerSearchFieldNames.TryParse(name, out TickerSearchField parsed))
             {
+                string message = savedContext
+                    ? $"Saved query contains unknown search field '{name ?? "<null>"}'."
+                    : $"Unknown search field '{name ?? "<null>"}'.";
+                string param = indexedParameter ? $"{parameterName}[{index}]" : parameterName;
                 throw new ToolException(
                     ToolErrorCodes.InvalidArgument,
-                    $"Unknown search field '{name}'.",
-                    $"{SearchFieldsArgument}[{index}]",
+                    message,
+                    param,
                     $"Valid fields: {ValidFieldsHintList}.");
             }
 
@@ -1321,33 +1429,41 @@ internal sealed class SearchTickersTool : IMcpTool, IPreparedResultHandleTool
     private static (TickerSearchMatchMode Mode, string Text) ReadMatchMode(JsonElement arguments)
     {
         string? raw = ToolArgs.String(arguments, MatchModeArgument);
-        return raw switch
-        {
-            null or "All" => (TickerSearchMatchMode.All, "All"),
-            "Any" => (TickerSearchMatchMode.Any, "Any"),
-            _ => throw new ToolException(
-                ToolErrorCodes.InvalidArgument,
-                $"Unknown {MatchModeArgument} '{raw}'.",
-                MatchModeArgument,
-                "Use 'All' or 'Any'."),
-        };
+        return raw is null
+            ? (TickerSearchMatchMode.All, "All")
+            : ParseMatchMode(raw, MatchModeArgument, savedContext: false);
     }
+
+    private static (TickerSearchMatchMode Mode, string Text) ParseMatchMode(string raw, string parameterName, bool savedContext) => raw switch
+    {
+        "All" => (TickerSearchMatchMode.All, "All"),
+        "Any" => (TickerSearchMatchMode.Any, "Any"),
+        _ => throw new ToolException(
+            ToolErrorCodes.InvalidArgument,
+            savedContext ? $"Saved query contains unknown {MatchModeArgument} '{raw}'." : $"Unknown {MatchModeArgument} '{raw}'.",
+            parameterName,
+            "Use 'All' or 'Any'."),
+    };
 
     private static (TickerSearchSortBy SortBy, string Text) ReadSortBy(JsonElement arguments)
     {
         string? raw = ToolArgs.String(arguments, SortByArgument);
-        return raw switch
-        {
-            null or "matchCount" => (TickerSearchSortBy.MatchCount, "matchCount"),
-            "symbol" => (TickerSearchSortBy.Symbol, "symbol"),
-            "relevance" => (TickerSearchSortBy.Relevance, "relevance"),
-            _ => throw new ToolException(
-                ToolErrorCodes.InvalidArgument,
-                $"Unknown {SortByArgument} '{raw}'.",
-                SortByArgument,
-                "Use 'matchCount', 'symbol', or 'relevance'."),
-        };
+        return raw is null
+            ? (TickerSearchSortBy.MatchCount, "matchCount")
+            : ParseSortBy(raw, SortByArgument, savedContext: false);
     }
+
+    private static (TickerSearchSortBy SortBy, string Text) ParseSortBy(string raw, string parameterName, bool savedContext) => raw switch
+    {
+        "matchCount" => (TickerSearchSortBy.MatchCount, "matchCount"),
+        "symbol" => (TickerSearchSortBy.Symbol, "symbol"),
+        "relevance" => (TickerSearchSortBy.Relevance, "relevance"),
+        _ => throw new ToolException(
+            ToolErrorCodes.InvalidArgument,
+            savedContext ? $"Saved query contains unknown {SortByArgument} '{raw}'." : $"Unknown {SortByArgument} '{raw}'.",
+            parameterName,
+            "Use 'matchCount', 'symbol', or 'relevance'."),
+    };
 
     private static void ValidateQuerySyntax(string querySyntax, string parameter)
     {

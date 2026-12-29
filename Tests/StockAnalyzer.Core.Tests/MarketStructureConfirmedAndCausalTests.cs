@@ -420,12 +420,15 @@ public class MarketStructureConfirmedAndCausalTests
     [InlineData(4, 5.0)]
     public void DetectCausal_StrictCausality_InvariantAcrossPrefixes(int seed, decimal threshold)
     {
-        // MP-C §4 Phase C4 test (a): for a seeded 500-bar walk, every t in 50..499,
+        // For every admissible prefix from the same origin,
         // events of bars[0..t] equal events of the full series with Index <= t.
         var fullBars = SyntheticBars.SeededRandomWalk(seed, 500, 100m);
         var fullShifts = MarketStructureDetector.DetectCausal(fullBars, threshold);
 
-        for (int t = 50; t < 500; t += 25)
+        for (int n = 0; n < MarketStructureDetector.MinimumCandleCount; n++)
+            Assert.Empty(MarketStructureDetector.DetectCausal(fullBars.Take(n).ToArray(), threshold));
+
+        for (int t = MarketStructureDetector.MinimumCandleCount - 1; t < fullBars.Length; t++)
         {
             var prefixBars = fullBars.Take(t + 1).ToList();
             var prefixShifts = MarketStructureDetector.DetectCausal(prefixBars, threshold);
@@ -440,8 +443,31 @@ public class MarketStructureConfirmedAndCausalTests
                 Assert.Equal(expectedShifts[i].Price, prefixShifts[i].Price);
                 Assert.Equal(expectedShifts[i].PreviousPivotHigh, prefixShifts[i].PreviousPivotHigh);
                 Assert.Equal(expectedShifts[i].PreviousPivotLow, prefixShifts[i].PreviousPivotLow);
+                Assert.Equal(expectedShifts[i].Time, prefixShifts[i].Time);
+                Assert.Equal(expectedShifts[i].PreviousPivotHighIndex, prefixShifts[i].PreviousPivotHighIndex);
+                Assert.Equal(expectedShifts[i].PreviousPivotLowIndex, prefixShifts[i].PreviousPivotLowIndex);
+                Assert.Equal(expectedShifts[i].PreviousPivotHighTime, prefixShifts[i].PreviousPivotHighTime);
+                Assert.Equal(expectedShifts[i].PreviousPivotLowTime, prefixShifts[i].PreviousPivotLowTime);
             }
         }
+    }
+
+    [Fact]
+    public void DetectCausal_OnlyEarlierConfirmedLevelsAreEligibleAndEqualityIsNotABreak()
+    {
+        var bars = new[]
+        {
+            Candle(100, 100, 100, 100, 0), Candle(90, 90, 90, 90, 1),
+            Candle(100, 100, 100, 100, 2), Candle(90, 90, 90, 90, 3),
+            Candle(80, 80, 80, 80, 4), // First strict break initializes the downtrend.
+            Candle(100, 120, 95, 100, 5), // Wick above 100; equal close is not a break.
+            Candle(105, 111, 101, 105, 6), // Confirms H120; only the older H100 may be used here.
+            Candle(80, 110, 80, 80, 7), // Low equality is not a break.
+            Candle(79, 100, 79, 79, 8), Candle(78, 100, 78, 78, 9)
+        };
+        var shifts = MarketStructureDetector.DetectCausal(bars);
+        Assert.Equal(new[] { (6, MarketStructureType.BullishCHoCH, 2, 4), (8, MarketStructureType.BearishCHoCH, 5, 4) },
+            shifts.Select(s => (s.Index, s.Type, s.PreviousPivotHighIndex, s.PreviousPivotLowIndex)));
     }
 
     [Fact]

@@ -1,7 +1,17 @@
+using StockAnalyzer.Core.Analysis;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models.Indicators;
 
 namespace StockAnalyzer.Core.Drawing.Values;
+
+[Flags]
+public enum RegimeCardSection { None = 0, NormalityAndMean = 1, Autocorrelation = 2, RiskAndJumps = 4 }
+
+public readonly record struct RegimeStatisticCell(decimal? Value, DistributionStatisticState State, decimal? RawP = null,
+    decimal? AdjustedP = null, MathErrorCode? KernelError = null);
+
+public sealed record RegimeExtendedResult(StatisticalRangeWindow Window, RangeRegimeDiagnosticCard Prefix,
+    RegimeCardSection Sections, MultipleTestingMethod Method, int ReturnCount, IReadOnlyList<RegimeStatisticCell> Cells);
 
 /// <summary>
 /// The regime diagnostics of one drawing range: eight statistics of the closes between the two anchors and the numbers they were computed from. A statistic that cannot be calculated
@@ -238,6 +248,239 @@ public static class RangeRegimeDiagnosticCardValues
         return lines;
     }
 
+    public const RegimeCardSection SectionMask = RegimeCardSection.NormalityAndMean | RegimeCardSection.Autocorrelation | RegimeCardSection.RiskAndJumps;
+    public static MultipleTestingMethod NormalizeMethod(MultipleTestingMethod? method) =>
+        method == MultipleTestingMethod.BenjaminiYekutieli ? MultipleTestingMethod.BenjaminiYekutieli : MultipleTestingMethod.Holm;
+
+    private enum Metric { JarqueBera, TTest1Samp, ShannonEntropy, LjungBox, VarianceRatio, Psr, DownsideDev, BipowerVol, JumpRatio }
+    private static readonly (string Key, string Label, int Minimum, RegimeCardSection Section)[] Metrics =
+    [
+        ("RegimeJarqueBera", "Jarque-Bera", NormalityAndTailMath.MinJarqueBeraCount, RegimeCardSection.NormalityAndMean),
+        ("RegimeTTest1Samp", "Mean t-test (mu=0)", 2, RegimeCardSection.NormalityAndMean),
+        ("RegimeShannonEntropy", "Shannon Entropy", 2, RegimeCardSection.NormalityAndMean),
+        ("RegimeLjungBox", "Ljung-Box", SerialDependenceMath.LjungBoxWindowPerLag, RegimeCardSection.Autocorrelation),
+        ("RegimeVarianceRatio", "Variance Ratio (q=2)", 6, RegimeCardSection.Autocorrelation),
+        ("RegimePsr", "PSR (SR*=0)", NormalityAndTailMath.MinTailStatisticCount, RegimeCardSection.RiskAndJumps),
+        ("RegimeDownsideDev", "Downside Dev (ann.)", 2, RegimeCardSection.RiskAndJumps),
+        ("RegimeBipowerVol", "Bipower Vol (BV)", JumpVariationMath.MinCount, RegimeCardSection.RiskAndJumps),
+        ("RegimeJumpRatio", "Jump Ratio (J/RV)", JumpVariationMath.MinCount, RegimeCardSection.RiskAndJumps)
+    ];
+    private static readonly Metric[] Family = [Metric.JarqueBera, Metric.TTest1Samp, Metric.LjungBox, Metric.VarianceRatio];
+    private static RegimeStatisticCell Failed(MathErrorCode error = MathErrorCode.DomainError) =>
+        new(null, DistributionStatisticState.DomainViolation, KernelError: error);
+    private static RegimeStatisticCell Number(double value, double p = double.NaN) =>
+        IndicatorCalculationHelper.ToDecimalOrNull(value) is { } stat
+            ? new(stat, DistributionStatisticState.Valid, p is >= 0 and <= 1 ? IndicatorCalculationHelper.ToDecimalOrNull(p) : null)
+            : Failed(MathErrorCode.NonFiniteResult);
+
+    public static RegimeExtendedResult CalculateExtended(StatisticalRangeWindow window, int periodsPerYear, RegimeCardSection sections,
+        MultipleTestingMethod? method = null, int? operationLimit = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // At most 2000 bars / 1999 returns reach the legacy EmpiricalCvar kernel's internal decimal stack scratch.
+        var prefix = Calculate(window, 0, window.Count - 1, periodsPerYear);
+        cancellationToken.ThrowIfCancellationRequested();
+        int n = Math.Max(0, window.Count - 1);
+        // CAGR depends on the endpoints, even when interior closes are invalid or N=1.
+        if (prefix.Cagr is null && (decimal)n / prefix.PeriodsPerYear >= MinCagrYears
+            && window[0].Close > 0m && window[n].Close > 0m)
+            throw new OverflowException("The legacy card is outside the representable range.");
+        var cells = new RegimeStatisticCell[Metrics.Length];
+        // The old SimpleReturns only requires positive denominators; the last close
+        // may be nonpositive. The new rows require every close to be positive.
+        bool denominatorsPositive = true;
+        for (int i = 0; i < n; ++i) if (window[i].Close <= 0m) { denominatorsPositive = false; break; }
+        bool positive = denominatorsPositive && (window.Count == 0 || window[n].Close > 0m);
+        bool calculateNew = positive && n >= 2;
+        var normalized = NormalizeMethod(method);
+        var result = new RegimeExtendedResult(window, prefix, sections & SectionMask, normalized, positive ? n : 0, Array.AsReadOnly(cells));
+        if (!calculateNew)
+            Array.Fill(cells, n != 0 && !positive ? Failed() : new(null, DistributionStatisticState.InsufficientData));
+        if (!denominatorsPositive || n == 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }
+
+        decimal[]? rd = null;
+        double[]? rs = null, rl = null;
+        try
+        {
+            Span<decimal> returns = n <= MathBufferLimits.DecimalStackAllocThreshold ? stackalloc decimal[n] : (rd = LargeBufferPool<decimal>.Rent(n)).AsSpan(0, n);
+            Span<double> simple = n <= MathBufferLimits.StackAllocThreshold ? stackalloc double[n] : (rs = LargeBufferPool<double>.Rent(n)).AsSpan(0, n);
+            Span<double> logs = !calculateNew ? Span<double>.Empty
+                : n <= MathBufferLimits.StackAllocThreshold ? stackalloc double[n] : (rl = LargeBufferPool<double>.Rent(n)).AsSpan(0, n);
+            for (int i = 0; i < n; ++i)
+            {
+                decimal prev = window[i].Close, next = window[i + 1].Close;
+                decimal difference = next - prev;
+                returns[i] = difference / prev;
+                simple[i] = (double)returns[i];
+                if (calculateNew)
+                {
+                    // Preserve near-equal decimal prices before narrowing. For large declines use
+                    // the positive ratio directly, avoiding relative changes rounded towards -1.
+                    double relative = (double)difference / (double)prev;
+                    logs[i] = relative >= -0.5 ? DslElementaryMath.Log1pDouble(relative) : Math.Log((double)next / (double)prev);
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidateLegacyReturnPrefix(prefix, returns, simple);
+            if (!calculateNew)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return result;
+            }
+            bool hasMoments = WindowMoments.TryComputeCancellable(simple, FlatWindowRule.Returns, out var moments, cancellationToken);
+            for (int i = 0; i < cells.Length; i++)
+                cells[i] = n < Metrics[i].Minimum ? new(null, DistributionStatisticState.InsufficientData)
+                    : hasMoments && moments.IsFlat ? new(null, DistributionStatisticState.FlatSeries) : Failed();
+            if (hasMoments && !moments.IsFlat)
+            {
+                if ((sections & (RegimeCardSection.NormalityAndMean | RegimeCardSection.Autocorrelation)) != 0)
+                {
+                    if (n >= Metrics[(int)Metric.JarqueBera].Minimum && NormalityAndTailMath.TryJarqueBera(moments, out var jb, out var jp))
+                        cells[(int)Metric.JarqueBera] = Number(jb, jp);
+                    Span<double> t = stackalloc double[3];
+                    var err = DslBivariateAndTestMath.TTest1Samp(simple, 0, t);
+                    cells[(int)Metric.TTest1Samp] = err == MathErrorCode.None ? Number(t[0], t[1]) : Failed(err);
+                    if (n >= Metrics[(int)Metric.LjungBox].Minimum && SerialDependenceMath.TryLjungBox(simple, SerialDependenceMath.EffectiveLjungBoxLag(n, 10), out var q, out var qp))
+                        cells[(int)Metric.LjungBox] = Number(q, qp);
+                    if (n >= Metrics[(int)Metric.VarianceRatio].Minimum)
+                    {
+                        var vr = SerialDependenceMath.VarianceRatio(simple, 2);
+                        cells[(int)Metric.VarianceRatio] = Number(vr.VarianceRatio, vr.PValue);
+                    }
+                    Adjust(cells, normalized);
+                    if ((sections & RegimeCardSection.NormalityAndMean) != 0) cells[(int)Metric.ShannonEntropy] = Entropy(returns);
+                }
+                if ((sections & RegimeCardSection.RiskAndJumps) != 0)
+                {
+                    if (n >= Metrics[(int)Metric.Psr].Minimum)
+                    {
+                        const int maxOps = StatisticalRangeWindow.MaximumBars * 256;
+                        var budget = DslExecutionBudget.Create(Math.Clamp(operationLimit ?? maxOps, 0, maxOps), DslExecutionBudget.DefaultMaxDepth, cancellationToken);
+                        var psr = DslStatsV12Math.StatPsr(simple, 0, ref budget);
+                        cells[(int)Metric.Psr] = psr.IsOk ? new(psr.Value, DistributionStatisticState.Valid) : Failed(psr.Error);
+                    }
+                    if (AsymmetricRiskMath.TryComputeDownsideStatistics(returns, 0m, out var downside))
+                        cells[(int)Metric.DownsideDev] = Number((double)downside.DownsideDeviation * Math.Sqrt(prefix.PeriodsPerYear));
+                }
+            }
+            if ((sections & RegimeCardSection.RiskAndJumps) != 0 && n >= JumpVariationMath.MinCount && JumpVariationMath.TryCompute(logs, out var jumps))
+            {
+                cells[(int)Metric.BipowerVol] = Number(jumps.BipowerVolatility);
+                cells[(int)Metric.JumpRatio] = double.IsNaN(jumps.JumpRatio) ? new(null, DistributionStatisticState.InsufficientData) : Number(jumps.JumpRatio);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }
+        finally
+        {
+            LargeBufferPool<decimal>.Return(rd); LargeBufferPool<double>.Return(rs); LargeBufferPool<double>.Return(rl);
+        }
+    }
+
+    private static void ValidateLegacyReturnPrefix(RangeRegimeDiagnosticCard prefix, ReadOnlySpan<decimal> returns,
+        ReadOnlySpan<double> simple)
+    {
+        // With a nonempty return window and fixed 95% confidence, CVaR cannot be
+        // undefined. Missing Sharpe/Sortino, however, may be legitimate (short/flat
+        // series or zero downside); only arithmetic/narrowing failure is fatal.
+        if (prefix.Cvar is null)
+            throw new OverflowException("The legacy card is outside the representable range.");
+        if (returns.Length < 2) return;
+        if (prefix.Sortino is null && DslFinanceMath.SortinoRatio(returns, SortinoTarget, prefix.PeriodsPerYear).Error
+            is MathErrorCode.ArithmeticOverflow or MathErrorCode.NonFiniteResult)
+            throw new OverflowException("The legacy card is outside the representable range.");
+        if (prefix.Sharpe is null)
+        {
+            var sharpe = DslFinanceMath.SharpeRatio(simple, RiskFreeRatePerBar, prefix.PeriodsPerYear);
+            if (sharpe.Error is MathErrorCode.ArithmeticOverflow or MathErrorCode.NonFiniteResult
+                || sharpe.IsOk && IndicatorCalculationHelper.ToDecimalOrNull(sharpe.Value) is null)
+                throw new OverflowException("The legacy card is outside the representable range.");
+        }
+    }
+
+    private static RegimeStatisticCell Entropy(ReadOnlySpan<decimal> returns)
+    {
+        int n = returns.Length;
+        int bins = Math.Clamp((int)Math.Ceiling(Math.Log2(n) + 1), DistributionRangeParameters.MinFixedBinCount, DistributionRangeParameters.MaxFixedBinCount);
+        Span<double> counts = stackalloc double[bins];
+        counts.Clear();
+        decimal min = returns[0], max = min;
+        foreach (decimal v in returns) { min = Math.Min(min, v); max = Math.Max(max, v); }
+        try
+        {
+            foreach (decimal v in returns) ++counts[Math.Clamp((int)decimal.Floor(bins * (v - min) / (max - min)), 0, bins - 1)];
+        }
+        catch (OverflowException) { return Failed(MathErrorCode.NonFiniteResult); }
+        for (int i = 0; i < bins; ++i) counts[i] /= n;
+        var entropy = DslQuantAndInfoMath.ShannonEntropy(counts);
+        return entropy.IsOk ? Number(entropy.Value) : Failed(entropy.Error);
+    }
+
+    private static void Adjust(RegimeStatisticCell[] cells, MultipleTestingMethod method)
+    {
+        Span<decimal> raw = stackalloc decimal[Family.Length], adjusted = stackalloc decimal[Family.Length];
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (cells[(int)Family[i]].RawP is not { } p) return;
+            raw[i] = p;
+        }
+        if (DslMultipleTestingMath.PAdjust(raw, method, adjusted) != MathErrorCode.None) return;
+        for (int i = 0; i < raw.Length; i++) cells[(int)Family[i]] = cells[(int)Family[i]] with { AdjustedP = adjusted[i] };
+    }
+
+    public static IReadOnlyList<DrawingCalculatedValue> RowsExtended(RegimeExtendedResult r, IndicatorColor color)
+    {
+        if (!r.Prefix.HasRange) return Array.Empty<DrawingCalculatedValue>();
+        var rows = new List<DrawingCalculatedValue>(Calculate(r.Prefix, color));
+        for (int i = 0; i < Metrics.Length; ++i)
+        {
+            var m = Metrics[i];
+            if ((r.Sections & m.Section) != 0) rows.Add(new(m.Key, m.Label, r.Cells[i].Value, Format(r, i, false), color));
+        }
+        if (r.Window.IsTruncated) rows.Add(new("RangeTruncated", "Truncated", r.Window.Count, DistributionRangeValues.TruncationText(r.Window), IndicatorColor.FromRgb(230, 159, 0)));
+        return rows;
+    }
+
+    public static string[] LinesExtended(RegimeExtendedResult r)
+    {
+        if (!r.Prefix.HasRange) return [];
+        string mode = (r.Sections & RegimeCardSection.RiskAndJumps) != 0 ? "Simple+Log" : "Simple";
+        var lines = new List<string> { string.Create(DrawingValueFormat.Culture, $"{mode} | Close | Ann:{r.Prefix.PeriodsPerYear} | N={r.ReturnCount}") };
+        if (r.Window.IsTruncated) lines.Add(DistributionRangeValues.TruncationText(r.Window));
+        lines.AddRange(Lines(r.Prefix));
+        for (int i = 0; i < Metrics.Length; ++i)
+            if ((r.Sections & Metrics[i].Section) != 0) lines.Add($"{Metrics[i].Label}: {Format(r, i, true)}");
+        return lines.ToArray();
+    }
+
+    private static string Format(RegimeExtendedResult r, int i, bool compact)
+    {
+        var c = r.Cells[i];
+        if (c.Value is not { } v)
+            return c.State switch { DistributionStatisticState.DomainViolation => "Domain N/A", DistributionStatisticState.FlatSeries => "Flat series", _ => Missing };
+        var culture = DrawingValueFormat.Culture;
+        string value;
+        if (Array.IndexOf(Family, (Metric)i) >= 0)
+        {
+            string s = v.ToString(StatisticFormat, culture), p = c.RawP?.ToString("F4", culture) ?? Missing;
+            string? adj = c.AdjustedP?.ToString("F4", culture);
+            string method = r.Method == MultipleTestingMethod.Holm ? "Holm" : "BY";
+            value = compact ? $"{s} p={p}/{adj ?? "- (inc.)"}"
+                : $"{s} (p={p}, adj={(adj is null ? "- incomplete family" : $"{adj} {method} m=4")})";
+        }
+        else value = (Metric)i switch
+        {
+            Metric.ShannonEntropy => v.ToString("F3", culture) + " nats",
+            Metric.BipowerVol => v.ToString("F4", culture),
+            _ => v.ToString(PercentFormat, culture)
+        };
+        return r.ReturnCount < 30 ? value + " (Low N)" : value;
+    }
+
     private static decimal[]? SimpleReturns(decimal[] closes)
     {
         if (closes.Length < 2)
@@ -318,4 +561,138 @@ public static class RangeRegimeDiagnosticCardValues
 
     private static DrawingCalculatedValue PercentRow(string key, string label, decimal? value, IndicatorColor color, System.Globalization.CultureInfo culture)
         => new(key, label, value, value.HasValue ? value.Value.ToString(PercentFormat, culture) : Missing, color);
+
+    /// <summary>
+    /// Canonical SSoT catalog of canvas-displayable metrics for <c>RangeRegimeDiagnosticCard</c>.
+    /// <c>Annualization</c> and <c>RangeBars</c> are consolidated into the 1-line header on canvas while remaining in <see cref="Calculate(RangeRegimeDiagnosticCard, IndicatorColor)"/>.
+    /// </summary>
+    public static readonly IReadOnlyList<CanvasMetricDescriptor> CanvasCatalog = new CanvasMetricDescriptor[]
+    {
+        new(SharpeKey, "Sharpe", MetricVisualGroup.Performance, true, false),
+        new(SortinoKey, "Sortino", MetricVisualGroup.Performance, true, false),
+        new(CagrKey, "CAGR", MetricVisualGroup.Performance, true, false),
+        new(Metrics[(int)Metric.Psr].Key, "PSR (SR*=0)", MetricVisualGroup.Performance, true, true, RegimeCardSection.RiskAndJumps),
+        new(CvarKey, "CVaR 95%", MetricVisualGroup.Risk, true, false),
+        new(Metrics[(int)Metric.DownsideDev].Key, "Downside Dev", MetricVisualGroup.Risk, true, true, RegimeCardSection.RiskAndJumps),
+        new(Metrics[(int)Metric.BipowerVol].Key, "Bipower Vol", MetricVisualGroup.Risk, true, true, RegimeCardSection.RiskAndJumps),
+        new(Metrics[(int)Metric.JumpRatio].Key, "Jump Ratio", MetricVisualGroup.Risk, true, true, RegimeCardSection.RiskAndJumps),
+        new(HurstRsKey, "Hurst (R/S)", MetricVisualGroup.Stationarity, true, false),
+        new(HurstDfaKey, "Hurst (DFA)", MetricVisualGroup.Stationarity, true, false),
+        new(AdfKey, "ADF tau", MetricVisualGroup.Stationarity, true, false),
+        new(KpssKey, "KPSS", MetricVisualGroup.Stationarity, true, false),
+        new(Metrics[(int)Metric.JarqueBera].Key, "Jarque-Bera", MetricVisualGroup.RegimeTests, true, true, RegimeCardSection.NormalityAndMean),
+        new(Metrics[(int)Metric.TTest1Samp].Key, "Mean t-test", MetricVisualGroup.RegimeTests, true, true, RegimeCardSection.NormalityAndMean),
+        new(Metrics[(int)Metric.ShannonEntropy].Key, "Entropy", MetricVisualGroup.RegimeTests, true, true, RegimeCardSection.NormalityAndMean),
+        new(Metrics[(int)Metric.LjungBox].Key, "Ljung-Box", MetricVisualGroup.RegimeTests, true, true, RegimeCardSection.Autocorrelation),
+        new(Metrics[(int)Metric.VarianceRatio].Key, "Var Ratio (q=2)", MetricVisualGroup.RegimeTests, true, true, RegimeCardSection.Autocorrelation),
+    };
+
+    /// <summary>Consolidated 1-line canvas header integrating return mode, price source, annualization, bar count, and sample count.</summary>
+    public static string FormatCanvasHeader(RangeRegimeDiagnosticCard prefix, RegimeCardSection sections, int returnCount)
+    {
+        string mode = (sections & RegimeCardSection.RiskAndJumps) != 0 ? "Simple+Log" : "Simple";
+        int n = sections == RegimeCardSection.None ? Math.Max(0, prefix.RangeBars - 1) : returnCount;
+        return string.Create(DrawingValueFormat.Culture, $"{mode} | Close | Ann: {prefix.PeriodsPerYear} | Bars: {prefix.RangeBars} (N={n})");
+    }
+
+    /// <summary>
+    /// Builds ordered, visibility-filtered canvas presentation rows with dual-theme CUD severity tags.
+    /// Does not modify Data-tab or MCP <see cref="Calculate(RangeRegimeDiagnosticCard, IndicatorColor)"/> / <see cref="RowsExtended"/> output.
+    /// </summary>
+    public static IReadOnlyList<CanvasMetricRow> BuildCanvasRows(
+        RangeRegimeDiagnosticCard prefix,
+        RegimeExtendedResult? extended,
+        IReadOnlyList<StockAnalyzer.Core.Models.Drawing.MetricLayoutItemRecord>? layout)
+    {
+        if (!prefix.HasRange)
+        {
+            return Array.Empty<CanvasMetricRow>();
+        }
+
+        var normalized = CanvasMetricLayoutHelper.NormalizeLayout(layout, CanvasCatalog);
+        var culture = DrawingValueFormat.Culture;
+        RegimeCardSection activeSections = extended?.Sections ?? RegimeCardSection.None;
+        var rows = new List<CanvasMetricRow>(normalized.Count);
+
+        for (int i = 0; i < normalized.Count; i++)
+        {
+            var entry = normalized[i];
+            if (!entry.IsVisible || !CanvasMetricLayoutHelper.TryFindDescriptor(CanvasCatalog, entry.Key, out var desc))
+            {
+                continue;
+            }
+
+            if (desc.IsExtended && (extended is null || (activeSections & desc.RequiredSection) == 0))
+            {
+                continue;
+            }
+
+            if (TryFormatCanvasMetric(desc, prefix, extended, culture, out var row))
+            {
+                rows.Add(row);
+            }
+        }
+
+        return rows;
+    }
+
+    private static bool TryFormatCanvasMetric(
+        CanvasMetricDescriptor desc,
+        RangeRegimeDiagnosticCard prefix,
+        RegimeExtendedResult? extended,
+        System.Globalization.CultureInfo culture,
+        out CanvasMetricRow row)
+    {
+        switch (desc.Key)
+        {
+            case SharpeKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.Sharpe, RatioFormat, culture), desc.Group, CanvasMetricLayoutHelper.EvaluateSignedNegativeSeverity(prefix.Sharpe));
+                return true;
+            case SortinoKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.Sortino, RatioFormat, culture), desc.Group, CanvasMetricLayoutHelper.EvaluateSignedNegativeSeverity(prefix.Sortino));
+                return true;
+            case CagrKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.Cagr, PercentFormat, culture), desc.Group, CanvasMetricLayoutHelper.EvaluateSignedNegativeSeverity(prefix.Cagr));
+                return true;
+            case CvarKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.Cvar, PercentFormat, culture), desc.Group, MetricDisplaySeverity.Neutral);
+                return true;
+            case HurstRsKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.HurstRescaledRange, StatisticFormat, culture), desc.Group, MetricDisplaySeverity.Neutral);
+                return true;
+            case HurstDfaKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.HurstDfa, StatisticFormat, culture), desc.Group, MetricDisplaySeverity.Neutral);
+                return true;
+            case AdfKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.AdfTau, StatisticFormat, culture), desc.Group, MetricDisplaySeverity.Neutral);
+                return true;
+            case KpssKey:
+                row = new(desc.Key, desc.CanvasLabel, FormatNum(prefix.Kpss, StatisticFormat, culture), desc.Group, CanvasMetricLayoutHelper.EvaluateKpssSeverity(prefix.Kpss));
+                return true;
+        }
+
+        if (extended is not null)
+        {
+            for (int i = 0; i < Metrics.Length; i++)
+            {
+                if (!string.Equals(Metrics[i].Key, desc.Key, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var cell = extended.Cells[i];
+                var severity = Array.IndexOf(Family, (Metric)i) >= 0
+                    ? CanvasMetricLayoutHelper.EvaluateMultipleTestingSeverity(cell.AdjustedP)
+                    : MetricDisplaySeverity.Neutral;
+                row = new(desc.Key, desc.CanvasLabel, Format(extended, i, compact: true), desc.Group, severity);
+                return true;
+            }
+        }
+
+        row = default;
+        return false;
+    }
+
+    private static string FormatNum(decimal? value, string format, System.Globalization.CultureInfo culture)
+        => value.HasValue ? value.Value.ToString(format, culture) : Missing;
 }

@@ -1,4 +1,6 @@
 using System;
+using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -59,6 +61,16 @@ public class NoteCardView_SelectionProbeTests
         window.Show();
         Settle();
         return (block, window);
+    }
+
+    // Measure the visual child and the following space, independently of the hit-test offsets being checked.
+    private static (double InContainer, double BeforeC) MixedRunPositions(SelectableTextBlock block)
+    {
+        var button = Assert.IsType<Button>(block.Inlines!.OfType<InlineUIContainer>().Single().Child);
+        double left = button.TranslatePoint(default, block)!.Value.X;
+        var face = new Typeface(block.FontFamily, block.FontStyle, block.FontWeight, block.FontStretch);
+        var space = new FormattedText(" ", CultureInfo.InvariantCulture, block.FlowDirection, face, block.FontSize, block.Foreground);
+        return (left + button.Bounds.Width / 4, left + button.Bounds.Width + space.WidthIncludingTrailingWhitespace);
     }
 
     private static void Drag(Window window, double fromX, double toX, double y)
@@ -151,9 +163,10 @@ public class NoteCardView_SelectionProbeTests
         try
         {
             var layout = block.TextLayout;
-            Assert.Equal(3, layout.HitTestPoint(new Point(31, 10)).TextPosition);
-            Assert.Equal(5, layout.HitTestPoint(new Point(100, 10)).TextPosition);
-            Assert.Equal(7, layout.HitTestPoint(new Point(300, 10)).TextPosition);
+            var (inContainer, beforeC) = MixedRunPositions(block);
+            Assert.Equal(3, layout.HitTestPoint(new Point(inContainer, 10)).TextPosition);
+            Assert.Equal(5, layout.HitTestPoint(new Point(beforeC, 10)).TextPosition);
+            Assert.Equal(7, layout.HitTestPoint(new Point(block.Bounds.Width - 1, 10)).TextPosition);
         }
         finally
         {
@@ -270,7 +283,8 @@ public class NoteCardView_SelectionProbeTests
     [AvaloniaTheory]
     [InlineData(10.0)]
     [InlineData(75.0)]
-    public void Q6_RightClickAfterDragSelection_KeepsTheSelectionAtFlyoutOpening(double rightClickX)
+    [InlineData(null)] // Click past the selected text, even if the font or button size changes.
+    public void Q6_RightClickAfterDragSelection_KeepsTheSelectionAtFlyoutOpening(double? rightClickX)
     {
         var (block, window) = MountMixedBlock(null, transparentBackground: true);
         try
@@ -280,11 +294,15 @@ public class NoteCardView_SelectionProbeTests
             (int Start, int End)? atOpening = null;
             flyout.Opening += (_, _) => atOpening = (block.SelectionStart, block.SelectionEnd);
 
-            Drag(window, 1, 100, 10);
+            var end = block.TranslatePoint(new Point(MixedRunPositions(block).BeforeC, 10), window)!.Value;
+            Drag(window, 1, end.X, end.Y);
             Assert.Equal(0, block.SelectionStart);
             Assert.Equal(5, block.SelectionEnd);
 
-            RightClick(window, new Point(rightClickX, 10));
+            var point = new Point(rightClickX ?? block.Bounds.Width - 1, 10);
+            if (rightClickX is null)
+                Assert.Equal(7, block.TextLayout.HitTestPoint(point).TextPosition);
+            RightClick(window, block.TranslatePoint(point, window)!.Value);
 
             Assert.Equal((0, 5), atOpening);
             try { flyout.Hide(); } catch (Exception) { /* headless flyout transition */ }

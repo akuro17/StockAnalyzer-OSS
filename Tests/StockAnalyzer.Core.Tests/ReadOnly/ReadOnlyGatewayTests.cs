@@ -1000,6 +1000,7 @@ public sealed class ReadOnlyGatewayTests : IDisposable
                 typeof(Microsoft.Extensions.Options.IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>),
                 typeof(StockAnalyzer.Core.Services.PairTrading.IPairTradingService),
                 typeof(StockAnalyzer.Core.Services.Search.IMetadataSearchSnapshotProvider),
+                typeof(IOhlcQuarantineStore),
             },
             parameters);
     }

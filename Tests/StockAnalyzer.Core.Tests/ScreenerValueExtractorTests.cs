@@ -5,8 +5,10 @@ using Xunit;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Indicators.Advanced;
+using StockAnalyzer.Core.Models.MarketStructure;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.ScreeningConditions;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Tests.Common;
 
@@ -560,6 +562,52 @@ public class ScreenerValueExtractorTests
 
         Assert.Equal(150, candles.Count);
         Assert.Equal(1m, extractor.ExtractValueNullable(CriteriaSide("Bullish Engulfing"), candles, default(TickerMetadata)));
+    }
+
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(1, false, false)]
+    [InlineData(4, false, false)]
+    [InlineData(5, false, true)]
+    [InlineData(9, false, true)]
+    [InlineData(10, false, true)]
+    [InlineData(12, true, false)]
+    [InlineData(15, false, true)]
+    [InlineData(18, true, false)]
+    public void Criteria_MarketStructure_OnlyLatestCausalFamilyMatches(int count, bool bos, bool choch)
+    {
+        decimal[] prices = [100, 90, 110, 80, 80, 80, 80, 80, 80, 80, 105, 70, 90, 65, 95, 102, 75, 109];
+        var bars = prices.Select((p, i) => new CandleData(new DateTime(2024, 1, 1).AddDays(i), p, p, p, p, 1000)).ToArray();
+        var extractor = new ScreenerValueExtractor();
+        foreach (var (name, match) in new[] { ("BOS", bos), ("CHoCH", choch) })
+        {
+            var side = CriteriaSide(name, bars.Length - count);
+            Assert.Equal(match ? 1m : 0m, extractor.ExtractValue(side, bars, default(TickerMetadata)));
+            if (count == 0) Assert.Null(extractor.ExtractValueNullable(side, bars, default(TickerMetadata)));
+        }
+    }
+
+    [Fact]
+    public void Criteria_MarketStructure_KeepsHigherAtThreePercentAndBosAtFive()
+    {
+        decimal[] prices = [100, 104, 100, 106, 102, 108, 104, 110, 106, 112];
+        var bars = prices.Select((p, i) => new CandleData(new DateTime(2024, 1, 1).AddDays(i), p, p, p, p, 1000)).ToArray();
+        var extractor = new ScreenerValueExtractor();
+        Assert.Equal(1m, extractor.ExtractValueNullable(CriteriaSide("Higher High / Higher Low"), bars, default(TickerMetadata)));
+        Assert.Equal(0m, extractor.ExtractValueNullable(CriteriaSide("BOS"), bars, default(TickerMetadata)));
+        Assert.True(new MarketStructureCondition(MarketStructureType.BullishBOS, 3m).IsMet(bars));
+    }
+
+    [Fact]
+    public void Criteria_MarketStructure_RetainsHundredBarOrigin()
+    {
+        decimal[] start = [100, 90, 110, 80];
+        var bars = start.Concat(Enumerable.Repeat(80m, 97))
+            .Select((p, i) => new CandleData(new DateTime(2024, 1, 1).AddDays(i), p, p, p, p, 1000)).ToArray();
+        var extractor = new ScreenerValueExtractor();
+        // At 100 bars the first high is still available. Moving the origin one bar right loses the initial up-break.
+        Assert.Equal(1m, extractor.ExtractValueNullable(CriteriaSide("CHoCH", 1), bars, default(TickerMetadata)));
+        Assert.Equal(0m, extractor.ExtractValueNullable(CriteriaSide("CHoCH"), bars, default(TickerMetadata)));
     }
 
     // ---- One conversion per symbol: the CandleData list is converted once and reused by the next call on the thread ----

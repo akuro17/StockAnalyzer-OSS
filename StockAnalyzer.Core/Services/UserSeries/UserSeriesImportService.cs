@@ -42,6 +42,7 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
     private readonly IDataStorageState? _storage;
     private readonly TimeProvider _time;
     private readonly ILogger<UserSeriesImportService> _logger;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     public UserSeriesImportService(
         IMarketDataProvider provider,
@@ -55,7 +56,8 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
         IMarketBreadthSeriesProvider? marketBreadthSeriesProvider = null,
         IDataStorageState? dataStorageState = null,
         TimeProvider? timeProvider = null,
-        ILogger<UserSeriesImportService>? logger = null)
+        ILogger<UserSeriesImportService>? logger = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         // The import writes the Parquet files and reads stored metadata through members only the Parquet provider has; the dependency is checked here, where it is used.
         _provider = (provider ?? throw new ArgumentNullException(nameof(provider))) as ParquetMarketDataProvider
@@ -71,6 +73,7 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
         _storage = dataStorageState;
         _time = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<UserSeriesImportService>.Instance;
+        _quarantineStore = quarantineStore;
     }
 
     // ---- preview ------------------------------------------------------------------------------------------------------------------------
@@ -242,6 +245,10 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
             }
 
             InvalidateCaches(symbol);
+            if (_quarantineStore is not null)
+            {
+                await _quarantineStore.ClearQuarantineAsync(symbol, CancellationToken.None).ConfigureAwait(false);
+            }
             return ToResult(new PlanCore(symbol, d1Path, plan.Existing, plan.Fingerprint, merge, codes, errors), status);
         }
         finally
@@ -437,6 +444,10 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
                 }
 
                 InvalidateCaches(symbol);
+                if (_quarantineStore is not null)
+                {
+                    await _quarantineStore.ClearQuarantineAsync(symbol, CancellationToken.None).ConfigureAwait(false);
+                }
                 if (leftovers.Count > 0)
                 {
                     _logger.LogWarning("{Symbol} was removed from the registry but {Count} file(s) could not be deleted.", symbol, leftovers.Count);

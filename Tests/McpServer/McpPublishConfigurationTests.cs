@@ -40,13 +40,22 @@ public sealed class McpPublishConfigurationTests
     }
 
     [Fact]
-    public void McpServerProjectAndOssExportIncludeDocsMcp()
+    public void McpServerProject_IncludesDocsMcp()
     {
         string csproj = File.ReadAllText(Path.Combine(RepoRoot.Value, "StockAnalyzer.McpServer", "StockAnalyzer.McpServer.csproj"));
         Assert.Contains(@"..\docs\MCP\**\*.md", csproj, StringComparison.Ordinal);
         Assert.Contains("CopyToPublishDirectory", csproj, StringComparison.Ordinal);
+    }
+}
 
-        string ossScript = File.ReadAllText(Path.Combine(RepoRoot.Value, ".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1"));
+public sealed class McpPublishPrivateReleaseTests
+{
+    [PrerequisiteFact]
+    public void OssExportScript_IncludesDocsMcp()
+    {
+        string ossScriptPath = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(
+            ".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
+        string ossScript = File.ReadAllText(ossScriptPath);
         Assert.Contains(@"docs\MCP", ossScript, StringComparison.Ordinal);
         Assert.Contains("$mcpDocsDirName = \"MCP\"", ossScript, StringComparison.Ordinal);
     }

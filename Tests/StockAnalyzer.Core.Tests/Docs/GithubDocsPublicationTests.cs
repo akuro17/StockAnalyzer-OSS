@@ -47,12 +47,17 @@ public sealed class GithubDocsPublicationTests
         Assert.False(SourceFileName.IsMatch(content), "The guide names a C# source file.");
         Assert.False(EmailAddress.IsMatch(content), "The guide contains an e-mail address.");
     }
+}
 
-    [Fact]
+public sealed class GithubDocsPrivateReleaseTests
+{
+    [PrerequisiteFact]
     public void ReleaseAndPatchPlumbing_ExportTopLevelGithubDocsToDocsFolder()
     {
-        string ossFilesScript = ReadRepoFile(".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1");
-        string ossPatchScript = ReadRepoFile(".agent", "skills", "sa_release_patch_file", "scripts", "prepare_oss_patch.ps1");
+        string ossFilesScript = File.ReadAllText(TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(
+            ".agent", "skills", "sa_release_file", "scripts", "prepare_oss_files.ps1"));
+        string ossPatchScript = File.ReadAllText(TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(
+            ".agent", "skills", "sa_release_patch_file", "scripts", "prepare_oss_patch.ps1"));
 
         Assert.Contains("Get-ChildItem -Path $GithubDocsSrcRoot -File", ossFilesScript, StringComparison.Ordinal);
         Assert.Contains("$githubDocsFileNames", ossFilesScript, StringComparison.Ordinal);

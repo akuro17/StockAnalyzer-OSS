@@ -227,6 +227,219 @@ public class IndicatorUserDefaultServiceTests : IDisposable
         Assert.Equal(12, Assert.IsType<CoreEmaParameter>(recovered[IndicatorType.EMA].ParameterObject).Period);
     }
 
+
+    private static CoreIndicatorSettings Setting(IndicatorType type) => new() { TypeEnum = type };
+
+    private string[] RecoveryFiles() => Directory.GetFiles(Path.GetDirectoryName(_defaultsFilePath)!,
+        Path.GetFileName(_defaultsFilePath) + ".corrupt.*");
+
+    [Fact]
+    public async Task TwoInstancesSerializeTheEntireMutationAndAnAdmittedSaveSurvivesDisposal()
+    {
+        using var second = new IndicatorUserDefaultService();
+        using var gate = await SerializedPathGate.AcquireAsync(_defaultsFilePath);
+        // Both writers reach the same, externally held entry barrier before the last old snapshot is published.
+        var firstSave = _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA));
+        var secondSave = second.SaveUserDefaultAsync(Setting(IndicatorType.EMA));
+        try
+        {
+            File.WriteAllText(_defaultsFilePath, $$"""[{"TypeEnum":{{(int)IndicatorType.RSI}}}]""");
+            _service.Dispose();
+        }
+        finally { gate.Dispose(); }
+        await Task.WhenAll(firstSave, secondSave).WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await second.LoadUserDefaultsAsync();
+        Assert.Equal(3, result.Count);
+        foreach (var type in new[] { IndicatorType.SMA, IndicatorType.EMA, IndicatorType.RSI })
+            Assert.True(result.ContainsKey(type));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => _service.SaveUserDefaultAsync(Setting(IndicatorType.RSI)));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => _service.ResetToSystemDefaultAsync(IndicatorType.RSI));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => _service.ResetAllToSystemDefaultAsync());
+        Assert.False(SerializedPathGate.IsTracked(_defaultsFilePath));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData(" \r\n ")]
+    public async Task MalformedFileIsCopiedExactlyOnlyWhenASaveReplacesIt(string json)
+    {
+        var original = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] backup = [0, 255, 7];
+        File.WriteAllBytes(_defaultsFilePath, original);
+        File.WriteAllBytes(_defaultsFilePath + ".bak", backup);
+        Assert.Empty(await _service.LoadUserDefaultsAsync());
+        Assert.Empty(_service.LoadUserDefaults());
+        await _service.ResetToSystemDefaultAsync(IndicatorType.SMA);
+        Assert.Empty(RecoveryFiles());
+        Assert.Equal(original, File.ReadAllBytes(_defaultsFilePath));
+        await _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA));
+        var copy = Assert.Single(RecoveryFiles());
+        try
+        {
+            Assert.True(Guid.TryParseExact(copy[(_defaultsFilePath.Length + ".corrupt.".Length)..], "N", out _));
+            Assert.Equal(original, File.ReadAllBytes(copy));
+            _output.WriteLine($"Original={Hash(original)} Recovery={Hash(File.ReadAllBytes(copy))} Backup={Hash(File.ReadAllBytes(_defaultsFilePath + ".bak"))}");
+            Assert.Equal(backup, File.ReadAllBytes(_defaultsFilePath + ".bak"));
+            Assert.True(_service.LoadUserDefaults().ContainsKey(IndicatorType.SMA));
+        }
+        finally { File.Delete(copy); }
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("[{\"TypeEnum\":\"not numeric\"}]")]
+    [InlineData("[null]")]
+    public async Task ValidJsonConversionFailureCannotReplaceOrQuarantineTheOriginal(string json)
+    {
+        var original = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] backup = [0, 244, 9];
+        File.WriteAllBytes(_defaultsFilePath, original);
+        File.WriteAllBytes(_defaultsFilePath + ".bak", backup);
+        Assert.Empty(_service.LoadUserDefaults());
+        Assert.Empty(await _service.LoadUserDefaultsAsync());
+        Assert.NotNull(await Record.ExceptionAsync(() => _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA))));
+        Assert.NotNull(await Record.ExceptionAsync(() => _service.ResetToSystemDefaultAsync(IndicatorType.SMA)));
+        Assert.Equal(original, File.ReadAllBytes(_defaultsFilePath));
+        Assert.Equal(backup, File.ReadAllBytes(_defaultsFilePath + ".bak"));
+        Assert.Empty(RecoveryFiles());
+    }
+
+    [WindowsFact]
+    public async Task DeniedOpenCommitAndDeleteKeepBothFilesAndReleaseTheLease()
+    {
+        var original = "[]"u8.ToArray();
+        byte[] backup = [11, 255, 0];
+        File.WriteAllBytes(_defaultsFilePath, original);
+        File.WriteAllBytes(_defaultsFilePath + ".bak", backup);
+        using (File.Open(_defaultsFilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Empty(_service.LoadUserDefaults());
+            Assert.Empty(await _service.LoadUserDefaultsAsync());
+            await Assert.ThrowsAnyAsync<IOException>(() => _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA)));
+            await Assert.ThrowsAnyAsync<IOException>(() => _service.ResetToSystemDefaultAsync(IndicatorType.SMA));
+        }
+        using (File.Open(_defaultsFilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            // Windows may return access denied rather than a sharing violation from the replace-to-move fallback.
+            var commitError = await Record.ExceptionAsync(() => _service.SaveUserDefaultAsync(Setting(IndicatorType.EMA)));
+            Assert.True(commitError is IOException or UnauthorizedAccessException, commitError?.ToString());
+            await Assert.ThrowsAnyAsync<IOException>(() => _service.ResetAllToSystemDefaultAsync());
+        }
+        Assert.Equal(original, File.ReadAllBytes(_defaultsFilePath));
+        Assert.Equal(backup, File.ReadAllBytes(_defaultsFilePath + ".bak"));
+        Assert.Empty(RecoveryFiles());
+        Assert.False(SerializedPathGate.IsTracked(_defaultsFilePath));
+        await _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA));
+        Assert.True(_service.LoadUserDefaults().ContainsKey(IndicatorType.SMA));
+    }
+
+    [WindowsFact]
+    public async Task FailedQuarantineLeavesMalformedOriginalAndBackupUntouched()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using var isolated = ReadOnlyDataRootFixture.Create(readOnly: false);
+        using var scope = isolated.UseAsBaseDirectory();
+        const string name = "user_indicator_defaults.json";
+        var file = PathDiscovery.ResolveIndicatorDefaultsPath(name);
+        Assert.Equal(Path.Combine(isolated.DataRoot, PathDiscovery.IndicatorDefaultsFolderName, name), file);
+        var original = "{bad"u8.ToArray();
+        byte[] backup = [2, 233];
+        File.WriteAllBytes(file, original);
+        File.WriteAllBytes(file + ".bak", backup);
+        var dir = new DirectoryInfo(Path.GetDirectoryName(file)!);
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var previous = dir.GetAccessControl();
+        var denied = dir.GetAccessControl();
+        denied.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(identity.User!,
+            System.Security.AccessControl.FileSystemRights.CreateFiles, System.Security.AccessControl.AccessControlType.Deny));
+        dir.SetAccessControl(denied);
+        try
+        {
+            await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA)));
+            Assert.Equal(original, File.ReadAllBytes(file));
+            Assert.Equal(backup, File.ReadAllBytes(file + ".bak"));
+            Assert.Empty(dir.GetFiles(name + ".corrupt.*"));
+            _output.WriteLine($"Denied quarantine: Original={Hash(File.ReadAllBytes(file))} Backup={Hash(File.ReadAllBytes(file + ".bak"))}");
+        }
+        finally { dir.SetAccessControl(previous); }
+        Assert.False(SerializedPathGate.IsTracked(file));
+    }
+
+
+    [Fact]
+    public async Task ReadersSeePriorSnapshotWhileResetAllWaitsAndDeletionKeepsBackup()
+    {
+        await _service.SaveUserDefaultAsync(Setting(IndicatorType.SMA));
+        byte[] backup = [0, 33, 255];
+        File.WriteAllBytes(_defaultsFilePath + ".bak", backup);
+        using var gate = await SerializedPathGate.AcquireAsync(_defaultsFilePath);
+        var reset = _service.ResetAllToSystemDefaultAsync();
+        try
+        {
+            Assert.False(reset.IsCompleted);
+            var asyncRead = await _service.LoadUserDefaultsAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(asyncRead.ContainsKey(IndicatorType.SMA));
+            var syncRead = await Task.Run(_service.LoadUserDefaults).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(syncRead.ContainsKey(IndicatorType.SMA));
+        }
+        finally { gate.Dispose(); }
+        await reset.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(File.Exists(_defaultsFilePath));
+        Assert.Equal(backup, File.ReadAllBytes(_defaultsFilePath + ".bak"));
+    }
+
+    [Fact]
+    public async Task UnknownAndMissingTypesAreNoOpsAndNullSettingsAreRejected()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => _service.SaveUserDefaultAsync(null!));
+        await _service.SaveUserDefaultAsync(new CoreIndicatorSettings());
+        await _service.SaveUserDefaultAsync(Setting((IndicatorType)int.MaxValue));
+        Assert.False(File.Exists(_defaultsFilePath));
+        Assert.Empty(RecoveryFiles());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TaggedConflictReadLogsTheExactRethrownErrorWithoutChangingFiles(bool asynchronous)
+    {
+        var original = System.Text.Encoding.UTF8.GetBytes(MixedRows(Row(322, "CupHandle")));
+        byte[] backup = [2, 244, 9];
+        File.WriteAllBytes(_defaultsFilePath, original);
+        File.WriteAllBytes(_defaultsFilePath + ".bak", backup);
+        var logger = new ConflictLogger();
+        using var service = new IndicatorUserDefaultService(logger);
+
+        var refusal = asynchronous
+            ? await Assert.ThrowsAsync<InvalidOperationException>(() => service.LoadUserDefaultsAsync())
+            : Assert.Throws<InvalidOperationException>(() => service.LoadUserDefaults());
+
+        Assert.True(DefaultCoreIndicatorSettings.IsLegacyTypeConflict(refusal));
+        var log = Assert.Single(logger.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Error, log.Level);
+        Assert.Same(refusal, log.Error);
+        Assert.Contains("Failed to load indicator user defaults", log.Message);
+        Assert.DoesNotContain(System.Text.Encoding.UTF8.GetString(original), log.Message);
+        Assert.Equal(original, File.ReadAllBytes(_defaultsFilePath));
+        Assert.Equal(backup, File.ReadAllBytes(_defaultsFilePath + ".bak"));
+        Assert.Empty(RecoveryFiles());
+    }
+
+    private sealed class ConflictLogger : Microsoft.Extensions.Logging.ILogger<IndicatorUserDefaultService>
+    {
+        public System.Collections.Generic.List<(Microsoft.Extensions.Logging.LogLevel Level, Exception? Error, string Message)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? error, Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add((level, error, formatter(state, error)));
+        }
+    }
+
+
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     [Theory]

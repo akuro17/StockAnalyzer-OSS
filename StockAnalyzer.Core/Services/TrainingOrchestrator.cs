@@ -48,6 +48,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
     private readonly IResourceBudgetCoordinator? _resourceBudgetCoordinator;
     private readonly ITrainingLimitSource? _limitSource;
     private readonly IResourceBudgetCoordinator? _trainingBudgetCoordinator;
+    private readonly IOhlcQuarantineStore? _quarantineStore;
 
     /// <param name="limitSource">Raises the limits to what the machine and the user allow (<see cref="TrainingCapPolicy"/>); null keeps the legacy limits.</param>
     /// <param name="trainingBudgetCoordinator">Admits supervised runs only; it is taken before the shared coordinator and by nothing else.</param>
@@ -63,7 +64,8 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         IResourceBudgetCoordinator? resourceBudgetCoordinator = null,
         ITrainingLimitSource? limitSource = null,
         TrainingBudgetCoordinator? trainingBudgetCoordinator = null,
-        IPythonExecutableFailureClassifier? executableFailureClassifier = null)
+        IPythonExecutableFailureClassifier? executableFailureClassifier = null,
+        IOhlcQuarantineStore? quarantineStore = null)
     {
         _pythonService = pythonService ?? throw new ArgumentNullException(nameof(pythonService));
         _indicatorChannelExporter = indicatorChannelExporter ?? throw new ArgumentNullException(nameof(indicatorChannelExporter));
@@ -78,6 +80,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         _resourceBudgetCoordinator = resourceBudgetCoordinator;
         _limitSource = limitSource;
         _trainingBudgetCoordinator = trainingBudgetCoordinator?.Coordinator;
+        _quarantineStore = quarantineStore;
         _maxRunDurationSeconds = checked(TrainingResourceOverrides.MaximumRunDurationMinutes * 60);
     }
 
@@ -150,6 +153,17 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         // Lists and maps inside the record are mutable. Freeze the complete wire
         // contract before the first await so later caller edits cannot change a run.
         config = TrainingConfigJson.DeserializeConfig(TrainingConfigJson.Serialize(config));
+
+        if (_quarantineStore is not null && config.Symbols is { Length: > 0 })
+        {
+            foreach (string sym in config.Symbols)
+            {
+                if (!string.IsNullOrWhiteSpace(sym))
+                {
+                    await _quarantineStore.ThrowIfQuarantinedAsync(sym, ct).ConfigureAwait(false);
+                }
+            }
+        }
 
         // The lease survives every await, including process exit and cancellation cleanup.
         using var jobLease = _jobGate.Acquire(config);

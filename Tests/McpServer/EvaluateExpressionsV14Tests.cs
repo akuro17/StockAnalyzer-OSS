@@ -56,7 +56,7 @@ public sealed class EvaluateExpressionsV14Tests
 
         Assert.False(McpTestSupport.IsError(resp));
         JsonElement root = McpTestSupport.Structured(resp);
-        Assert.Equal(14, root.GetProperty("calculatorVersion").GetInt32());
+        Assert.Equal(15, root.GetProperty("calculatorVersion").GetInt32());
         Assert.Equal(8, root.GetProperty("okCount").GetInt32());
         Assert.Equal(0, root.GetProperty("errorCount").GetInt32());
 
@@ -166,13 +166,13 @@ public sealed class EvaluateExpressionsV14Tests
         }
 
         string mainText = Encoding.ASCII.GetString(mainBytes);
-        Assert.Contains("calculatorVersion: 14", mainText, StringComparison.Ordinal);
-        Assert.Contains("1120 total = 856 native + 264 ind_* bridge", mainText, StringComparison.Ordinal);
+        Assert.Contains("calculatorVersion: 15", mainText, StringComparison.Ordinal);
+        Assert.Contains("1136 total = 872 native + 264 ind_* bridge", mainText, StringComparison.Ordinal);
         Assert.Contains("calculatorVersion 12 added 29", mainText, StringComparison.Ordinal);
         Assert.Contains("sa_evaluate_expressions_excel_mapping.md", mainText, StringComparison.Ordinal);
 
         IReadOnlyList<CalculatorFunctionInfo> functions = ExpressionCalculator.Functions;
-        Assert.Equal(1120, functions.Count);
+        Assert.Equal(1136, functions.Count);
         for (int i = 1092; i < 1120; i++)
         {
             Assert.Contains(functions[i].Signature, mainText, StringComparison.Ordinal);

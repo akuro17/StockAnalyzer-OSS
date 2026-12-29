@@ -497,4 +497,56 @@ public sealed class CatalystPaginationTests : IDisposable
         Assert.Empty(vm.UpcomingCatalysts);
         Assert.Empty(vm.CatalystCalendarDays);
     }
+
+    [Fact]
+    public void PagedListSummary_NullUnconfirmed_Zero_AndRange_NeverMixesStates()
+    {
+        var unknown = PagedListSummary.Create(PagedListReadState.Unknown, 0, 0, 99, false, true);
+        Assert.Null(unknown.TotalMatched);
+        Assert.Equal(string.Empty, unknown.FormatCountText("{0}-{1} of {2}", "0 of 0"));
+
+        var failed = PagedListSummary.Create(PagedListReadState.Failed, 0, 10, 50, true, false);
+        Assert.Null(failed.TotalMatched);
+        Assert.Equal(string.Empty, failed.FormatCountText("{0}-{1} of {2}", "0 of 0"));
+
+        var zeroTruncated = PagedListSummary.Create(PagedListReadState.Confirmed, 0, 0, 0, false, isSearchTruncated: true);
+        Assert.Equal("0 of 0", zeroTruncated.FormatCountText("{0}-{1} of {2}", "0 of 0"));
+        Assert.True(zeroTruncated.IsSearchTruncated);
+
+        var partial = PagedListSummary.Create(PagedListReadState.Confirmed, 0, 50, 200, hasMore: true, isSearchTruncated: true);
+        Assert.Equal("1-50 of 200", partial.FormatCountText("{0}-{1} of {2}", "0 of 0"));
+    }
+
+    [Fact]
+    public async Task TimelineMatchedCount_WithReplies_GuaranteesZeroToTotalInvariantAcrossSafeReveal()
+    {
+        using var f = await Fixture.CreateAsync();
+        f.Settings.SetTimelinePageSize(4);
+
+        for (int i = 1; i <= 4; i++)
+        {
+            await f.Repository.CreateAsync(new Note(Guid.Parse($"00000000-0000-0000-0000-{i:D12}"), $"root {i}", Created.AddMinutes(i), Created.AddMinutes(i)));
+        }
+
+        // Chain replies (root 2 -> reply 1 -> reply 2) at index 2..4 so pageSize=4 lands between reply 1 and reply 2,
+        // forcing ComputeSafeRevealCount to expand DisplayedNotes to 5 while TotalMatched remains 4.
+        var root2Id = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var reply1 = new Note(Guid.NewGuid(), "reply 1", Created.AddMinutes(10), Created.AddMinutes(10)) { ParentNoteId = root2Id };
+        var reply2 = new Note(Guid.NewGuid(), "reply 2", Created.AddMinutes(11), Created.AddMinutes(11)) { ParentNoteId = reply1.Id };
+        await f.Repository.CreateAsync(reply1);
+        await f.Repository.CreateAsync(reply2);
+
+        await f.Timeline.RefreshAsync();
+
+        Assert.Equal(5, f.Timeline.DisplayedNotes.Count);
+        Assert.Equal(4, f.Timeline.TimelineMatchedTotalCount);
+        Assert.Equal(3, f.Timeline.TimelineDisplayedMatchedCount);
+        Assert.InRange(f.Timeline.TimelineDisplayedMatchedCount, 0, f.Timeline.TimelineMatchedTotalCount!.Value);
+        Assert.Equal("1-3 of 4", f.Timeline.TimelinePageCount);
+
+        await f.Timeline.LoadMoreVisibleNotesAsync();
+        Assert.Equal(6, f.Timeline.DisplayedNotes.Count);
+        Assert.Equal(4, f.Timeline.TimelineDisplayedMatchedCount);
+        Assert.Equal("1-4 of 4", f.Timeline.TimelinePageCount);
+    }
 }
