@@ -2,18 +2,23 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using Avalonia;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models.UI;
+using StockAnalyzer.Core.ReadOnly;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Messaging;
 using StockAnalyzer.Avalonia.Services;
+using StockAnalyzer.Avalonia.Services.Export;
 using StockAnalyzer.Avalonia.Tests.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels;
+using StockAnalyzer.Avalonia.Views.Chart;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Services;
@@ -48,8 +53,9 @@ public sealed class CanonicalDailyIndicatorViewModelTests
     public async Task InitialDailyChartAndNonDailySwitchDoNotReusePreviousDailyResult()
     {
         var data=new RawData();
+        var tfm=new TimeFrameManager(data);
         using var chart=new ChartViewModel(data,new DialogService(),null!,
-            new MockStockAnalyzerSettings(),new TimeFrameManager(data),null!,
+            new MockStockAnalyzerSettings(),tfm,null!,
             new StockAnalyzer.Core.Theme.ThemeManager(),new MockChartSettingsManager(),
             new SynchronousDispatcherService(),null,new AnalysisPipelineService(pythonService:null,indicatorFactory:new IndicatorFactory()),
             messenger:new StrongReferenceMessenger());
@@ -192,6 +198,59 @@ public sealed class CanonicalDailyIndicatorViewModelTests
             Assert.Equal(1m,chart.IndicatorResults[restored.Id].GetSeries("Probability")[^1]);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task ExtendedLookbackOnDailyChartAndExportProveCanonicalDailyAndCupHandle()
+    {
+        var data=new RawData();
+        var tfm=new TimeFrameManager(data);
+        using var chart=new ChartViewModel(data,new DialogService(),null!,
+            new MockStockAnalyzerSettings(),tfm,null!,
+            new StockAnalyzer.Core.Theme.ThemeManager(),new MockChartSettingsManager(),
+            new SynchronousDispatcherService(),null,new AnalysisPipelineService(pythonService:null,indicatorFactory:new IndicatorFactory()),
+            messenger:new StrongReferenceMessenger());
+        chart.MaxCandleCount=120;
+        chart.EnableExtendedLookbackForIndicators=true;
+        var gap=IndicatorFactory.CreateStatic(IndicatorType.GapRecovery)!.GetDefaultSettings();
+        gap.IsEnabled=true;
+        var phase=IndicatorFactory.CreateStatic(IndicatorType.MarketPhaseTransitions)!.GetDefaultSettings();
+        phase.IsEnabled=true;
+        chart.Indicators.Add(gap);
+        chart.Indicators.Add(phase);
+
+        await chart.LoadDataAsync();
+        for(int i=0;i<150 && (chart.IndicatorResults?.ContainsKey(gap.Id)!=true || chart.IndicatorResults?.ContainsKey(phase.Id)!=true);i++)
+            await Task.Delay(40);
+
+        Assert.NotNull(chart.IndicatorResults);
+        Assert.True(chart.IndicatorResults![gap.Id].IsSuccessful,chart.IndicatorResults[gap.Id].ErrorMessage);
+        Assert.Equal(120,chart.IndicatorResults[gap.Id].Count);
+        Assert.Equal(1m,chart.IndicatorResults[gap.Id].GetSeries("Probability")[^1]);
+        Assert.True(chart.IndicatorResults[phase.Id].IsSuccessful,chart.IndicatorResults[phase.Id].ErrorMessage);
+        Assert.Equal(120,chart.IndicatorResults[phase.Id].Count);
+
+        var gateway=new Mock<IReadOnlyStockAnalyzerGateway>{CallBase=true};
+        gateway.Setup(g=>g.GetCandlesAsync(It.IsAny<string>(),It.IsAny<TimeFrame>(),It.IsAny<int>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string sym,TimeFrame tf,int cnt,CancellationToken _)=>data.LoadCandlesAsync(sym,tf,cnt).GetAwaiter().GetResult());
+        using var budget=new ResourceBudgetCoordinator();
+        var builder=new SingleChartSceneBuilder(Strategies(),new AnalysisPipelineService(pythonService:null,indicatorFactory:new IndicatorFactory()),
+            budget,gateway.Object,data,tfm);
+        var snapshot=new ChartDataSnapshot(candles:chart.Candles.ToArray(),startIndex:0,count:chart.Candles.Count,
+            visibleCandleCount:chart.Candles.Count,chartType:chart.ChartType);
+        var source=new SingleChartExportSource(chart,snapshot,ChartLayoutService.CreateLayout(new Rect(0,0,640,480),chart.ChartType),builder);
+        using var scene=await builder.PrepareAsync(source,ChartType.Candlestick,default);
+        Assert.True(scene.Chart.Snapshot.IndicatorResults![gap.Id].IsSuccessful,scene.Chart.Snapshot.IndicatorResults[gap.Id].ErrorMessage);
+        Assert.Equal(1m,scene.Chart.Snapshot.IndicatorResults[gap.Id].GetSeries("Probability")[^1]);
+        Assert.True(scene.Chart.Snapshot.IndicatorResults[phase.Id].IsSuccessful,scene.Chart.Snapshot.IndicatorResults[phase.Id].ErrorMessage);
+        Assert.Equal(120,scene.Chart.Snapshot.IndicatorResults[phase.Id].Count);
+
+        chart.SelectedTimeFrame=TimeframeType.Weekly;
+        await chart.LoadDataAsync();
+        for(int i=0;i<150 && (chart.IndicatorResults?.TryGetValue(gap.Id,out var g)!=true || g.IsSuccessful || chart.IndicatorResults?.ContainsKey(phase.Id)!=true);i++)
+            await Task.Delay(40);
+        Assert.False(chart.IndicatorResults![gap.Id].IsSuccessful);
+        Assert.True(chart.IndicatorResults[phase.Id].IsSuccessful,chart.IndicatorResults[phase.Id].ErrorMessage);
     }
 
 }

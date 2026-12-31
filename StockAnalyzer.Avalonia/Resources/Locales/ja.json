@@ -279,7 +279,7 @@
   "Screener_Status_ComparisonSymbolMissing": "比較銘柄の日足データがありません: {0}",
   "Signal_Unavailable_NoDailyBars": "{0} の日足データがありません。",
   "Signal_Unavailable_Limit": "この条件はスクリーナーの上限（Offset、階層、条件数）を超えているか、空のグループがあるか、保存された AND/OR の構成を読み取れません。",
-  "Dashboard_StrategyLoadFailed": "保存済みデータを読み込めないため、保存できません。",
+  "Dashboard_StrategyLoadFailed": "保存済みデータを読み込めないため、保存できません。",
   "Dashboard_BundlesSaveFailed": "シグナルバンドルを保存できませんでした。編集内容は保持されています。再試行してください。",
   "Dashboard_BundlesSaveBlocked": "保存済みのシグナルファイルが破損しているため上書きせず、コピーを保持しました。編集内容は保持されています。",
   "Dashboard_BundlesSaveRetry": "保存を再試行",

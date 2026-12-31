@@ -1138,6 +1138,47 @@ public sealed class DataToolsTests : IDisposable
         Assert.Equal(before, _fixture.Snapshot());
     }
 
+    [Theory]
+    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(4)] [InlineData(5)] [InlineData(6)] [InlineData(7)]
+    [InlineData(8)] [InlineData(9)] [InlineData(10)] [InlineData(11)]
+    [InlineData(12)] [InlineData(13)] [InlineData(14)] [InlineData(15)]
+    public async Task ListTickers_ExactMissingDirectoryKeysInProbeOrder(int missingMask)
+    {
+        (string Key, string Folder)[] directories =
+        [
+            (nameof(MarketDataSettings.DailyDataPath), _fixture.Settings.DailyDataPath!),
+            (nameof(MarketDataSettings.WeeklyDataPath), _fixture.Settings.WeeklyDataPath!),
+            (nameof(MarketDataSettings.MonthlyDataPath), _fixture.Settings.MonthlyDataPath!),
+            (nameof(MarketDataSettings.MetadataPath), _fixture.Settings.MetadataPath!)
+        ];
+        var missing = new List<string>();
+        for (int i = 0; i < directories.Length; i++)
+        {
+            if ((missingMask & (1 << i)) == 0) continue;
+            Directory.Delete(directories[i].Folder, recursive: true);
+            missing.Add(directories[i].Key);
+        }
+
+        File.Delete(_fixture.TickerListPath);
+        var before = _fixture.Snapshot();
+        Assert.Equal(missing, ReadOnlyDataTree.Probe(_fixture.Settings).MissingRequiredDataDirectoryItems);
+        using var response = await CallAsync(await StartAsync(), "sa_list_tickers");
+        Assert.Equal(missing.Count != 0, McpTestSupport.IsError(response));
+        if (missing.Count != 0)
+        {
+            JsonElement error = McpTestSupport.Structured(response);
+            Assert.Equal("DATA_UNAVAILABLE", error.GetProperty("code").GetString());
+            Assert.Equal($"The data folder is incomplete (missing: {string.Join(", ", missing)}). Market data tools cannot read stored data until all required folders exist.",
+                error.GetProperty("message").GetString());
+            Assert.Equal("Ensure DailyDataPath, WeeklyDataPath, MonthlyDataPath, and MetadataPath exist in MarketDataSettings, then restart the server.",
+                error.GetProperty("hint").GetString());
+            Assert.False(error.TryGetProperty("param", out _));
+        }
+
+        Assert.Equal(before, _fixture.Snapshot());
+    }
+
     [Fact]
     public async Task MissingWeeklyOrMonthlyDirectory_LogsWarningWithoutPathsAndCreatesNothing()
     {

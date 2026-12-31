@@ -11227,7 +11227,7 @@ definition:
 | B54 | Pennant | [P25](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/BoundaryBreakoutMath.cs) | [Pennant](#indicators_formulas_ohlcv_pennant) | Pennant formation and first breakout | F |
 | B55 | Wedge | [P25](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/BoundaryBreakoutMath.cs) | [RisingWedge](#indicators_formulas_ohlcv_rising_wedge), [FallingWedge](#indicators_formulas_ohlcv_falling_wedge) | Wedge formation and first breakout | F |
 | B56 | Rectangle | [P25](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/BoundaryBreakoutMath.cs) | [Rectangle](#indicators_formulas_ohlcv_rectangle) | Rectangle formation and first breakout | F |
-| C57 | Cup with handle | [P26](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/CupHandleMath.cs) | [CupHandle](#indicators_formulas_ohlcv_cup_handle) | Volume-filtered cup-with-handle completion flag | D |
+| C57 | Cup with handle | [P26](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/CupHandleMath.cs) | [CupHandle](#indicators_formulas_ohlcv_cup_handle) | Archived pure-shape cup-with-handle completion flag (`[Obsolete]`; de-registered from factory and catalogs) | F |
 | B91 | Mitigation block | [P27](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/FailedSwingZoneMath.cs) | [FailedSwingZone](#indicators_formulas_ohlcv_failed_swing_zone) and [SwingRetestLevels](#indicators_formulas_ohlcv_swing_retest_levels) | Failed-swing zone boundaries, first retest and retested edge levels | F |
 | C94 | AMD model | [P28](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/DailyAmdMath.cs) | [DailyAmd](#indicators_formulas_ohlcv_daily_amd) and [DailyAmdRange](#indicators_formulas_ohlcv_daily_amd_range) | Daily bar approximation of phase, side, frozen ten-bar range and phase age without sessions | D |
 | B44 | Cycle analysis | [P29](../StockAnalyzer.Core/MathUtils/OhlcvExpansion/NominalCyclesMath.cs) | [NominalCycles](#indicators_formulas_ohlcv_nominal_cycles) | One automatic or fixed nominal period and phase | D |
@@ -12235,21 +12235,23 @@ verification:
 ```yaml
 id: indicators_formulas_ohlcv_cup_handle
 kind: formula
-scope: CupHandle
+scope: CupHandle (Archived / De-registered)
 definition:
+  status: Obsolete and de-registered from IndicatorFactory, PatternFlagIndicatorCatalog, UI, Screener, and MCP discovery; ordinal 329 retained for AutoHeal.
   calculation_reference: {path: StockAnalyzer.Core/MathUtils/OhlcvExpansion/CupHandleMath.cs, symbol: CupHandleMath.Fill}
   parameters: {path: StockAnalyzer.Core/Models/Parameters/CoreCupHandleParameter.cs}
+  parameter_defaults: {MinCupBars: 15 (range 10..325), MinHandleBars: 5 (range 2..25), RequireVolumeConfirmation: true, MaxHandleVolumePercent: 100 (range 10..200)}
   outputs: {Main: BooleanFlag}
-  readiness: At least 61 consecutive valid trading bars; 371 covers every candidate length. The cup spans 35 through 325 bars inclusive of its rims; the handle spans 5 through 25 bars and excludes the breakout.
+  readiness: At least EffectiveMinCup + MinHandleBars + 1 consecutive valid trading bars (EffectiveMinCup = max(MinCupBars, MinHandleBars + 1)); 21 with defaults (15, 5), 351 covers the maximum span (325 + 25). Cup spans MinCupBars through 325 bars inclusive of its rims with Cup > Handle enforced; handle spans MinHandleBars through 25 bars excluding the breakout bar.
   conditions:
-    - The left rim is a highest high in the cup. Its close is at least 120% of the close 20 bars earlier. The right rim high is at least 95% of the left rim high. Measure depth from the left rim high to the earliest lowest low.
+    - The left rim is a highest high in the cup and the right rim high is at least 95% of the left rim high (no prior +20% trend prerequisite). Measure depth from the left rim high to the earliest lowest low.
     - The bottom is in the middle 25% through 75% of the cup index span. Depth is 12% through 33% of the left rim high. At least one fifth of cup lows, rounded up, lie no more than 20% of cup depth above the bottom.
-    - The handle does not exceed the right rim high or fall below the left rim high minus half the cup depth. The last handle close is strictly below the right rim close. Mean handle volume is strictly below mean cup volume.
-    - Require a close strictly above the right rim high and volume at least 140% of the mean of the previous 50 bars. Cup, handle, prior-window and breakout volumes must each be positive in aggregate.
-  result: The first eligible match emits 1. Emit 0 only when at least one length- and volume-eligible candidate can be evaluated but none matches. Before readiness or with no volume-eligible candidate emit null. No bearish counterpart or Direction series.
+    - The handle does not exceed the right rim high or fall below the left rim high minus half the cup depth, and the last handle close is strictly below the right rim close.
+    - Require a breakout close strictly above the right rim high (no 50-bar breakout volume surge requirement). When RequireVolumeConfirmation is true, zero-volume index series (cup volume == 0 and handle volume == 0) bypass volume filtering, one-sided zero volume fails, and non-zero series require mean handle volume strictly below (MaxHandleVolumePercent / 100) * mean cup volume.
+  result: The first eligible match emits 1. Emit 0 only when at least one length-eligible (and volume-eligible when RequireVolumeConfirmation is true) candidate can be evaluated but none matches. Before readiness or with no eligible candidate emit null. No bearish counterpart or Direction series.
   reset: Invalid OHLCV or overflow at an evaluated bar leaves Main null and starts a new segment at the next bar.
-  display: The standard unidirectional PatternRecognition histogram and single Main value in the Data Window.
-  history: {published_history_request_bars: 0, api_contract: api_specification_canonical_daily_indicator_input}
+  display: Archived PatternRecognition histogram and single Main value when constructed directly via CoreCupHandleIndicator; absent from IndicatorFactory, Screener, UI, and MCP catalogs.
+  history: {published_history_request_bars: 0, note: 'Direct CoreCupHandleIndicator construction requires FullHistoryIndicatorInput; de-registered from IndicatorFactory, IndicatorTimeframePolicy, and ScreenerHistoryRequirements.'}
 source:
 - StockAnalyzer.Core/Models/Indicators/PatternFlags/Formations/CoreCupHandleIndicator.cs
 - StockAnalyzer.Core/Models/Indicators/PatternFlags/Formations/FormationPatternFlagSpecs.cs

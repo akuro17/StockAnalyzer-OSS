@@ -27,7 +27,7 @@ public class PatternFlagScreenerIntegrationTests
 
     private static readonly (CoreIndicatorCategory Category, string GroupName, int ExpectedCount)[] ExpectedGroups =
     {
-        (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 8),
+        (CoreIndicatorCategory.PatternRecognition, ScreenerGroupNames.PatternRecognition, 7),
         (CoreIndicatorCategory.MarketStructure, ScreenerGroupNames.MarketStructure, 10),
         (CoreIndicatorCategory.Harmonic, ScreenerGroupNames.Harmonic, 3),
         (CoreIndicatorCategory.TradingRules, ScreenerGroupNames.TradingRules, 2),
@@ -138,7 +138,6 @@ public class PatternFlagScreenerIntegrationTests
             IndicatorType.RsiFailureSwing,
             IndicatorType.SpreadVolume,
             IndicatorType.TripleReversal,
-            IndicatorType.CupHandle,
         };
         Assert.Equal(
             PatternFlagIndicatorCatalog.Rows.Select(r => r.Type).Where(t => !nonLegacyFlagTypes.Contains(t)).ToHashSet(),

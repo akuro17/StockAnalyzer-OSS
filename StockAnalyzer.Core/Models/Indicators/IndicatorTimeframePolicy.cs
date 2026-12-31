@@ -33,7 +33,7 @@ public static class IndicatorTimeframePolicy
     private static readonly FrozenSet<string> CanonicalDailyTypeNames = new[]
     {
         "GapRecovery", "BreakoutPersistence", "CalendarReturns", "CalendarMarginals", "SpreadVolume", "SpreadVolumeEvidence",
-        "CupHandle", "DailyAmd", "DailyAmdRange", "NominalCycles"
+        "DailyAmd", "DailyAmdRange", "NominalCycles"
     }.ToFrozenSet(StringComparer.Ordinal);
     private static readonly FrozenSet<IndicatorType> CanonicalDailyTypes = Enum.GetValues<IndicatorType>()
         .Where(type => CanonicalDailyTypeNames.Contains(type.ToString())).ToFrozenSet();

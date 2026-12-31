@@ -1448,7 +1448,7 @@ public class ScreenerDefaultParameterCacheParityTests
     {
         Assert.Equal(
             StockAnalyzer.Core.Models.Indicators.PatternFlags.PatternFlagIndicatorCatalog.Rows.Select(r => r.Type.ToString()).OrderBy(n => n, StringComparer.Ordinal),
-            ChartPatternFlagTypes.Concat(SmcFlagTypes).Append(nameof(IndicatorType.WilliamsFractal)).Append(nameof(IndicatorType.RsiFailureSwing)).Append(nameof(IndicatorType.SpreadVolume)).Append(nameof(IndicatorType.TripleReversal)).Append(nameof(IndicatorType.CupHandle)).OrderBy(n => n, StringComparer.Ordinal));
+            ChartPatternFlagTypes.Concat(SmcFlagTypes).Append(nameof(IndicatorType.WilliamsFractal)).Append(nameof(IndicatorType.RsiFailureSwing)).Append(nameof(IndicatorType.SpreadVolume)).Append(nameof(IndicatorType.TripleReversal)).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     /// <summary>

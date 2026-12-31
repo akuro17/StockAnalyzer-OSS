@@ -706,7 +706,7 @@ internal static class McpServerComposition
             MarketDataSettings marketData = services.GetRequiredService<IOptions<MarketDataSettings>>().Value;
             SharedDataOptions sharedDataOptions = services.GetRequiredService<SharedDataOptions>();
             SharedDataPathResolver sharedDataResolver = services.GetRequiredService<SharedDataPathResolver>();
-            var sanitizer = new ErrorMessageSanitizer(KnownRoots(marketData, sharedDataOptions.ResolveRoot(), chartExportsDirectory, chartExportWriteGateway?.ExportRootDirectory));
+            var sanitizer = ErrorMessageSanitizer.ForMcpDiagnostics(KnownRoots(marketData, sharedDataOptions.ResolveRoot(), chartExportsDirectory, chartExportWriteGateway?.ExportRootDirectory));
             // The replay tools read the same configured market-data folders as the other data tools (not only the fixed Data folders).
             RlLocalSourceFolders rlSourceFolders = RlLocalSourceFolders.FromSettings(marketData);
             IReadOnlyStockAnalyzerGateway gateway = services.GetRequiredService<IReadOnlyStockAnalyzerGateway>();

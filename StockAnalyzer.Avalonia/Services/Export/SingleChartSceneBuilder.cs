@@ -47,12 +47,14 @@ internal sealed record SingleChartScene(ExportChartTypeContext Chart, ExportDraw
 }
 
 internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, IAnalysisPipelineService analysis,
-    IResourceBudgetCoordinator budget, IReadOnlyStockAnalyzerGateway gateway, IDataService dataService)
+    IResourceBudgetCoordinator budget, IReadOnlyStockAnalyzerGateway gateway, IDataService dataService,
+    ITimeFrameManager? timeFrameManager = null)
 {
     private sealed record Inputs(ChartType Type, string Symbol, TimeFrame Frame, ChartStrategyParameters? Strategy,
         int LineCount, decimal MinimumMove, int Period, bool MaBased, bool LogVolume, int PointCount,
         string[] Targets, ComparisonMode Mode, int ZPeriod, IReadOnlyList<CoreIndicatorSettings> Indicators,
-        IReadOnlyList<CoreCandleData>? Extended, int Warmup, bool ShowPanels, bool ShowMain, bool Waves);
+        IReadOnlyList<CoreCandleData>? Extended, int Warmup, bool ShowPanels, bool ShowMain, bool Waves,
+        bool CanProveDaily, bool CanProveFull, SymbolLookupSnapshot? LookupSnapshot);
 
     internal async Task<SingleChartScene> PrepareAsync(SingleChartExportSource source, ChartType type,
         CancellationToken token)
@@ -68,7 +70,9 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
         var eligible = supports ? ChartViewModel.ApplyDynamicUniverseGroupId(
             ChartViewModel.ApplyChartTypeTimeframePolicy(settings, type, out _), vm.ExportUniverseGroup)
             : Array.Empty<CoreIndicatorSettings>();
-        var input = new Inputs(type, vm.Symbol, vm.SelectedTimeFrame.ToCoreTimeFrame(),
+        var coreFrame = vm.SelectedTimeFrame.ToCoreTimeFrame();
+        bool timeBased = type.IsTimeBased();
+        var input = new Inputs(type, vm.Symbol, coreFrame,
             type is ChartType.Renko or ChartType.Kagi or ChartType.PointAndFigure
                 ? ChartParameterBuilder.Build(type, vm) : null,
             vm.ThreeLineBreakLineCount, vm.ThreeLineBreakMinMove, vm.ReverseWatchPeriod, vm.ReverseWatchIsMaBased,
@@ -81,7 +85,10 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
                 ChartType.Kagi => vm.KagiShowMultiWavePatterns || vm.KagiShowGhostProjections,
                 ChartType.ThreeLineBreak => vm.TlbShowMultiWavePatterns || vm.TlbShowGhostProjections,
                 _ => false
-            });
+            },
+            timeBased && coreFrame == TimeFrame.D1 && vm.HasCanonicalDailyProof(source.Raw),
+            timeBased && vm.HasFullHistoryProof(source.Raw, coreFrame),
+            vm.CurrentLookupSnapshot);
         var old = source.Layout;
         var layout = ChartLayoutService.CreateLayout(old.TotalBounds, type, eligible, input.ShowPanels, input.ShowMain,
             old.MarginTop, old.MarginBottom, old.MarginRight, old.MarginLeft);
@@ -332,11 +339,41 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
             }
         }
         token.ThrowIfCancellationRequested();
+        IReadOnlyList<CoreCandleData> calculationInput = calculation;
+        bool needDailyProof = input.CanProveDaily && input.Indicators.Any(i => i.IsEnabled && i.TypeEnum is { } t && IndicatorTimeframePolicy.RequiresCanonicalDaily(t));
+        bool needFullProof = input.CanProveFull && input.Indicators.Any(i => i.IsEnabled && ScreenerHistoryRequirements.NeedsVerifiedHistory(i.TypeEnum));
+        if ((needDailyProof || needFullProof) && calculation.Length > 0 && !string.IsNullOrEmpty(input.Symbol))
+        {
+            try
+            {
+                using IDisposable? scopeGuard = input.LookupSnapshot is not null
+                    ? SymbolLookupSnapshotScope.Enter(input.LookupSnapshot)
+                    : null;
+                var history = timeFrameManager is not null
+                    ? await timeFrameManager.GetCandlesAsync(input.Symbol, input.Frame, 0, token).ConfigureAwait(false)
+                    : await dataService.LoadCandlesAsync(input.Symbol, input.Frame, 0).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                DateTime cutoff = calculation[^1].Timestamp;
+                var full = history.Where(c => c.Timestamp <= cutoff)
+                    .Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+                if (needDailyProof)
+                {
+                    calculationInput = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(calculationInput, full, input.Frame);
+                }
+                if (needFullProof)
+                {
+                    calculationInput = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(
+                        calculationInput, full, (object?)timeFrameManager ?? dataService, input.Symbol, input.Frame, null);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch { /* Leave calculationInput unproven when history cannot be verified. */ }
+        }
         var results = analysis is ICrossTickerTimeFrameCalculation cross
-            ? await cross.CalculateIndicatorsAsync(calculation, input.Indicators, secondary, daily, input.Frame, null, token)
+            ? await cross.CalculateIndicatorsAsync(calculationInput, input.Indicators, secondary, daily, input.Frame, null, token)
             : analysis is ITimeFrameAwareIndicatorCalculation framed
-                ? await framed.CalculateIndicatorsAsync(calculation, input.Indicators, secondary, input.Frame, token)
-                : await analysis.CalculateIndicatorsAsync(calculation, input.Indicators, secondary);
+                ? await framed.CalculateIndicatorsAsync(calculationInput, input.Indicators, secondary, input.Frame, token)
+                : await analysis.CalculateIndicatorsAsync(calculationInput, input.Indicators, secondary);
         if (input.Warmup == 0) return new(results);
         var trimmed = new Dictionary<string, IIndicatorResult>();
         foreach (var (id, result) in results)

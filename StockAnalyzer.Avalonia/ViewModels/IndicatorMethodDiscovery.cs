@@ -47,7 +47,6 @@ internal static class IndicatorMethodDiscovery
             [IndicatorType.DescendingTriangle] = Names("三角保ち合い / 境界ブレイクアウト", "Triangle / Boundary Breakout"),
             [IndicatorType.SymmetricTriangle] = Names("三角保ち合い / 境界ブレイクアウト", "Triangle / Boundary Breakout"),
             [IndicatorType.Pennant] = Names("ペナント / 境界ブレイクアウト", "Pennant / Boundary Breakout"),
-            [IndicatorType.CupHandle] = Names("カップウィズハンドル", "Cup with handle"),
             [IndicatorType.FailedSwingZone] = Names("ミティゲーションブロック", "Mitigation block"),
             [IndicatorType.DailyAmd] = Names("AMDモデル", "AMD model / Accumulation Manipulation Distribution"),
             [IndicatorType.NominalCycles] = Names("サイクル分析 / ハーストサイクル理論", "Cycle analysis / Hurst cycle theory / FLD / VTL"),

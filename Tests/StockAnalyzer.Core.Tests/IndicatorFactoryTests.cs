@@ -174,6 +174,17 @@ public class IndicatorFactoryTests
         Assert.False(factory.IsRegistered(IndicatorType.ThreeLineBreakSignal));
         Assert.Null(factory.Create(IndicatorType.ThreeLineBreakSignal));
     }
+
+    [Fact]
+    public void Create_WithObsoleteCupHandle_ShouldReturnNullNotThrow()
+    {
+        // CupHandle is deprecated and de-registered from the factory,
+        // but the enum member is kept (Obsolete) for ordinal stability.
+        IIndicatorFactory factory = new IndicatorFactory();
+
+        Assert.False(factory.IsRegistered(IndicatorType.CupHandle));
+        Assert.Null(factory.Create(IndicatorType.CupHandle));
+    }
 #pragma warning restore CS0618
 
     [Fact]

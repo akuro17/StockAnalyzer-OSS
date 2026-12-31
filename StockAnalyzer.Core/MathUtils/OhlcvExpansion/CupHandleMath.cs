@@ -3,13 +3,11 @@ using P = StockAnalyzer.Core.Models.Parameters.CoreCupHandleParameter;
 
 namespace StockAnalyzer.Core.MathUtils.OhlcvExpansion;
 
-/// <summary>Bullish daily proxy. A right rim is prepared once, then reused for every permitted handle.</summary>
+/// <summary>Pure-formation cup-with-handle evaluator (<c>Cup &gt; Handle</c>, optional handle/cup mean volume % filter). A right rim is prepared once, then reused for every permitted handle.</summary>
 internal static class CupHandleMath
 {
-    private const int Width = P.MaxCup - P.MinCup + 1;
+    private const int Width = P.MaxCup - P.MinCupBound + 1;
     private const int RimSlots = P.MaxHandle + 2;
-    // At this magnitude a positive decimal has integral steps; the last safe input rounds down.
-    private static readonly decimal MaxTrendBase = decimal.MaxValue / P.TrendFactor;
 
     internal sealed class Scratch
     {
@@ -22,11 +20,37 @@ internal static class CupHandleMath
     internal struct Candidate
     {
         internal decimal Volume, HandleFloor;
-        internal bool Shape, TrendOverflow;
+        internal bool Shape;
     }
 
-    internal static long Fill(CandleData[] bars, int count, Span<decimal?> output, Scratch s, CancellationToken token)
+    internal static long Fill(
+        CandleData[] bars,
+        int count,
+        Span<decimal?> output,
+        Scratch s,
+        CancellationToken token,
+        int minCupBars = P.DefaultCup,
+        int minHandleBars = P.DefaultHandle,
+        bool requireVolumeConfirmation = P.DefaultRequireVolumeConfirmation,
+        decimal maxHandleVolumePercent = P.DefaultHandleVolumePercent)
     {
+        if (minCupBars < P.MinCupBound || minCupBars > P.MaxCup)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minCupBars));
+        }
+        if (minHandleBars < P.MinHandleBound || minHandleBars > P.MaxHandle)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minHandleBars));
+        }
+        if (maxHandleVolumePercent < P.MinHandleVolumePercent || maxHandleVolumePercent > P.MaxHandleVolumePercentBound)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxHandleVolumePercent));
+        }
+
+        int prepareThreshold = P.MinCupBound + P.MinHandleBound;
+        int effectiveMinCup = Math.Max(minCupBars, minHandleBars + 1);
+        int minRequiredSpan = effectiveMinCup + minHandleBars;
+        decimal volumeFactor = maxHandleVolumePercent / 100m;
         int start = 0;
         decimal prefix = 0m;
         long evaluated = 0;
@@ -40,43 +64,47 @@ internal static class CupHandleMath
             // Nonnegative Int64 volumes summed for at most Int32.MaxValue bars cannot overflow decimal.
             prefix += (decimal)current.Volume;
             s.Volume[t % s.Volume.Length] = prefix;
-            if (t - start < P.MinBars - 1) continue;
-            PrepareRim(bars, t - P.MinHandle - 1, start, s);
-            if (current.Volume == 0) continue;
-            decimal prior = Volume(s, t - P.VolumePeriod, t - 1, start);
-            if (prior == 0m) continue;
-            bool breakVolume = current.Volume >= P.BreakoutVolume * (prior / P.VolumePeriod);
+            if (t - start < prepareThreshold) continue;
+            // Always prepare rim slots from the lowest allowed handle/cup span so RimSlots covers every h in [minHandleBars, MaxHandle].
+            PrepareRim(bars, t - P.MinHandleBound - 1, start, s);
+            if (t - start < minRequiredSpan) continue;
+
             decimal high = decimal.MinValue, low = decimal.MaxValue;
-            bool isReset = false;
             for (int h = 1; h <= P.MaxHandle; h++)
             {
                 int b = t - h - 1;
                 high = Math.Max(high, bars[b + 1].High);
                 low = Math.Min(low, bars[b + 1].Low);
-                if (h < P.MinHandle) continue;
-                int max = Math.Min(P.MaxCup, b - start - P.TrendBars + 1);
-                if (max < P.MinCup) break;
+                if (h < minHandleBars) continue;
+                int cupStart = Math.Max(minCupBars, h + 1);
+                int max = Math.Min(P.MaxCup, b - start + 1);
+                if (max < cupStart) break;
                 decimal handleV = Volume(s, b + 1, t - 1, start);
-                if (handleV == 0m) continue;
                 decimal meanHandle = handleV / h;
                 bool handle = high <= bars[b].High && bars[t - 1].Close < bars[b].Close && current.Close > bars[b].High;
                 int slot = b % RimSlots * Width;
-                for (int m = P.MinCup; m <= max; m++)
+                for (int m = cupStart; m <= max; m++)
                 {
                     evaluated++;
-                    ref readonly var cup = ref s.Cups[slot + m - P.MinCup];
-                    if (cup.Volume == 0m) continue;
-                    if (cup.TrendOverflow) { isReset = true; break; }
-                    output[t] = 0m; // At least one volume-eligible candidate.
-                    if (cup.Shape && handle && breakVolume && low >= cup.HandleFloor && meanHandle < cup.Volume / m)
+                    ref readonly var cup = ref s.Cups[slot + m - P.MinCupBound];
+                    output[t] = 0m; // At least one length-eligible candidate (Cup > Handle).
+                    if (requireVolumeConfirmation)
+                    {
+                        bool zeroBoth = cup.Volume == 0m && handleV == 0m;
+                        if (!zeroBoth)
+                        {
+                            if (cup.Volume <= 0m || handleV <= 0m) continue;
+                            if (meanHandle >= (cup.Volume / m) * volumeFactor) continue;
+                        }
+                    }
+                    if (cup.Shape && handle && low >= cup.HandleFloor)
                     {
                         output[t] = 1m;
                         break;
                     }
                 }
-                if (isReset || output[t] == 1m) break;
+                if (output[t] == 1m) break;
             }
-            if (isReset) { output[t] = null; start = t + 1; prefix = 0m; }
         }
         return evaluated;
     }
@@ -86,7 +114,7 @@ internal static class CupHandleMath
 
     private static void PrepareRim(CandleData[] bars, int b, int start, Scratch s)
     {
-        int count = Math.Min(P.MaxCup, b - start - P.TrendBars + 1);
+        int count = Math.Min(P.MaxCup, b - start + 1);
         for (int j = 0; j < count; j++) s.Ranked[j] = bars[b - j].Low;
         Array.Sort(s.Ranked, 0, count);
         Array.Clear(s.Frequencies, 0, count + 1);
@@ -100,16 +128,12 @@ internal static class CupHandleMath
             if (bottom <= bars[p].Low) p = a; // Extending left: the earlier equal low owns the bottom.
             int rank = UpperBound(s.Ranked, count, bottom);
             for (int j = rank; j <= count; j += j & -j) s.Frequencies[j]++;
-            if (m < P.MinCup) continue;
+            if (m < P.MinCupBound) continue;
 
-            ref Candidate cup = ref s.Cups[slot + m - P.MinCup];
+            ref Candidate cup = ref s.Cups[slot + m - P.MinCupBound];
             cup = default;
             cup.Volume = Volume(s, a, b, start);
-            if (cup.Volume == 0) continue;
-            decimal trendBase = bars[a - P.TrendBars].Close;
-            if (trendBase > MaxTrendBase) { cup.TrendOverflow = true; continue; }
-            decimal required = checked(P.TrendFactor * trendBase);
-            if (bars[a].Close < required || left != highest || bars[b].High < P.RightRimFactor * left) continue;
+            if (left != highest || bars[b].High < P.RightRimFactor * left) continue;
             int offset = p - a;
             if (offset < P.FirstBottom * (m - 1) || offset > P.LastBottom * (m - 1)) continue;
             decimal depth = left - bars[p].Low;

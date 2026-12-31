@@ -63,58 +63,61 @@ public class DefaultCoreIndicatorSettingsTests
         // + 4 PatternFlag OHLCV/Formation flags (WilliamsFractal + RsiFailureSwing + SpreadVolume + TripleReversal) + 15 OHLCV indicators (ThrustContinuity ... LiquidityMap).
         // + 7 Split Boundary Breakout indicators (Rectangle, RisingWedge, FallingWedge, AscendingTriangle, DescendingTriangle, SymmetricTriangle, Pennant).
         // + 3 recovered indicators appended after all 7 existing split types.
-        // 5 indicator types de-registered from IndicatorFactory/DefaultCoreIndicatorSettings while keeping source files:
-        // IchimokuProjections, FibonacciMap, GannMap, LiquidityMap, FailedSwingZone.
-        Assert.Equal(251, defaults.Count);
+        // 6 indicator types de-registered from IndicatorFactory/DefaultCoreIndicatorSettings while keeping source files:
+        // IchimokuProjections, FibonacciMap, GannMap, LiquidityMap, FailedSwingZone, CupHandle.
+        Assert.Equal(250, defaults.Count);
+#pragma warning disable CS0618 // Deliberately verifying de-registered CupHandle exclusion
         Assert.DoesNotContain(defaults, s => s.TypeEnum is IndicatorType.IchimokuProjections
             or IndicatorType.FibonacciMap
             or IndicatorType.GannMap
             or IndicatorType.LiquidityMap
-            or IndicatorType.FailedSwingZone);
+            or IndicatorType.FailedSwingZone
+            or IndicatorType.CupHandle);
+#pragma warning restore CS0618
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.OrderedStructureEvidence));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.OrderedStructureEvidence).ToList();
-        Assert.Equal(250, defaults.Count);
+        Assert.Equal(249, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.ReversalContext));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.ReversalContext).ToList();
-        Assert.Equal(249, defaults.Count);
+        Assert.Equal(248, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.SpreadVolumeEvidence));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.SpreadVolumeEvidence).ToList();
-        Assert.Equal(248, defaults.Count);
+        Assert.Equal(247, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.CalendarMarginals));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.CalendarMarginals).ToList();
-        Assert.Equal(247, defaults.Count);
+        Assert.Equal(246, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.DailyAmdRange));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.DailyAmdRange).ToList();
-        Assert.Equal(246, defaults.Count);
+        Assert.Equal(245, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.SwingRetestLevels));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.SwingRetestLevels).ToList();
-        Assert.Equal(245, defaults.Count);
+        Assert.Equal(244, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.MarketPhaseTransitions));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.MarketPhaseTransitions).ToList();
-        Assert.Equal(244, defaults.Count);
+        Assert.Equal(243, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.DowConfirmation));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.DowConfirmation).ToList();
-        Assert.Equal(243, defaults.Count);
+        Assert.Equal(242, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.MarketPhases));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.MarketPhases).ToList();
-        Assert.Equal(242, defaults.Count);
+        Assert.Equal(241, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.ReversalEvidence));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.ReversalEvidence).ToList();
-        Assert.Equal(241, defaults.Count);
+        Assert.Equal(240, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.StructureConfluence));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.StructureConfluence).ToList();
-        Assert.Equal(240, defaults.Count);
+        Assert.Equal(239, defaults.Count);
         Assert.Single(defaults.Where(s => s.TypeEnum == IndicatorType.NominalCycles));
         defaults = defaults.Where(s => s.TypeEnum != IndicatorType.NominalCycles).ToList();
-        Assert.Equal(239, defaults.Count);
-        Assert.Equal(237, defaults.Count(s => s.TypeEnum is not (IndicatorType.CupHandle or IndicatorType.DailyAmd)));
+        Assert.Equal(238, defaults.Count);
+        Assert.Equal(237, defaults.Count(s => s.TypeEnum != IndicatorType.DailyAmd));
         var beforeSplitBoundary = defaults.Where(s => !StockAnalyzer.Core.Models.Indicators.Ohlcv.CoreBoundaryPatternIndicatorBase.IsBoundaryPatternType(s.TypeEnum)).ToArray();
-        Assert.Equal(232, beforeSplitBoundary.Length);
+        Assert.Equal(231, beforeSplitBoundary.Length);
         var beforeDailyAmd = beforeSplitBoundary.Where(s => s.TypeEnum != IndicatorType.DailyAmd).ToArray();
-        Assert.Equal(231, beforeDailyAmd.Length);
-        Assert.Equal(230, beforeDailyAmd.Count(s => s.TypeEnum != IndicatorType.CupHandle));
+        Assert.Equal(230, beforeDailyAmd.Length);
     }
 
+#pragma warning disable CS0618 // Deliberately testing legacy CupHandle parameter conflict metadata
     [Theory]
     [InlineData(322, nameof(CoreCupHandleParameter), nameof(IndicatorType.CupHandle))]
     [InlineData(323, nameof(CoreFailedSwingZoneParameter), nameof(IndicatorType.FailedSwingZone))]
@@ -323,7 +326,6 @@ public class DefaultCoreIndicatorSettingsTests
     [InlineData(326, IndicatorType.DescendingTriangle)]
     [InlineData(327, IndicatorType.SymmetricTriangle)]
     [InlineData(328, IndicatorType.Pennant)]
-    [InlineData(329, IndicatorType.CupHandle)]
     [InlineData(331, IndicatorType.DailyAmd)]
     public void AutoHeal_PreservesCurrentNumericTypesWithOrWithoutSavedParameters(int value, IndicatorType type)
     {
@@ -440,6 +442,13 @@ public class DefaultCoreIndicatorSettingsTests
     {
         var defaults = DefaultCoreIndicatorSettings.GetDefault();
         Assert.DoesNotContain(defaults, s => s.TypeEnum == IndicatorType.ThreeLineBreakSignal);
+    }
+
+    [Fact]
+    public void GetDefault_CupHandle_ShouldNotBeRegisteredInDefaults()
+    {
+        var defaults = DefaultCoreIndicatorSettings.GetDefault();
+        Assert.DoesNotContain(defaults, s => s.TypeEnum == IndicatorType.CupHandle);
     }
 #pragma warning restore CS0618
 

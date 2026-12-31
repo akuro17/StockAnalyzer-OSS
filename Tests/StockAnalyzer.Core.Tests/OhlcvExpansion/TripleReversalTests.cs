@@ -168,14 +168,13 @@ public sealed class TripleReversalTests(ITestOutputHelper log)
     [Fact]
     public void RegistrationUnitsDefaultsAndOriginal66Order()
     {
-        var rows = PatternFlagIndicatorCatalog.Rows; Assert.Equal(68, rows.Count);
-        Assert.Equal(IndicatorType.CupHandle, rows[67].Type);
+        var rows = PatternFlagIndicatorCatalog.Rows; Assert.Equal(67, rows.Count);
         Assert.Equal(Type, rows[66].Type); Assert.Equal(IndicatorType.SpreadVolume, rows[65].Type);
         var before = rows.Take(66).Select(r => r.Type.ToString()).ToArray();
         Assert.Equal(66, before.Length);
         Assert.Equal("E962FD77ADFCE83CF45AFF41807F2F658DD3E594C74D8F050E7A7F23403041F1",
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", before)))));
-        Assert.Equal(68, rows.Select(r => r.Type).Distinct().Count());
+        Assert.Equal(67, rows.Select(r => r.Type).Distinct().Count());
         Assert.Contains(Type, IndicatorFactory.GetRegisteredTypesStatic());
         var s = Assert.Single(DefaultCoreIndicatorSettings.GetDefault().Where(x => x.TypeEnum == Type));
         var p = Assert.IsType<CoreTripleReversalParameter>(s.ParameterObject); p.DirectionMode = PatternDirectionMode.BearishOnly;

@@ -48,7 +48,6 @@ public sealed class IndicatorMethodDiscoveryTests
         [IndicatorType.DescendingTriangle] = ("三角保ち合い / 境界ブレイクアウト", "Triangle / Boundary Breakout"),
         [IndicatorType.SymmetricTriangle] = ("三角保ち合い / 境界ブレイクアウト", "Triangle / Boundary Breakout"),
         [IndicatorType.Pennant] = ("ペナント / 境界ブレイクアウト", "Pennant / Boundary Breakout"),
-        [IndicatorType.CupHandle] = ("カップウィズハンドル", "Cup with handle"),
         [IndicatorType.DailyAmd] = ("AMDモデル", "AMD model / Accumulation Manipulation Distribution"),
         [IndicatorType.NominalCycles] = ("サイクル分析 / ハーストサイクル理論", "Cycle analysis / Hurst cycle theory / FLD / VTL"),
         [IndicatorType.StructureConfluence] = ("スマートマネーコンセプト（SMC）", "Smart Money Concepts / SMC"),

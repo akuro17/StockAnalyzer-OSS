@@ -130,7 +130,7 @@ public static class ScreenerHistoryRequirements
     {
         if (side == null) return false;
         // BreakoutPersistence warms up in 40 bars, but a past arithmetic reset changes its output.
-        if (IsDailyOnly(side)) return includeDailyOnly && side.IndicatorType is IndicatorType.GapRecovery or IndicatorType.BreakoutPersistence or IndicatorType.CalendarReturns or IndicatorType.CalendarMarginals or IndicatorType.SpreadVolume or IndicatorType.SpreadVolumeEvidence or IndicatorType.CupHandle or IndicatorType.DailyAmd or IndicatorType.DailyAmdRange or IndicatorType.NominalCycles;
+        if (IsDailyOnly(side)) return includeDailyOnly && side.IndicatorType is IndicatorType.GapRecovery or IndicatorType.BreakoutPersistence or IndicatorType.CalendarReturns or IndicatorType.CalendarMarginals or IndicatorType.SpreadVolume or IndicatorType.SpreadVolumeEvidence or IndicatorType.DailyAmd or IndicatorType.DailyAmdRange or IndicatorType.NominalCycles;
 
         var type = side.IndicatorType;
         if (type == IndicatorType.AnchoredVWAP ||

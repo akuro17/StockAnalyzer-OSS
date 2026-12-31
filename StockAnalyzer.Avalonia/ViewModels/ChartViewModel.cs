@@ -269,6 +269,21 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     internal ICoordinateTransform? ResolvePanelTransform(int panelIndex) => PanelTransformResolver?.Invoke(panelIndex);
     internal IReadOnlyList<CoreCandleData>? ExportLookback => _extendedCalculationCandles;
     internal int ExportLookbackCount => _extendedLookbackBarCount;
+    internal Core.Services.SymbolLookupSnapshot? CurrentLookupSnapshot => _currentLookupSnapshot;
+
+    internal bool HasCanonicalDailyProof(IReadOnlyList<CoreCandleData>? candles)
+        => candles is not null
+           && _canonicalDailyLoaded is { } proof
+           && ReferenceEquals(candles, proof.Candles)
+           && string.Equals(Symbol, proof.Symbol, StringComparison.Ordinal);
+
+    internal bool HasFullHistoryProof(IReadOnlyList<CoreCandleData>? candles, TimeFrame frame)
+        => candles is not null
+           && _loadedFullHistoryWindow is { } loadedProof
+           && ReferenceEquals(candles, loadedProof.Candles)
+           && string.Equals(Symbol, loadedProof.Symbol, StringComparison.Ordinal)
+           && loadedProof.Frame == frame
+           && ReferenceEquals((object?)_timeFrameManager ?? _dataService, loadedProof.Provider);
     internal string? ExportUniverseGroup => _clickedUniverseGroupId;
     internal static List<string> ExportComparisonSymbols(IEnumerable<CoreIndicatorSettings> settings)
         => ExtractComparisonSymbols(settings);
@@ -1590,7 +1605,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                     {
                         try
                         {
-                            var history = await dataService.LoadCandlesAsync(symbol, TimeFrame.D1, 0).ConfigureAwait(false);
+                            using IDisposable? scopeGuard = _currentLookupSnapshot is not null
+                                ? Core.Services.SymbolLookupSnapshotScope.Enter(_currentLookupSnapshot)
+                                : null;
+                            var history = historyProvider is ITimeFrameManager manager
+                                ? await manager.GetCandlesAsync(symbol, TimeFrame.D1, 0, cts.Token).ConfigureAwait(false)
+                                : await dataService.LoadCandlesAsync(symbol, TimeFrame.D1, 0).ConfigureAwait(false);
                             cts.Token.ThrowIfCancellationRequested();
                             DateTime cutoff = targetCandles[^1].Timestamp;
                             var full = history.Where(c => c.Timestamp <= cutoff)
@@ -1606,6 +1626,9 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                         {
                             // This chart requested the latest snapshot, not a historical period-start cut.
                             // Reuse the actual provider/frame and prove that its full list still ends in the exact loaded window.
+                            using IDisposable? scopeGuard = _currentLookupSnapshot is not null
+                                ? Core.Services.SymbolLookupSnapshotScope.Enter(_currentLookupSnapshot)
+                                : null;
                             var history = historyProvider is ITimeFrameManager manager
                                 ? await manager.GetCandlesAsync(symbol, coreTimeFrame, 0, cts.Token).ConfigureAwait(false)
                                 : await dataService.LoadCandlesAsync(symbol, coreTimeFrame, 0).ConfigureAwait(false);
@@ -4828,6 +4851,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 vm._loadedFullHistoryWindow = provider is not null && timeframe.ToCoreTimeFrame() == loadedFrame
                     ? (published, symbol, loadedFrame, provider) : null;
                 vm._loadedSourceCutoff = (published, cutoff);
+                vm._extendedCalculationCandles = extendedCandles;
+                vm._extendedLookbackBarCount = extraLookback;
                 vm.Candles = published;
                 vm.DataRevision++;
                 vm.MonitoringObservationTask = vm.StartRefreshMonitoring(symbol, timeframe, candles, loadToken);
@@ -4835,8 +4860,6 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 var predictionRevision = vm.DataRevision;
                 vm.PredictionUpdateTask = Task.Run(() => vm.UpdatePredictionAsync(candles, symbol, timeframe,
                     predictionRevision, predictionRequestId, loadToken), loadToken);
-                vm._extendedCalculationCandles = extendedCandles;
-                vm._extendedLookbackBarCount = extraLookback;
 
                 // Drawing tools with expensive-ish per-candle derived state (regression
                 // fit, spline point extraction, volume histogram) defer computing it out

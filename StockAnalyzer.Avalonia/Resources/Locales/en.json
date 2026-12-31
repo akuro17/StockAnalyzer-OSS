@@ -279,7 +279,7 @@
   "Screener_Status_ComparisonSymbolMissing": "No stored daily data for comparison symbol(s): {0}.",
   "Signal_Unavailable_NoDailyBars": "No stored daily data for {0}.",
   "Signal_Unavailable_Limit": "This condition set exceeds the Screener limits (offset, depth or number of conditions), contains an empty group, or its saved AND/OR structure cannot be read.",
-  "Dashboard_StrategyLoadFailed": "The saved data could not be read, so saving is disabled.",
+  "Dashboard_StrategyLoadFailed": "The saved data could not be read, so saving is disabled.",
   "Dashboard_BundlesSaveFailed": "The signal bundles could not be saved. Your edits are kept; retry saving.",
   "Dashboard_BundlesSaveBlocked": "The saved signal file is damaged, so it was not overwritten and a copy was kept. Your edits are kept.",
   "Dashboard_BundlesSaveRetry": "Retry save",

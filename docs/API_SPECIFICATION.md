@@ -4665,7 +4665,7 @@ kind: api
 scope: 13. Parameter & Metadata Infrastructure / Canonical Daily Indicator Input
 definition:
   owner: IndicatorTimeframePolicy
-  implemented_types: [GapRecovery, BreakoutPersistence, CalendarReturns, CalendarMarginals, SpreadVolume, SpreadVolumeEvidence, CupHandle, DailyAmd, DailyAmdRange, NominalCycles]
+  implemented_types: [GapRecovery, BreakoutPersistence, CalendarReturns, CalendarMarginals, SpreadVolume, SpreadVolumeEvidence, DailyAmd, DailyAmdRange, NominalCycles]
   source_proof:
     - Require the actual provider to supply canonical TimeFrame.D1 for this invocation. Carry proof with the actual input series; the requested window must be an exact suffix of the canonical history at the same cutoff.
     - Timestamps, bar count, defaults and saved metadata alone do not establish proof. Replaced, aggregated or generated input does not inherit proof.
@@ -4692,12 +4692,12 @@ definition:
     - Source trading dates are used as supplied. No calendar bucket is estimated from a shortened history or unproven input.
   spread_volume_history:
     - Apply the same full-history canonical D1 proof before slicing. The 21-bar calculation minimum does not authorize a 21-bar public history request; see indicators_formulas_ohlcv_spread_volume.
-  cup_handle_daily_amd_nominal_cycles_history:
+  daily_amd_nominal_cycles_history:
     - Require the same-origin full canonical D1 history and actual-load budget check before calculating and slicing. The public history request is 0 for full history. A finite candidate window, warmup or pivot window does not substitute for history proof.
     - Treat isolated arithmetic or candle failures within proven history according to the affected indicator's segment rules, not as successful zero signals.
   ohlcv_daily_companions_history:
     - Apply the same full-origin canonical D1 proof and budget gate to `CalendarMarginals` (prior-observation buckets from origin), `SpreadVolumeEvidence` (default `SpreadVolume` + 20 preceding spreads/volumes, atomic overflow masking) and `DailyAmdRange` (10-bar freeze window from `DailyAmd`, chronological state-transition validation).
-related_ids: [api_specification_indicator_timeframe, indicators_formulas_ohlcv_breakout_persistence, indicators_formulas_ohlcv_calendar_returns, indicators_formulas_ohlcv_calendar_marginals, indicators_formulas_ohlcv_spread_volume, indicators_formulas_ohlcv_spread_volume_evidence, indicators_formulas_ohlcv_cup_handle, indicators_formulas_ohlcv_daily_amd, indicators_formulas_ohlcv_daily_amd_range, indicators_formulas_ohlcv_nominal_cycles]
+related_ids: [api_specification_indicator_timeframe, indicators_formulas_ohlcv_breakout_persistence, indicators_formulas_ohlcv_calendar_returns, indicators_formulas_ohlcv_calendar_marginals, indicators_formulas_ohlcv_spread_volume, indicators_formulas_ohlcv_spread_volume_evidence, indicators_formulas_ohlcv_daily_amd, indicators_formulas_ohlcv_daily_amd_range, indicators_formulas_ohlcv_nominal_cycles]
 source:
 - StockAnalyzer.Core/Models/Indicators/IndicatorTimeframePolicy.cs
 - StockAnalyzer.Core/Models/Indicators/CanonicalDailyIndicatorInput.cs
@@ -5295,7 +5295,7 @@ definition:
   - subject: Avalonia single chart export session
     inputs:
       constructor_tail: 'ExportChartImageDialogViewModel accepts optional chartTypeAlternatives and singleSource, both defaulting to null.'
-      composition: 'DialogService resolves the transient SingleChartSceneBuilder, captures SingleChartExportSource before awaiting company metadata, and injects typedResourceBudget (IResourceBudgetCoordinator) directly into ExportChartImageDialogViewModel without Service Locator fallback.'
+      composition: 'DialogService resolves the transient SingleChartSceneBuilder (with optional ITimeFrameManager? timeFrameManager = null), captures SingleChartExportSource (including ChartViewModel.CurrentLookupSnapshot) before awaiting company metadata, and injects typedResourceBudget (IResourceBudgetCoordinator) directly into ExportChartImageDialogViewModel without Service Locator fallback.'
       compatibility: 'Without singleSource the constructor retains the current type alone or the complete validated RawStyles catalog.'
     dispatch:
       entry: 'PrepareChartAsync uses SelectRoute for ordinary FullChart requests with a source.'
@@ -5304,7 +5304,7 @@ definition:
       validation: 'Both distinct-type routes require an unchanged data revision, raw collection identity, symbol, timeframe, chart type, live snapshot identity, object and layer revisions, viewport and valid generation lifetime/publication guard.'
       exceptions: 'Same-axis comparison blocks a type change. An index or ReverseWatch source also requires the captured viewport to match the snapshot and revision.'
     conversion:
-      indicators: 'Snapshot settings with IDs intact. Apply chart timeframe and universe policies. Calculate eligible indicators on the raw prefix including validated lookback, also for HeikinAshi. Trim the warm-up using ExtendedLookbackHelper before viewport slicing.'
+      indicators: 'Snapshot settings with IDs intact and evaluate CanProveDaily (time-based D1 with ChartViewModel.HasCanonicalDailyProof) and CanProveFull (time-based with ChartViewModel.HasFullHistoryProof). Apply chart timeframe and universe policies. When enabled indicators need D1 or verified full-history proof, enter SymbolLookupSnapshotScope if captured and load full history up to cutoff via timeFrameManager.GetCandlesAsync (falling back to dataService.LoadCandlesAsync) to wrap calculationInput in CanonicalDailyIndicatorInput and/or FullHistoryIndicatorInput before calculation. Calculate eligible indicators on the raw prefix including validated lookback, also for HeikinAshi. Trim the warm-up using ExtendedLookbackHelper before viewport slicing.'
       relative_performance: 'ChartBatchExportService.AlignExportComparisonAsync uses the captured primary prefix and loads secondary bars through the prefix end date. Require matching primary, timeline and series lengths plus a non-primary series with a value.'
       result: 'SingleChartScene owns the target ExportChartTypeContext, private drawing projection, raw date bounds, omission notice, optional reverse-watch data and budget reservation.'
       lifetime: 'Serialize preparation per dialog and rendering per converted scene. Retain the scene during rendering. Release the reservation and drawing copies after the final reference is disposed.'

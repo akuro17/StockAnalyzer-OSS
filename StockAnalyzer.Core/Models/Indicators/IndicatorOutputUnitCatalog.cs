@@ -77,7 +77,6 @@ public static class IndicatorOutputUnitCatalog
     {
         var map = new Dictionary<IndicatorType, FrozenDictionary<string, DslIndicatorUnit>>
         {
-            [IndicatorType.CupHandle] = SingleSeriesMap(new (string, DslIndicatorUnit)[] { (IndicatorResult.MainSeriesName, DslIndicatorUnit.BooleanFlag) }),
             [IndicatorType.IchimokuProjections] = SingleSeriesMap(new (string, DslIndicatorUnit)[]
             {
                 (IndicatorResult.MainSeriesName, DslIndicatorUnit.Dimensionless),

@@ -5,12 +5,14 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Execution;
+using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Models.Training;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.CommandLine;
+using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
 using StockAnalyzer.McpServer.Tools;
@@ -132,6 +134,109 @@ public sealed class McpSecurityHardeningMp5Tests : IDisposable
     {
         var sanitizer = new ErrorMessageSanitizer(Array.Empty<string?>());
         Assert.Equal(expected, sanitizer.Sanitize(input));
+    }
+
+    public static TheoryData<string, string> DiagnosticExamples => new()
+    {
+        { "", "" }, { "D", "D" }, { "Data data DATA_UNAVAILABLE MetadataPath", "Data data DATA_UNAVAILABLE MetadataPath" },
+        { "WeeklyDataPath, MonthlyDataPath, historical data", "WeeklyDataPath, MonthlyDataPath, historical data" },
+        { "P/E 7203.T/9984.T 2024/01/05", "P/E 7203.T/9984.T 2024/01/05" },
+        { "Metadata/symbols.meta.parquet | MarketData/Daily | SharedData/04_jpx", "Metadata/symbols.meta.parquet | MarketData/Daily | SharedData/04_jpx" },
+        // A CJK letter is not a relative-path boundary.
+        { "_Data/X 2Data/X \u682AData/X e\u0301Data/X", "_Data/X 2Data/X \u682AData/X e\u0301Data/X" },
+        { "x./Data/X x.\\Data/X a/Data/X >Data/X", "x./Data/X x.\\Data/X a/Data/X >Data/X" },
+        { "./Data/Daily", "<path>" }, { @".\dAtA\Daily", "<path>" }, { "key=DATA/", "key=<path>" },
+        { "(Data/Weekly/private.parquet", "(<path>" }, { "[Data/X", "[<path>" }, { ":Data/X", ":<path>" },
+        { "📈Data/X", "📈<path>" }, { "\u2003Data/X", "\u2003<path>" },
+        { "'Data/My Workspace/secret_portfolio.parquet' here", "'<path>' here" },
+        { "\"Data/My Folder/file.parquet\" here", "\"<path>\" here" },
+        { "Data/My Folder/file.parquet then prose", "<path>" }, { "'./Data/My Folder/file.parquet", "'<path>" },
+        { "Data/Daily/Our Team's List.parquet", "<path>" }, { "\"Data/One's List\"'Data/Y'", "\"<path>\"'<path>'" },
+        { "<path>Data/X '<path>'", "<path>Data/X '<path>'" },
+        { @"C:\private\file", "<path>" }, { @"\\server\share\name", "<path>" }, { "file:///tmp/probe", "<path>" },
+        { "'/tmp/probe' here", "'<path>' here" }, { @"'C:\My (Data\X) Folder' here", "'<path>' here" },
+        { @"C:\Known Folder\Root\report.txt here", @"<path>\report.txt here" },
+        { @"C:/Known Folder/Root/report.txt here", @"<path>/report.txt here" },
+        { "'Data/Daily/My File.parquet' and historical data", "'<path>' and historical data" },
+        { @"C:\Known\Root\report.txt here", @"<path>\report.txt here" },
+        { @"C:/Known/Root/report.txt here", @"<path>/report.txt here" },
+        { "/opt/account<path>/private.parquet", "<path>" },
+        { @"C:\account<path>\private.parquet", "<path>" },
+        { @"\\server\share<path>\private.parquet", "<path>" },
+        { "file:///opt/account<path>/private.parquet", "<path>" },
+        { "independent MarketFolder/Daily", "independent <path>" }
+    };
+
+    [Theory]
+    [MemberData(nameof(DiagnosticExamples))]
+    public async Task DiagnosticFactoryAndErrorEnvelope_PreserveExactTextAndRedactPaths(string input, string expected)
+    {
+        var defaults = new MarketDataSettings();
+        string?[] unrelated = [null, " ", @"C:\Known\Root", @"C:\Known Folder\Root", @"C:\My (Data\X) Folder", @"C:\My (Data\X)", "MarketFolder/Daily"];
+        string?[] market = [Path.GetDirectoryName(defaults.DailyDataPath), defaults.DailyDataPath, defaults.WeeklyDataPath,
+            defaults.MonthlyDataPath, defaults.MetadataPath, defaults.TickerListPath, "DATA/", "Data/Daily"];
+        foreach (var roots in new[] { unrelated, unrelated.Concat(market).ToArray() })
+        {
+            var sanitizer = ErrorMessageSanitizer.ForMcpDiagnostics(roots);
+            Assert.Equal(expected, sanitizer.Sanitize(input));
+            Assert.Equal(expected, sanitizer.Sanitize(expected));
+            var tool = new FakeTool("sa_diagnostic_text", (_, _) => throw new ToolException(ToolErrorCodes.InvalidArgument, input, hint: input));
+            var sink = new LogSink(TextWriter.Null);
+            using var executor = new ToolExecutor(new McpLimits(), sanitizer, sink);
+            var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry([tool]), executor);
+            await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+            using var response = (await McpTestSupport.CallAsync(dispatcher, tool.Name, "{}"))!;
+            Assert.True(McpTestSupport.IsError(response));
+            using var decoded = JsonDocument.Parse(response.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!);
+            Assert.Equal(expected, decoded.RootElement.GetProperty("message").GetString());
+            Assert.Equal(expected, decoded.RootElement.GetProperty("hint").GetString());
+            Assert.False(decoded.RootElement.TryGetProperty("param", out _));
+        }
+    }
+
+    [Fact]
+    public async Task IndependentlyProtectedCompoundRootWinsButPlaceholdersAndAbsentFieldsArePreserved()
+    {
+        var sanitizer = ErrorMessageSanitizer.ForMcpDiagnostics(["Data", "MarketData/Daily", "path"]);
+        string input = "<path> and MarketData/Daily";
+        const string expected = "<path> and <path>";
+        Assert.Equal(expected, sanitizer.Sanitize(input));
+        Assert.Equal(expected, sanitizer.Sanitize(expected));
+        var sink = new LogSink(TextWriter.Null);
+        var tool = new FakeTool("sa_compound_root", (_, _) => throw new ToolException(ToolErrorCodes.InvalidArgument, input));
+        using var executor = new ToolExecutor(new McpLimits(), sanitizer, sink);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry([tool]), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var response = (await McpTestSupport.CallAsync(dispatcher, tool.Name, "{}"))!;
+        var error = McpTestSupport.Structured(response);
+        Assert.Equal(expected, error.GetProperty("message").GetString());
+        Assert.False(error.TryGetProperty("hint", out _));
+        Assert.False(error.TryGetProperty("param", out _));
+    }
+
+    [Theory]
+    [InlineData("prefix=Data", "prefix=Data/Weekly/private.parquet", "<path>")]
+    [InlineData(".", "./Data/Weekly/private.parquet", "<path>")]
+    [InlineData("./Data", "./Data", "<path>")]
+    [InlineData("Mine' after", "'Data/Mine' after", "'<path>")]
+    [InlineData("Mine' then Data", "'Data/Mine' then Data/X", "'<path>")]
+    [InlineData("Mine' /opt", "'Data/Mine' /opt/private.parquet", "'<path>")]
+    [InlineData("/opt/project's Data/Weekly", "'Data/opt/project's Data/Weekly continuation", "'<path> continuation")]
+    [InlineData("C:\\account<path> Folder", "C:\\account<path> Folder\\report.txt", "<path>\\report.txt")]
+    public async Task DiagnosticOverlaps_RedactWholeProtectedSpan(string root, string input, string expected)
+    {
+        var sanitizer = ErrorMessageSanitizer.ForMcpDiagnostics(["Data", root]);
+        Assert.Equal(expected, sanitizer.Sanitize(input));
+        Assert.Equal(expected, sanitizer.Sanitize(expected));
+        var sink = new LogSink(TextWriter.Null);
+        var tool = new FakeTool("sa_overlap_diagnostic", (_, _) => throw new ToolException(ToolErrorCodes.InvalidArgument, input, hint: input));
+        using var executor = new ToolExecutor(new McpLimits(), sanitizer, sink);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry([tool]), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var response = (await McpTestSupport.CallAsync(dispatcher, tool.Name, "{}"))!;
+        var error = McpTestSupport.Structured(response);
+        Assert.Equal(expected, error.GetProperty("message").GetString());
+        Assert.Equal(expected, error.GetProperty("hint").GetString());
     }
 
     [Fact]

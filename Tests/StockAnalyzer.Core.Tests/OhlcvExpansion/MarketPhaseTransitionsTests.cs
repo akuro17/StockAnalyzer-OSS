@@ -203,10 +203,9 @@ public sealed class MarketPhaseTransitionsTests
     public void OnlyChangedIsPlottedAndSettingsRoundTrip()
     {
         var settings = Subject().GetDefaultSettings();
-        var template = IndicatorFactory.CreateStatic(IndicatorType.CupHandle)!.GetDefaultSettings();
-        Assert.Equal(template.MinValue, settings.MinValue);
-        Assert.Equal(template.MaxValue, settings.MaxValue);
-        Assert.Equal(template.Color, settings.Color);
+        Assert.Equal(IndicatorDefaultConstants.PatternFlagMinValue, settings.MinValue);
+        Assert.Equal(IndicatorDefaultConstants.PatternFlagMaxValue, settings.MaxValue);
+        Assert.Equal(IndicatorDefaultConstants.PatternRecognitionFlagColor, settings.Color);
         Assert.False(settings.IsEnabled);
         Assert.False(settings.IsOverlay);
         Assert.Equal(CoreIndicatorCategory.Trend, settings.Category);

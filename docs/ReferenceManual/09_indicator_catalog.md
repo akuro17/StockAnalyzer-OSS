@@ -249,7 +249,6 @@ This section is generated from the production code (`IndicatorFactory`, each ind
 | `DescendingTriangle` | `326` | `CoreDescendingTriangleParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
 | `SymmetricTriangle` | `327` | `CoreSymmetricTriangleParameter` | `MinFormationBars` (int, default `4`, range `[4, 61]`) | `false` | `"Breakout"`, `"Formation"` |
 | `Pennant` | `328` | `CorePennantParameter` | `MinFormationBars` (int, default `4`, range `[4, 16]`) | `false` | `"Breakout"`, `"Formation"` |
-| `CupHandle` | `329` | `CoreCupHandleParameter` | (no parameters) | `false` | `"CupHandle"` |
 | `SpreadVolumeEvidence` | `342` | `CoreSpreadVolumeEvidenceParameter` | (no parameters) | `false` | `"Direction"`, `"SpreadRatio"`, `"VolumeRatio"`, `"CloseLocation"` |
 
 ### Category: TradingRules

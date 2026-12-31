@@ -505,7 +505,9 @@ public enum IndicatorType
     [Description("Descending Triangle")] DescendingTriangle,
     [Description("Symmetric Triangle")] SymmetricTriangle,
     [Description("Pennant")] Pennant,
-    [Description("Cup With Handle")] CupHandle,
+    [Description("Cup With Handle")]
+    [Obsolete("Deprecated cup-with-handle indicator. Kept for enum ordinal stability of existing serialized templates; no longer registered in IndicatorFactory.")]
+    CupHandle,
     [Description("Failed Swing Zone")] FailedSwingZone,
     [Description("AMD D1_BAR_APPROX")] DailyAmd,
     [Description("Nominal Cycles")] NominalCycles,
