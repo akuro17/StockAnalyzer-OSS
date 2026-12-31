@@ -10,7 +10,8 @@ and writes consolidated reports.
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass, field
 import datetime
 import hashlib
 import json
@@ -40,6 +41,7 @@ import import_fundamentals  # noqa: E402
 from symbol_validator import validate_and_canonicalize_ticker  # noqa: E402
 
 STATE_FILE_NAME = "ingested_docs.json"
+EXIT_PIPELINE_FAILURE = 4
 _HASH_CHUNK_BYTES = 65536
 _EDGAR_CIK_FILENAME_RE = re.compile(r"^CIK(\d{1,10})(?:_|\.)", re.ASCII | re.IGNORECASE)
 
@@ -213,6 +215,70 @@ def _unique_report_path(reports_dir: Path, utc_ts: datetime.datetime) -> Path:
         seq += 1
 
 
+@dataclass
+class _PipelineRun:
+    started_at: datetime.datetime
+    stage: str = "initial_progress"
+    state_write: str = "not_started"
+    report_write: str = "not_started"
+    primary: tuple[str, str, datetime.datetime] | None = None
+    failure: dict = field(default_factory=dict)
+
+    @contextmanager
+    def workspace(self):
+        # ExitStack normally propagates a cleanup-only failure. On all other exits,
+        # finish cleanup here so its error cannot replace the active exception or return.
+        with ExitStack() as stack:
+            folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="sa_fund_pipeline_"))
+            try:
+                yield folder
+            except Exception as primary:
+                self.primary = (self.stage, type(primary).__name__, _utc_iso_now())
+                raise
+            finally:
+                if self.stage != "cleanup":
+                    try:
+                        stack.close()
+                    except Exception as secondary:
+                        _note_secondary(secondary)
+
+
+def _note_secondary(error: Exception) -> None:
+    try:
+        print(type(error).__name__, file=sys.stderr)
+    except Exception:
+        pass  # Diagnostic output must not replace the primary outcome.
+
+
+@contextmanager
+def _record_pipeline_failure(reports_dir: Path, dry_run: bool):
+    run = _PipelineRun(_utc_iso_now())
+    try:
+        yield run
+    except WriterLockError:
+        raise
+    except Exception as primary:
+        stage, error_type, failed_at = run.primary or (run.stage, type(primary).__name__, _utc_iso_now())
+        run.failure = {
+            "schemaVersion": SCHEMA_VERSION,
+            "status": "failed",
+            "startedAt": _format_utc_iso(run.started_at),
+            "completedAt": _format_utc_iso(failed_at),
+            "dryRun": dry_run,
+            "stage": stage,
+            "errorType": error_type,
+            "stateWrite": run.state_write,
+            "reportWrite": run.report_write,
+            "failureReportSaved": not dry_run,
+        }
+        if not dry_run:
+            try:
+                atomic_write_json(_unique_report_path(reports_dir, failed_at), run.failure)
+            except Exception as secondary:
+                run.failure["failureReportSaved"] = False
+                _note_secondary(secondary)
+
+
 def run_pipeline(
     *,
     edinet_manifest: str | Path | None = None,
@@ -294,15 +360,16 @@ def run_pipeline(
 
     lock_cm = nullcontext() if dry_run else acquire_pipeline_lock(state_dir)
     try:
-        with lock_cm:
-            started_at = _utc_iso_now()
+        with lock_cm, _record_pipeline_failure(reports_dir, dry_run) as run:
             _emit_progress(0, emit_progress)
 
+            run.stage = "state_read"
             try:
                 state = _load_state(state_path)
             except StateReadError as exc:
                 return import_fundamentals.EXIT_USAGE_OR_INPUT, {"error": str(exc)}
 
+            run.stage = "definitions"
             items = load_item_definitions()
             mapping_version, mapping = extract_fundamentals.load_mapping()
 
@@ -332,11 +399,13 @@ def run_pipeline(
                 "filesProcessed": 0,
             }
 
-            with tempfile.TemporaryDirectory(prefix="sa_fund_pipeline_") as tmp_dir_str:
+            run.stage = "temp_create"
+            with run.workspace() as tmp_dir_str:
                 tmp_dir = Path(tmp_dir_str)
 
                 # 1. EDINET delta extraction
                 if manifest_path is not None:
+                    run.stage = "edinet"
                     delta_manifest_path = tmp_dir / "edinet_delta_manifest.jsonl"
                     try:
                         total_e, skipped_e, processed_e, has_e = _prepare_edinet_delta_manifest(
@@ -377,6 +446,7 @@ def run_pipeline(
                 # 2. SEC EDGAR delta extraction
                 edgar_file_stats_by_name: dict[str, tuple[int, int]] = {}
                 if edgar_dir_path is not None and edgar_tickers_path is not None:
+                    run.stage = "edgar"
                     cik_map: dict[int, str] | None = None
                     target_ciks: set[int] | None = None
                     if ticker_filter is not None:
@@ -452,6 +522,7 @@ def run_pipeline(
                 # 3. Path A JSONL delta scan & sha256 check
                 delta_jsonl_entries: list[tuple[Path, str, int, str, set[str]]] = []
                 for jp in resolved_jsonl_inputs:
+                    run.stage = "jsonl"
                     try:
                         size_bytes, digest, jp_symbols = _hash_and_scan_jsonl(jp)
                     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -473,6 +544,7 @@ def run_pipeline(
                 import_inputs: list[Path] = []
                 tmp_extracted_path: Path | None = None
                 if extracted_facts:
+                    run.stage = "extract_write"
                     tmp_extracted_path = tmp_dir / "extracted_delta.jsonl"
                     extract_fundamentals._atomic_write_jsonl(tmp_extracted_path, extracted_facts)
                     import_inputs.append(tmp_extracted_path)
@@ -481,6 +553,7 @@ def run_pipeline(
                 imp_report: dict | None = None
                 imp_exit = import_fundamentals.EXIT_OK
                 if import_inputs:
+                    run.stage = "import"
                     imp_exit, imp_report = import_fundamentals.run_import(
                         import_inputs,
                         data_root=data_root,
@@ -499,6 +572,7 @@ def run_pipeline(
                 # Re-extraction appends/deduplicates through the importer; it does not remove
                 # higher mapping versions. Effective rows remain highest-version per doc_id.
                 # 5. Collect extraction/import failures & advance checkpoints safely
+                run.stage = "aggregate"
                 failed_symbols: set[str] = set()
                 error_files: set[str] = set()
                 aggregated_errors: list[dict] = []
@@ -568,15 +642,19 @@ def run_pipeline(
                             "updatedAt": completed_iso,
                         }
 
+                    run.stage = "state_write"
+                    run.state_write = "attempted"
                     atomic_write_json(state_path, state)
+                    run.state_write = "committed"
 
+                run.stage = "report_build"
                 has_rejections = bool(aggregated_errors) or imp_exit != import_fundamentals.EXIT_OK
                 anomalies_count = imp_report["summary"]["anomalyCount"] if imp_report is not None else 0
                 report = {
                     "schemaVersion": SCHEMA_VERSION,
                     "mappingVersion": mapping_version,
                     "dryRun": dry_run,
-                    "startedAt": _format_utc_iso(started_at),
+                    "startedAt": _format_utc_iso(run.started_at),
                     "completedAt": completed_iso,
                     "status": "partial_failure" if has_rejections else "ok",
                     "edinet": edinet_stats,
@@ -589,10 +667,18 @@ def run_pipeline(
                 }
 
                 if not dry_run:
-                    atomic_write_json(_unique_report_path(reports_dir, completed_at), report)
+                    run.stage = "report_write"
+                    report_path = _unique_report_path(reports_dir, completed_at)
+                    run.report_write = "attempted"
+                    atomic_write_json(report_path, report)
+                    run.report_write = "committed"
 
+                run.stage = "final_progress"
                 _emit_progress(100, emit_progress)
-                return (import_fundamentals.EXIT_REJECTED if has_rejections else import_fundamentals.EXIT_OK), report
+                result = (import_fundamentals.EXIT_REJECTED if has_rejections else import_fundamentals.EXIT_OK), report
+                run.stage = "cleanup"
+                return result
+        return EXIT_PIPELINE_FAILURE, run.failure
 
     except WriterLockError as exc:
         return import_fundamentals.EXIT_LOCK_HELD, {"error": str(exc)}

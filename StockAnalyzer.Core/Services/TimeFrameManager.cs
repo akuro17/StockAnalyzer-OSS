@@ -32,6 +32,7 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
     private readonly int _maxCacheEntries;
     private readonly ISymbolLookupSnapshotProvider? _snapshotProvider;
+    private readonly IDatasetGenerationVerifier? _generationVerifier;
     private volatile SymbolLookupSnapshot? _lastSnapshot;
 
     /// <summary>
@@ -40,12 +41,21 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
     /// <param name="dataService">Underlying data service for loading candle data.</param>
     /// <param name="maxCacheEntries">Maximum number of cache entries before eviction.</param>
     /// <param name="snapshotProvider">Optional provider for literal-first symbol classification.</param>
-    public TimeFrameManager(IDataService dataService, int maxCacheEntries = 20, ISymbolLookupSnapshotProvider? snapshotProvider = null)
+    /// <param name="generationVerifier">
+    /// Optional D13 A generation verifier. When supplied, both cache lookup and insertion are bypassed unless verified
+    /// cross-writer generation evidence matches. Desktop consumers omit this (<see langword="null"/>) to preserve legacy behavior.
+    /// </param>
+    public TimeFrameManager(
+        IDataService dataService,
+        int maxCacheEntries = 20,
+        ISymbolLookupSnapshotProvider? snapshotProvider = null,
+        IDatasetGenerationVerifier? generationVerifier = null)
     {
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         ArgumentOutOfRangeException.ThrowIfLessThan(maxCacheEntries, 1);
         _maxCacheEntries = maxCacheEntries;
         _snapshotProvider = snapshotProvider;
+        _generationVerifier = generationVerifier;
     }
 
     /// <summary>
@@ -56,7 +66,8 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
         IDataService dataService,
         int maxCacheEntries,
         Microsoft.Extensions.Logging.ILogger<TimeFrameManager>? logger = null,
-        ISymbolLookupSnapshotProvider? snapshotProvider = null)
+        ISymbolLookupSnapshotProvider? snapshotProvider = null,
+        IDatasetGenerationVerifier? generationVerifier = null)
     {
         var warnings = Models.Settings.TimeFrameCacheSettingsValidator.Validate(maxCacheEntries);
         if (logger is not null)
@@ -67,7 +78,7 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
             }
         }
 
-        return new TimeFrameManager(dataService, maxCacheEntries, snapshotProvider);
+        return new TimeFrameManager(dataService, maxCacheEntries, snapshotProvider, generationVerifier);
     }
 
     /// <inheritdoc />
@@ -111,10 +122,14 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
 
         using IDisposable? scopeGuard = snapshot is not null ? SymbolLookupSnapshotScope.Enter(snapshot) : null;
         string cacheKey = BuildCacheKey(effectiveSymbol, timeFrame);
+        DatasetGenerationEvidence? targetEvidence = null;
+        bool targetLookupAllowed = TryCheckGenerationForLookup(cacheKey, out targetEvidence);
 
-        // 1. Check cache for exact match. An entry answers a request only when it holds enough: a list that was loaded for a smaller count (or
-        // that is a truncated daily list kept for an aggregation) must not be returned as if it were the whole history.
-        if (_cache.TryGetValue(cacheKey, out var cached) && cached.Covers(count))
+        // 1. Check cache for exact match. An entry answers a request only when it holds enough AND (when generation-gated) matches verified evidence.
+        if (targetLookupAllowed
+            && _cache.TryGetValue(cacheKey, out var cached)
+            && cached.Covers(count)
+            && cached.MatchesGeneration(_generationVerifier, targetEvidence))
         {
             cached.LastAccessed = DateTime.UtcNow;
             // Ensure we only return up to the requested count from the cache
@@ -134,8 +149,12 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
             int dailyCount = count <= 0 ? 0 : (int)Math.Min((long)count * (timeFrame == TimeFrame.MN1 ? DailyBarsPerMonthBound : DailyBarsPerWeekBound), int.MaxValue);
             IReadOnlyList<CandleData> dailyData;
             bool dailyComplete;
+            bool dailyCacheable = TryCheckGenerationForLookup(dailyKey, out DatasetGenerationEvidence? dailyEvidence);
 
-            if (_cache.TryGetValue(dailyKey, out var dailyCached) && dailyCached.Covers(dailyCount))
+            if (dailyCacheable
+                && _cache.TryGetValue(dailyKey, out var dailyCached)
+                && dailyCached.Covers(dailyCount)
+                && dailyCached.MatchesGeneration(_generationVerifier, dailyEvidence))
             {
                 dailyCached.LastAccessed = DateTime.UtcNow;
                 dailyData = dailyCached.Data;
@@ -143,10 +162,13 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
             }
             else
             {
-                // No daily list in the cache, or one too short for this count (for example loaded for a daily chart of 200 bars): load what is needed.
+                // No daily list in the cache, unverified generation, or too short for this count: load from authoritative source.
                 dailyData = await _dataService.LoadCandlesAsync(effectiveSymbol, TimeFrame.D1, dailyCount);
                 dailyComplete = dailyCount <= 0 || dailyData.Count < dailyCount;
-                StoreInCache(dailyKey, dailyData, dailyCount, dailyComplete, dailyData.Count > 0 ? dailyData[^1].Timestamp : null);
+                if (ShouldStoreForGeneration(dailyKey, dailyEvidence))
+                {
+                    StoreInCache(dailyKey, dailyData, dailyCount, dailyComplete, dailyData.Count > 0 ? dailyData[^1].Timestamp : null, dailyEvidence);
+                }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -156,7 +178,12 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
             for (int i = 0; i < aggregated.Length; i++) aggregated[i] = periodBars[i].Candle;
             DateTime? cutoff = periodBars.Count == 0 ? null : periodBars[^1].LastTradingDay;
             // A period list built from a truncated daily list is only as long as that list allows.
-            StoreInCache(cacheKey, aggregated, dailyComplete ? count : Math.Min(count, aggregated.Length), dailyComplete, cutoff);
+            if (targetLookupAllowed
+                && ShouldStoreForGeneration(cacheKey, targetEvidence)
+                && (_generationVerifier is null || ShouldStoreForGeneration(dailyKey, dailyEvidence)))
+            {
+                StoreInCache(cacheKey, aggregated, dailyComplete ? count : Math.Min(count, aggregated.Length), dailyComplete, cutoff, targetEvidence);
+            }
 
             // Ensure we only return up to the requested count
             return new((count > 0 && aggregated.Length > count)
@@ -172,7 +199,10 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
         cancellationToken.ThrowIfCancellationRequested();
 
         DateTime? dailyCutoff = timeFrame == TimeFrame.D1 && data.Count > 0 ? data[^1].Timestamp : null;
-        StoreInCache(cacheKey, data, count, count <= 0 || data.Count < count, dailyCutoff);
+        if (targetLookupAllowed && ShouldStoreForGeneration(cacheKey, targetEvidence))
+        {
+            StoreInCache(cacheKey, data, count, count <= 0 || data.Count < count, dailyCutoff, targetEvidence);
+        }
 
         // Ensure we only return up to the requested count (defensive check)
         return new((count > 0 && data.Count > count)
@@ -276,9 +306,63 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
         return $"{symbol}:{timeFrame}";
     }
 
-    private void StoreInCache(string key, IReadOnlyList<CandleData> data, int requestedCount, bool complete, DateTime? cutoff)
+    internal int CacheEntryCount => _cache.Count;
+
+    internal void SeedEntryForTest(
+        string symbol,
+        TimeFrame timeFrame,
+        IReadOnlyList<CandleData> data,
+        int requestedCount = 0,
+        bool complete = true,
+        DateTime? cutoff = null,
+        string? datasetIdentity = null,
+        string? generationId = null)
     {
-        var entry = new CacheEntry(data, requestedCount, complete, cutoff);
+        string key = BuildCacheKey(symbol, timeFrame);
+        _cache[key] = new CacheEntry(data, requestedCount, complete, cutoff, datasetIdentity, generationId);
+    }
+
+    private bool TryCheckGenerationForLookup(string datasetIdentity, out DatasetGenerationEvidence? evidence)
+    {
+        if (_generationVerifier is null)
+        {
+            evidence = null;
+            return true;
+        }
+
+        return DatasetGenerationIdentity.TryVerify(_generationVerifier, datasetIdentity, out evidence);
+    }
+
+    private bool ShouldStoreForGeneration(string datasetIdentity, DatasetGenerationEvidence? expectedBefore)
+    {
+        if (_generationVerifier is null)
+        {
+            return true;
+        }
+
+        if (expectedBefore is null)
+        {
+            return false;
+        }
+
+        if (!DatasetGenerationIdentity.TryVerify(_generationVerifier, datasetIdentity, out DatasetGenerationEvidence? after))
+        {
+            return false;
+        }
+
+        return string.Equals(after.DatasetIdentity, expectedBefore.DatasetIdentity, StringComparison.Ordinal)
+               && string.Equals(after.GenerationId, expectedBefore.GenerationId, StringComparison.Ordinal);
+    }
+
+    private void StoreInCache(
+        string key,
+        IReadOnlyList<CandleData> data,
+        int requestedCount,
+        bool complete,
+        DateTime? cutoff,
+        DatasetGenerationEvidence? evidence)
+    {
+        var entry = new CacheEntry(data, requestedCount, complete, cutoff, evidence?.DatasetIdentity, evidence?.GenerationId);
         _cache[key] = entry;
 
         // Evict oldest entries if cache exceeds max size
@@ -308,16 +392,41 @@ public class TimeFrameManager : ITimeFrameManager, ITimeFrameSourceCutoff
 
         public DateTime? LastSourceDailyTimestamp { get; }
 
-        public CacheEntry(IReadOnlyList<CandleData> data, int requestedCount, bool complete, DateTime? cutoff)
+        public string? DatasetIdentity { get; }
+
+        public string? GenerationId { get; }
+
+        public CacheEntry(
+            IReadOnlyList<CandleData> data,
+            int requestedCount,
+            bool complete,
+            DateTime? cutoff,
+            string? datasetIdentity = null,
+            string? generationId = null)
         {
             Data = data;
             RequestedCount = requestedCount;
             Complete = complete;
             LastSourceDailyTimestamp = cutoff;
+            DatasetIdentity = datasetIdentity;
+            GenerationId = generationId;
             LastAccessed = DateTime.UtcNow;
         }
 
         /// <summary>Whether this list can answer a request for <paramref name="count"/> bars (count <= 0 asks for everything).</summary>
         public bool Covers(int count) => Complete || (count > 0 && RequestedCount >= count);
+
+        public bool MatchesGeneration(IDatasetGenerationVerifier? verifier, DatasetGenerationEvidence? expected)
+        {
+            if (verifier is null)
+            {
+                return true;
+            }
+
+            return expected is not null
+                   && expected.IsVerifiedFor(expected.DatasetIdentity)
+                   && string.Equals(DatasetIdentity, expected.DatasetIdentity, StringComparison.Ordinal)
+                   && string.Equals(GenerationId, expected.GenerationId, StringComparison.Ordinal);
+        }
     }
 }

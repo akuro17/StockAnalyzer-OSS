@@ -63,6 +63,7 @@ ARTIFACTS_DIR: Path = ds.TRAINING_WIZARD_ARTIFACTS_DIR
 # These two names mirror C# PathDiscovery.TempFolderName and EphemeralSandbox.FolderName (a C# test pins that they agree).
 EPHEMERAL_TEMP_FOLDER = "StockAnalyzer"
 EPHEMERAL_SANDBOX_FOLDER = "ephemeral"
+EPHEMERAL_SANDBOX_ROOT_ENV = "SA_EPHEMERAL_SANDBOX_ROOT"
 MAX_EVALUATION_FOLDS = ds._env_int("SA_MAX_EVALUATION_FOLDS", 10)
 MAX_RUN_DURATION_SECONDS = ds._env_int("SA_MAX_RUN_DURATION_SECONDS", 120 * 60)
 EXPLANATION_FAILED_STATUS = "failed"  # metrics.json "explanation".status of a run whose optional explanation raised
@@ -1174,6 +1175,15 @@ EXIT_INVALID_ARTIFACTS_DIRECTORY = 2  # the job asked for an artifacts folder ou
 
 
 def _ephemeral_root() -> Path:
+    explicit = os.environ.get(EPHEMERAL_SANDBOX_ROOT_ENV)
+    if explicit is not None:
+        candidate = Path(explicit)
+        if candidate.is_absolute():
+            resolved = candidate.resolve()
+            if resolved.parent.name == EPHEMERAL_TEMP_FOLDER and resolved.name == EPHEMERAL_SANDBOX_FOLDER:
+                child_temp = Path(tempfile.gettempdir()).resolve()
+                if resolved in child_temp.parents:
+                    return resolved
     return Path(tempfile.gettempdir()).resolve() / EPHEMERAL_TEMP_FOLDER / EPHEMERAL_SANDBOX_FOLDER
 
 
@@ -2876,6 +2886,36 @@ def _run_selfcheck() -> None:
         accepted = sandbox / "session" / "job"
         assert _apply_artifacts_directory(ephemeral_cfg(str(accepted))) is None and ARTIFACTS_DIR == accepted
         globals()["ARTIFACTS_DIR"] = original_artifacts_dir
+        job_temp = accepted / ".tmp"
+        prev_sandbox_env = os.environ.get(EPHEMERAL_SANDBOX_ROOT_ENV)
+        prev_temp_env = os.environ.get("TEMP")
+        prev_tmp_env = os.environ.get("TMP")
+        prev_tmpdir_env = os.environ.get("TMPDIR")
+        try:
+            os.environ["TEMP"] = str(job_temp)
+            os.environ["TMP"] = str(job_temp)
+            os.environ["TMPDIR"] = str(job_temp)
+            os.environ[EPHEMERAL_SANDBOX_ROOT_ENV] = str(sandbox)
+            assert _ephemeral_root() == sandbox
+            assert _apply_artifacts_directory(ephemeral_cfg(str(accepted))) is None and ARTIFACTS_DIR == accepted
+            for bad in rejected:
+                assert _apply_artifacts_directory(ephemeral_cfg(bad)) is not None, bad
+            # Unrelated or non-matching explicit roots must not widen the sandbox.
+            os.environ[EPHEMERAL_SANDBOX_ROOT_ENV] = str(outside.parent)
+            assert _ephemeral_root() != outside.parent
+            assert _apply_artifacts_directory(ephemeral_cfg(str(outside))) is not None
+        finally:
+            globals()["ARTIFACTS_DIR"] = original_artifacts_dir
+            for key, prev in (
+                (EPHEMERAL_SANDBOX_ROOT_ENV, prev_sandbox_env),
+                ("TEMP", prev_temp_env),
+                ("TMP", prev_tmp_env),
+                ("TMPDIR", prev_tmpdir_env),
+            ):
+                if prev is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = prev
         with tempfile.TemporaryDirectory() as _ephemeral_tmp:
             rejected_config = Path(_ephemeral_tmp) / "job.json"
             rejected_config.write_text(json.dumps({**ephemeral_base, "artifacts_directory": str(outside)}), encoding="utf-8")

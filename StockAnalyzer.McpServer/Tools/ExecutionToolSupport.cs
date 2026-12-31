@@ -61,6 +61,8 @@ internal static class ExecutionToolSupport
     {
         mapped = error switch
         {
+            ExecutionAdmissionDeniedException denied => new ToolException(
+                ToolErrorCodes.ForbiddenOperation, denied.Message),
             ExecutionRequestInvalidException invalid => new ToolException(
                 ToolErrorCodes.InvalidArgument, invalid.Message, invalid.ParameterName is null ? WholeRequestParameter : CamelCase(invalid.ParameterName)),
             ExecutionBusyException => new ToolException(

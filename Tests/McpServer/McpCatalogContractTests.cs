@@ -145,6 +145,14 @@ public sealed class McpCatalogContractTests
             }
             // The existing semantic projection is unchanged, and receives the exact legacy comparison copy.
             JsonNode legacySemantic = JsonNode.Parse(legacyWire)!;
+            // Pin the opt-in alignment schema separately; the historical semantic digest covers everything else.
+            JsonNode? capabilities = legacySemantic["result"]!["tools"]!.AsArray()
+                .SingleOrDefault(t => t!["name"]!.GetValue<string>() == "sa_get_capabilities");
+            if (capabilities?["outputSchema"]?["properties"] is JsonObject capabilityProperties)
+            {
+                Assert.Equal("""{"type":"object","properties":{"maxGapBars":{"type":"integer","minimum":1,"maximum":10000}},"required":["maxGapBars"],"additionalProperties":false}""", capabilityProperties["crossTickerAlignment"]!.ToJsonString());
+                Assert.True(capabilityProperties.Remove("crossTickerAlignment"));
+            }
             // Description projection traverses only JSON Schema positions, never user data named description.
             foreach (JsonNode entry in legacySemantic["result"]!["tools"]!.AsArray().Select(t => t!))
             {
@@ -270,7 +278,7 @@ public sealed class McpCatalogContractTests
     // Historical projected caps, plus only the attributed UTF-8 schema deltas:
     // existing Portfolio +176 B, capabilities v2 +3,083 B, and Notes +108 B when mask includes bit 4.
     // Subtract only the reviewed direct-input annotation deltas: renderer 1,545 B; exporter 1,593 B when present.
-    // The raw proportional and per-tool budgets below stay unchanged.
+    // The legacy projections above are independent of the current raw proportional and per-tool budgets below.
     [Theory]
     [InlineData(0, 141722, 17202, 64)]
     [InlineData(1, 149956, 19405, 73)]
@@ -353,6 +361,63 @@ public sealed class McpCatalogContractTests
     }
 
     [Fact]
+    public void ScaledCatalogWireBudget_RejectsAtAndAboveExactUtf8Boundary()
+    {
+        const int count = 26;
+        var jsonOptions = new JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(
+                System.Text.Unicode.UnicodeRanges.BasicLatin, System.Text.Unicode.UnicodeRanges.Latin1Supplement),
+        };
+        string Payload(int padding) => JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 2,
+            result = new
+            {
+                tools = Enumerable.Range(0, count).Select(i => new
+                {
+                    name = FormattableString.Invariant($"sa_boundary_{i}"),
+                    description = "\u00e9",
+                    inputSchema = new { type = "object", title = new string('x', padding / count + (i < padding % count ? 1 : 0)) },
+                }),
+            },
+        }, jsonOptions);
+
+        int unpaddedBytes = Encoding.UTF8.GetByteCount(Payload(0));
+        foreach (int expectedBytes in new[] { 65_511, 65_512, 65_513 })
+        {
+            string wire = Payload(expectedBytes - unpaddedBytes);
+            byte[] utf8 = Encoding.UTF8.GetBytes(wire);
+            Assert.Equal(expectedBytes, utf8.Length);
+            Assert.True(wire.Length < utf8.Length);
+            using JsonDocument document = JsonDocument.Parse(utf8);
+            Assert.Equal(2, document.RootElement.GetProperty("id").GetInt32());
+            JsonElement tools = document.RootElement.GetProperty("result").GetProperty("tools");
+            Assert.Equal(count, tools.GetArrayLength());
+            int totalDescriptionBytes = 0;
+            foreach (JsonElement tool in tools.EnumerateArray())
+            {
+                int descriptionBytes = Encoding.UTF8.GetByteCount(tool.GetProperty("description").GetString()!);
+                Assert.InRange(Encoding.UTF8.GetByteCount(tool.GetRawText()), 1, 9_000);
+                Assert.InRange(descriptionBytes, 1, 768);
+                totalDescriptionBytes += descriptionBytes;
+            }
+
+            Assert.True(totalDescriptionBytes < Math.Max(4_500, 285 * count));
+            if (expectedBytes == 65_511)
+            {
+                McpTestSupport.AssertDirectCatalogWithinBudget(wire, tools);
+            }
+            else
+            {
+                var error = Assert.Throws<Xunit.Sdk.TrueException>(() => McpTestSupport.AssertDirectCatalogWithinBudget(wire, tools));
+                Assert.Equal($"direct tools/list (26 tools) {expectedBytes} B >= scaled limit 65512 B.", error.Message);
+            }
+        }
+    }
+
+    [Fact]
     public void ScaledCatalogBudgetHelper_ValidatesBoundariesAndPerToolCeilings()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => McpTestSupport.ComputeScaledWireByteBudget(0));
@@ -360,13 +425,17 @@ public sealed class McpCatalogContractTests
         Assert.Throws<ArgumentOutOfRangeException>(() => McpTestSupport.ComputeScaledDescriptionByteBudget(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => McpTestSupport.ComputeScaledDescriptionByteBudget(-1));
 
-        // Dense small-profile floors remain intact below N=28 wire / N=16 description crossovers
+        // Dense small-profile floors remain intact below the N=26 wire / N=16 description crossovers
         Assert.Equal(McpTestSupport.PartialPresetToolsListByteBudget, McpTestSupport.ComputeScaledWireByteBudget(1));
         Assert.Equal(McpTestSupport.PartialPresetToolsListByteBudget, McpTestSupport.ComputeScaledWireByteBudget(6));
         Assert.Equal(McpTestSupport.PartialPresetToolsListByteBudget, McpTestSupport.ComputeScaledWireByteBudget(25));
-        Assert.Equal(147_712L, McpTestSupport.ComputeScaledWireByteBudget(64));
-        Assert.Equal(150_012L, McpTestSupport.ComputeScaledWireByteBudget(65));
-        Assert.Equal(219_012L, McpTestSupport.ComputeScaledWireByteBudget(95));
+        Assert.Equal(65_512L, McpTestSupport.ComputeScaledWireByteBudget(26));
+        Assert.Equal(160_512L, McpTestSupport.ComputeScaledWireByteBudget(64));
+        Assert.Equal(163_012L, McpTestSupport.ComputeScaledWireByteBudget(65));
+        Assert.Equal(173_012L, McpTestSupport.ComputeScaledWireByteBudget(69));
+        Assert.Equal(238_012L, McpTestSupport.ComputeScaledWireByteBudget(95));
+        Assert.Equal(250_512L, McpTestSupport.ComputeScaledWireByteBudget(100));
+        Assert.Equal(5_368_709_118_012L, McpTestSupport.ComputeScaledWireByteBudget(int.MaxValue));
 
         Assert.Equal(4_500L, McpTestSupport.ComputeScaledDescriptionByteBudget(1));
         Assert.Equal(4_500L, McpTestSupport.ComputeScaledDescriptionByteBudget(6));

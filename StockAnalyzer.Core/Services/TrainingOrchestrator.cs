@@ -49,6 +49,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
     private readonly ITrainingLimitSource? _limitSource;
     private readonly IResourceBudgetCoordinator? _trainingBudgetCoordinator;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    private readonly IExecutionAdmissionGate? _admissionGate;
 
     /// <param name="limitSource">Raises the limits to what the machine and the user allow (<see cref="TrainingCapPolicy"/>); null keeps the legacy limits.</param>
     /// <param name="trainingBudgetCoordinator">Admits supervised runs only; it is taken before the shared coordinator and by nothing else.</param>
@@ -65,7 +66,8 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         ITrainingLimitSource? limitSource = null,
         TrainingBudgetCoordinator? trainingBudgetCoordinator = null,
         IPythonExecutableFailureClassifier? executableFailureClassifier = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IExecutionAdmissionGate? admissionGate = null)
     {
         _pythonService = pythonService ?? throw new ArgumentNullException(nameof(pythonService));
         _indicatorChannelExporter = indicatorChannelExporter ?? throw new ArgumentNullException(nameof(indicatorChannelExporter));
@@ -81,6 +83,7 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         _limitSource = limitSource;
         _trainingBudgetCoordinator = trainingBudgetCoordinator?.Coordinator;
         _quarantineStore = quarantineStore;
+        _admissionGate = admissionGate;
         _maxRunDurationSeconds = checked(TrainingResourceOverrides.MaximumRunDurationMinutes * 60);
     }
 
@@ -148,8 +151,12 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
         TrainingJobLimits? jobLimits = limitSnapshot is null ? null : TrainingResourceGuard.ResolveForJob(config, limitSnapshot);
         var resourceLimits = (jobLimits?.Limits ?? TrainingResourceGuard.Resolve(_resourceSettings?.Snapshot ?? new TrainingResourceOverrides(), profileResources))
             with
-        { MaxRunDurationSeconds = _maxRunDurationSeconds };
+        { MaxRunDurationSeconds = _admissionGate is not null ? Math.Min(_maxRunDurationSeconds, ExecutionJobCaps.SupervisedTraining.WallClockSeconds) : _maxRunDurationSeconds };
         TrainingResourceGuard.Validate(config, resourceLimits);
+        using ExecutionAdmissionLease? admissionLease = _admissionGate?.AdmitSubprocess(
+            ExecutionOperationKind.SupervisedTraining,
+            config.RunId ?? TrainingRunId.New(DateTimeOffset.UtcNow),
+            requestedDurationSeconds: resourceLimits.MaxRunDurationSeconds);
         // Lists and maps inside the record are mutable. Freeze the complete wire
         // contract before the first await so later caller edits cannot change a run.
         config = TrainingConfigJson.DeserializeConfig(TrainingConfigJson.Serialize(config));
@@ -333,12 +340,30 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
             startInfo.ArgumentList.Add(scriptPath);
             startInfo.ArgumentList.Add("--config");
             startInfo.ArgumentList.Add(configPath);
-            startInfo.Environment[PythonChildEnvironment.IoEncodingVariable] = PythonChildEnvironment.IoEncodingValue;
-            // An ephemeral run leaves nothing next to the scripts either: no bytecode cache. A normal run keeps its environment.
-            if (config.ArtifactsDirectory is not null)
-                startInfo.Environment[PythonChildEnvironment.NoBytecodeVariable] = PythonChildEnvironment.NoBytecodeValue;
-            TrainingResourceGuard.ApplyToChild(startInfo, resourceLimits);
-            PythonChildEnvironment.ApplyTrainingWorkerThreadCaps(startInfo, profileResources: profileResources);
+            if (admissionLease is not null)
+            {
+                ChildEnvironmentAllowlist.Apply(
+                    startInfo,
+                    config.ArtifactsDirectory ?? Path.GetDirectoryName(configPath)!,
+                    ExecutionOperationKind.SupervisedTraining,
+                    pythonExe,
+                    profileResources,
+                    resourceLimits);
+                if (config.ArtifactsDirectory is not null)
+                {
+                    // ChildEnvironmentAllowlist redirects TEMP/TMP into <jobDir>/.tmp, so provide the verified host sandbox root explicitly.
+                    startInfo.Environment[Execution.EphemeralSandbox.RootEnvironmentVariable] = Path.GetFullPath(Execution.EphemeralSandbox.Root);
+                }
+            }
+            else
+            {
+                startInfo.Environment[PythonChildEnvironment.IoEncodingVariable] = PythonChildEnvironment.IoEncodingValue;
+                // An ephemeral run leaves nothing next to the scripts either: no bytecode cache. A normal run keeps its environment.
+                if (config.ArtifactsDirectory is not null)
+                    startInfo.Environment[PythonChildEnvironment.NoBytecodeVariable] = PythonChildEnvironment.NoBytecodeValue;
+                TrainingResourceGuard.ApplyToChild(startInfo, resourceLimits);
+                PythonChildEnvironment.ApplyTrainingWorkerThreadCaps(startInfo, profileResources: profileResources);
+            }
 
             var state = new RunState { Stage = config.RequiresFinalizedSource ? "Training" : null };
             processState = state;
@@ -380,7 +405,11 @@ public sealed class TrainingOrchestrator : ITrainingOrchestrator
                 // leaving an orphaned python.exe behind. No-op on non-Windows or on failure (see
                 // WindowsJobObject.TryAssign). Mirrors PythonProcessManager's use of the same guard
                 // for its long-lived Python IPC process.
-                using var jobHandle = WindowsJobObject.TryAssign(process);
+                using var jobHandle = admissionLease?.JobObject is null ? WindowsJobObject.TryAssign(process) : null;
+                if (admissionLease?.JobObject is { } enforcedJob)
+                {
+                    ExecutionJobObjectEnforcer.AssignOrTerminateTree(enforcedJob, process);
+                }
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
                 await process.WaitForExitAsync(runToken).ConfigureAwait(false);

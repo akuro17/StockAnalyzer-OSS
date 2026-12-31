@@ -358,6 +358,8 @@ public sealed class UserPortfolioRepository : IUserPortfolioRepository, IPortfol
             ct.ThrowIfCancellationRequested();
             try
             {
+                // Intentionally creates/opens portfolio.lock via FileShare.None (side effect persists as zero-byte marker);
+                // live OS handle exclusion is never broken or stolen by wall-clock age or PID checks.
                 if (SchedulerFileLease.TryAcquire(lockFilePath) is { } lease)
                 {
                     return (lease, true);

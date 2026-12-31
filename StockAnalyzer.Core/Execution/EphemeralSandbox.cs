@@ -10,6 +10,9 @@ namespace StockAnalyzer.Core.Execution;
 /// </summary>
 public static class EphemeralSandbox
 {
+    /// <summary>Environment variable carrying the host ephemeral sandbox root when child TEMP is job-scoped.</summary>
+    public const string RootEnvironmentVariable = "SA_EPHEMERAL_SANDBOX_ROOT";
+
     /// <summary>Folder below <see cref="PathDiscovery.TempFolderName"/> that holds every ephemeral session.</summary>
     public const string FolderName = "ephemeral";
 

@@ -461,4 +461,102 @@ public sealed class McpServerSettingsManagerTests : IDisposable
         nullManager.ResetToDefault();
         Assert.True(nullManager.CurrentSettings.ProgressiveDiscovery);
     }
+
+    // ---- M03 7-B (ESC-06 / T-CFG-01): redacted warning per ignored admin-only key per load ----
+
+    [Fact]
+    public async Task LoadConfiguration_EmitsOneRedactedWarningPerIgnoredAdminKeyPerLoad_PreservesCaseVariantsAndMalformedRejection()
+    {
+        string baseDir = Path.Combine(_tempDir, "AppBaseCfg01");
+        Directory.CreateDirectory(baseDir);
+        await File.WriteAllTextAsync(Path.Combine(baseDir, McpServerComposition.ConfigurationFileName), """
+            {
+              "Python": { "PythonPath": "C:\\safe\\python.exe" },
+              "MarketDataSettings": {
+                "DailyDataPath": "Data/Daily",
+                "TickerListPath": "StockAnalyzer.Python/tickers.json"
+              },
+              "Prediction": { "ModelPath": "trend_predictor.onnx" },
+              "AiIntegration": {
+                "MaxResponseTokens": 1048576,
+                "HostMemoryShareRatio": 0.5
+              }
+            }
+            """);
+
+        // Load 1: mixed-case accepted overlay containing ignored admin-only keys with sentinel values
+        await File.WriteAllTextAsync(_testFilePath, """
+            {
+              "aiIntegration": {
+                "maxResponseTokens": 65536,
+                "hostMemoryShareRatio": 0.987654
+              },
+              "python": { "pythonPath": "C:\\SECRET_SENTINEL_PYTHON\\python.exe" },
+              "marketDataSettings": {
+                "dailyDataPath": "C:\\SECRET_SENTINEL_DAILY",
+                "tickerListPath": "custom/tickers.json"
+              }
+            }
+            """);
+
+        var stderr1 = new StringWriter();
+        var stdout1 = new StringWriter();
+        TextWriter originalOut = Console.Out;
+        try
+        {
+            Console.SetOut(stdout1);
+            IConfiguration merged1 = McpServerComposition.LoadConfiguration(baseDir, _testFilePath, log: new LogSink(stderr1));
+
+            Assert.Equal("0.5", merged1["AiIntegration:HostMemoryShareRatio"]);
+            Assert.Equal("Data/Daily", merged1["MarketDataSettings:DailyDataPath"]);
+            Assert.Equal("C:\\safe\\python.exe", merged1["Python:PythonPath"]);
+            Assert.Equal("65536", merged1["AiIntegration:MaxResponseTokens"]);
+            Assert.Equal("custom/tickers.json", merged1["MarketDataSettings:TickerListPath"]);
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+
+        string[] warnings1 = stderr1.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, warnings1.Length);
+        Assert.All(warnings1, line => Assert.Contains(" WARN ", line, StringComparison.Ordinal));
+        Assert.Single(warnings1, line => line.Contains("hostMemoryShareRatio", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(warnings1, line => line.Contains("pythonPath", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(warnings1, line => line.Contains("dailyDataPath", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("0.987654", stderr1.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET_SENTINEL", stderr1.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(_testFilePath, stderr1.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(string.Empty, stdout1.ToString());
+
+        // Load 2: different case variant emits one fresh redacted warning per key for the second load
+        await File.WriteAllTextAsync(_testFilePath, """
+            {
+              "AIINTEGRATION": {
+                "HOSTMEMORYSHARERATIO": 0.912345
+              }
+            }
+            """);
+
+        var stderr2 = new StringWriter();
+        IConfiguration merged2 = McpServerComposition.LoadConfiguration(baseDir, _testFilePath, log: new LogSink(stderr2));
+        Assert.Equal("0.5", merged2["AiIntegration:HostMemoryShareRatio"]);
+        string warn2 = Assert.Single(stderr2.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("HOSTMEMORYSHARERATIO", warn2, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("0.912345", warn2, StringComparison.Ordinal);
+
+        // Malformed duplicate JSON (case-colliding keys in one object) must still be rejected by the parser
+        await File.WriteAllTextAsync(_testFilePath, """
+            {
+              "AiIntegration": {
+                "HostMemoryShareRatio": 0.8,
+                "hostmemoryshareratio": 0.9
+              }
+            }
+            """);
+        var stderr3 = new StringWriter();
+        var duplicateError = Assert.Throws<InvalidDataException>(() => McpServerComposition.LoadConfiguration(baseDir, _testFilePath, log: new LogSink(stderr3)));
+        Assert.IsType<FormatException>(duplicateError.InnerException);
+        Assert.Equal(string.Empty, stderr3.ToString());
+    }
 }

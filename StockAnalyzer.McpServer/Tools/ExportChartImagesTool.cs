@@ -9,6 +9,7 @@ using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.McpServer.Catalog;
+using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
 
 namespace StockAnalyzer.McpServer.Tools;
@@ -208,6 +209,23 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
     }
 
     internal static string SerializeBatchResult(ChartExportBatchResult result)
+    {
+        bool missingManifest = result.Aborted && !result.ManifestWritten;
+        bool omitOutstanding = result.UnprocessedCount > 0 && !CanFitRows(result, result.ResponseBudgetBytes, errors: false);
+        bool omitExceptions = missingManifest && !CanFitRows(result, result.ResponseBudgetBytes, errors: true);
+        string json = BuildBatchResult(result, omitOutstanding, omitExceptions);
+        if (System.Text.Encoding.UTF8.GetByteCount(json) <= result.ResponseBudgetBytes) return json;
+        if (!omitOutstanding && result.UnprocessedCount > 0)
+        {
+            omitOutstanding = true;
+            json = BuildBatchResult(result, omitOutstanding, omitExceptions);
+            if (System.Text.Encoding.UTF8.GetByteCount(json) <= result.ResponseBudgetBytes) return json;
+        }
+        return missingManifest && !omitExceptions
+            ? BuildBatchResult(result, omitOutstanding, omitExceptions: true) : json;
+    }
+
+    private static string BuildBatchResult(ChartExportBatchResult result, bool omitOutstanding, bool omitExceptions)
         => ToolJson.Build(writer =>
         {
             writer.WriteStartObject();
@@ -215,7 +233,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             {
                 writer.WriteString("manifestRelativeKey", result.ManifestRelativeKey);
             }
-            else
+            else if (!result.Aborted && result.Failed == 0 && result.UnprocessedCount == 0)
             {
                 writer.WriteNull("manifestRelativeKey");
             }
@@ -224,8 +242,28 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             writer.WriteNumber("succeeded", result.Succeeded);
             writer.WriteNumber("skipped", result.Skipped);
             writer.WriteNumber("failed", result.Failed);
+            if (result.Failed != 0 || result.Aborted || result.UnprocessedCount != 0)
+            {
+                writer.WriteNumber("unprocessedCount", result.UnprocessedCount);
+                if (omitOutstanding)
+                    writer.WriteBoolean("unprocessedTargetsTruncated", true);
+                else
+                {
+                    writer.WriteStartArray("unprocessedTargets");
+                    foreach (var row in result.ExceptionTargets ?? Array.Empty<ChartExportExceptionTarget>())
+                    {
+                        if (row.Status != ChartExportExceptionTarget.Unprocessed) continue;
+                        WriteExceptionRow(writer, row, errors: false);
+                    }
+                    writer.WriteEndArray();
+                }
+                if (!result.ManifestWritten)
+                    writer.WriteBoolean("manifestEvidenceMissing", true);
+            }
             writer.WriteBoolean("aborted", result.Aborted);
             writer.WriteBoolean("manifestWritten", result.ManifestWritten);
+            if (result.Aborted && !result.ManifestWritten)
+                WriteErrorEvidence(writer, result, omitExceptions);
             writer.WriteString("style", result.Style);
             if (result.StyleHash is not null)
             {
@@ -278,6 +316,106 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             writer.WriteEndArray();
             writer.WriteEndObject();
         });
+
+    internal static bool TryOmitOutstanding(string json, out string compact)
+    {
+        compact = string.Empty;
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        bool omitOutstanding = root.TryGetProperty("unprocessedTargets", out var items) && items.GetArrayLength() > 0;
+        bool omitExceptions = !omitOutstanding && root.TryGetProperty("batchEvidence", out var evidence)
+            && evidence.TryGetProperty("lastRunExceptions", out var rows) && rows.GetArrayLength() > 0;
+        if (!omitOutstanding && !omitExceptions) return false;
+        compact = ToolJson.Build(w =>
+        {
+            w.WriteStartObject();
+            foreach (JsonProperty p in root.EnumerateObject())
+            {
+                if (omitOutstanding && p.NameEquals("unprocessedTargets"))
+                    w.WriteBoolean("unprocessedTargetsTruncated", true);
+                else if (omitExceptions && p.NameEquals("batchEvidence"))
+                {
+                    w.WriteStartObject("batchEvidence");
+                    foreach (JsonProperty field in p.Value.EnumerateObject())
+                    {
+                        if (field.NameEquals("lastRunExceptions")) w.WriteBoolean("lastRunExceptionsTruncated", true);
+                        else field.WriteTo(w);
+                    }
+                    w.WriteEndObject();
+                }
+                else p.WriteTo(w);
+            }
+            w.WriteEndObject();
+        });
+        return true;
+    }
+
+    private static void WriteExceptionRow(Utf8JsonWriter writer, ChartExportExceptionTarget row, bool errors)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("relativeKey", row.RelativeKey);
+        writer.WriteString("symbol", row.Symbol);
+        writer.WriteString("timeFrame", row.TimeFrame);
+        writer.WriteString("indicatorId", row.IndicatorId);
+        writer.WriteNumber("targetOrdinal", row.TargetOrdinal);
+        writer.WriteNumber("unitIndex", row.UnitIndex);
+        if (errors)
+        {
+            writer.WriteString("status", row.Status);
+            writer.WriteString("reasonCode", row.ReasonCode);
+        }
+        writer.WriteEndObject();
+    }
+
+    internal static bool CanFitRows(ChartExportBatchResult result, long byteLimit, bool errors)
+    {
+        using var counter = new Utf8JsonWriter(Stream.Null);
+        counter.WriteStartArray();
+        foreach (var row in result.ExceptionTargets ?? Array.Empty<ChartExportExceptionTarget>())
+        {
+            if (!errors && row.Status != ChartExportExceptionTarget.Unprocessed) continue;
+            WriteExceptionRow(counter, row, errors);
+            counter.Flush();
+            if (counter.BytesCommitted >= byteLimit) return false;
+        }
+        return true;
+    }
+
+    internal static void WriteErrorEvidence(Utf8JsonWriter w, ChartExportBatchResult result, bool truncate)
+    {
+        w.WriteStartObject("batchEvidence");
+        w.WriteNumber("requested", result.Requested);
+        w.WriteNumber("succeeded", result.Succeeded);
+        w.WriteNumber("skipped", result.Skipped);
+        w.WriteNumber("failed", result.Failed);
+        w.WriteNumber("unprocessedCount", result.UnprocessedCount);
+        w.WriteBoolean("manifestWritten", false);
+        w.WriteBoolean("manifestEvidenceMissing", true);
+        if (truncate) w.WriteBoolean("lastRunExceptionsTruncated", true);
+        else
+        {
+            w.WriteStartArray("lastRunExceptions");
+            foreach (var row in result.ExceptionTargets ?? Array.Empty<ChartExportExceptionTarget>())
+                WriteExceptionRow(w, row, errors: true);
+            w.WriteEndArray();
+        }
+        w.WriteEndObject();
+    }
+
+    internal static string SerializeCliError(ToolException error, ChartExportBatchResult evidence)
+    {
+        string Build(bool truncate) => ToolJson.Build(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("code", error.Code);
+            w.WriteString("message", error.Message);
+            WriteErrorEvidence(w, evidence, truncate);
+            w.WriteEndObject();
+        });
+        if (!CanFitRows(evidence, evidence.ResponseBudgetBytes, true)) return Build(true);
+        string candidate = Build(false);
+        return System.Text.Encoding.UTF8.GetByteCount(candidate) <= evidence.ResponseBudgetBytes ? candidate : Build(true);
+    }
 
     private ChartExportBatchRequest ParseMcpArguments(JsonElement arguments)
     {
@@ -710,7 +848,12 @@ internal sealed record ChartExportBatchResult(
     IReadOnlyList<ChartExportFailureSample> Failures,
     bool FailuresTruncated,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<string>? TypedImages = null);
+    IReadOnlyList<string>? TypedImages = null)
+{
+    public int UnprocessedCount { get; init; }
+    public IReadOnlyList<ChartExportExceptionTarget>? ExceptionTargets { get; init; }
+    public long ResponseBudgetBytes { get; init; } = long.MaxValue;
+}
 
 /// <summary>Thin MCP/CLI adapter delegating batch PNG rendering and manifest writes to Core <see cref="ChartBatchExportService"/>.</summary>
 internal sealed class ChartExportBatchEngine
@@ -953,6 +1096,8 @@ internal sealed class ChartExportBatchEngine
             _drawings is null ? null : new McpDrawingProviderAdapter(_drawings),
             _sanitizer.Sanitize);
 
+        // The caller-owned holder carries the immutable batch snapshot through resolver, loader and gateway reads.
+        using var batchLookupScope = SymbolLookupSnapshotScope.Enter(SymbolLookupSnapshotScope.Current);
         ChartBatchExportResult coreResult;
         try
         {
@@ -963,6 +1108,11 @@ internal sealed class ChartExportBatchEngine
             throw MapCoreException(ex);
         }
 
+        return MapBatchResult(coreResult);
+    }
+
+    private ChartExportBatchResult MapBatchResult(ChartBatchExportResult coreResult)
+    {
         ChartExportFailureSample[] failures = coreResult.Failures
             .Select(f => new ChartExportFailureSample(f.Symbol, f.TimeFrame, MapFailureCode(f), f.Message))
             .ToArray();
@@ -982,7 +1132,12 @@ internal sealed class ChartExportBatchEngine
             Failures: failures,
             FailuresTruncated: coreResult.FailuresTruncated,
             Warnings: coreResult.Warnings,
-            TypedImages: coreResult.TypedImages);
+            TypedImages: coreResult.TypedImages)
+        {
+            UnprocessedCount = coreResult.Cancelled,
+            ExceptionTargets = coreResult.ExceptionTargets,
+            ResponseBudgetBytes = ToolExecutor.GetResponseByteBudget(_limits.MaxResponseBytes, _limits.MaxResponseTokens),
+        };
     }
 
     private void CheckDrawable(RequestedIndicator request, IReadOnlyList<RequestedIndicator> requests, bool isOverlay)
@@ -1080,7 +1235,7 @@ internal sealed class ChartExportBatchEngine
         MinCompactImageHeightPx = limits.MinCompactImageHeightPx,
         CompactChartMaxPixels = limits.CompactChartMaxPixels,
         ChartImageFontFamily = limits.ChartImageFontFamily,
-        TypedReplyBudgetCeilingBytes = Math.Min(limits.MaxResponseBytes, 4L * limits.MaxResponseTokens),
+        TypedReplyBudgetCeilingBytes = ToolExecutor.GetResponseByteBudget(limits.MaxResponseBytes, limits.MaxResponseTokens),
     };
 
     private ToolException MapCoreException(ChartBatchExportException ex)
@@ -1090,7 +1245,7 @@ internal sealed class ChartExportBatchEngine
             ex.Parameter,
             ex.Hint,
             ex.DerivedFrom,
-            ex.MissingReason);
+            ex.MissingReason) { ChartBatchEvidence = ex.BatchEvidence is { } evidence ? MapBatchResult(evidence) : null };
 
     private string MapFailureCode(ChartBatchFailureSample sample)
     {
@@ -1169,12 +1324,17 @@ internal sealed class ChartExportBatchEngine
 
     private sealed class McpSymbolResolverAdapter(SymbolResolver symbols) : IChartBatchSymbolResolver
     {
+        // The adapter belongs to one ChartExportBatchEngine execution. An AsyncLocal scope entered
+        // in GetSnapshotAsync would be restored when the async call returns to the workers' caller.
+        private SymbolLookupSnapshot? _snapshot;
+
         public async Task<IChartBatchSymbolSnapshot> GetSnapshotAsync(CancellationToken cancellationToken)
         {
             try
             {
-                SymbolLookupSnapshot snapshot = await symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
-                return new McpSnapshotAdapter(snapshot, SymbolLookupSnapshotScope.Enter(snapshot));
+                _snapshot = await symbols.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                SymbolLookupSnapshotScope.TryPublish(_snapshot);
+                return new McpSnapshotAdapter(_snapshot);
             }
             catch (ToolException ex)
             {
@@ -1198,6 +1358,7 @@ internal sealed class ChartExportBatchEngine
         {
             try
             {
+                using var scope = SymbolLookupSnapshotScope.Enter(_snapshot);
                 ResolvedSymbol resolved = await symbols.ResolveAsync(rawSymbol, parameterName, allowUnregistered, cancellationToken).ConfigureAwait(false);
                 return new ChartBatchResolvedSymbol(resolved.Symbol, resolved.IsRegistered);
             }
@@ -1210,7 +1371,7 @@ internal sealed class ChartExportBatchEngine
         public string FormatOffListWarning(IReadOnlyList<string> unregisteredSymbols)
             => SymbolResolver.OffListWarning(unregisteredSymbols);
 
-        private sealed class McpSnapshotAdapter(SymbolLookupSnapshot snapshot, IDisposable scope) : IChartBatchSymbolSnapshot
+        private sealed class McpSnapshotAdapter(SymbolLookupSnapshot snapshot) : IChartBatchSymbolSnapshot
         {
             public ChartBatchSymbolClassification Classify(string rawSymbol)
             {
@@ -1218,7 +1379,7 @@ internal sealed class ChartExportBatchEngine
                 return new ChartBatchSymbolClassification(c.CanonicalSymbol, IsAmbiguous: false, c.IsSynthetic);
             }
 
-            public void Dispose() => scope.Dispose();
+            public void Dispose() { }
         }
     }
 

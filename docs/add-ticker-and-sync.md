@@ -79,8 +79,8 @@ Click the "Advanced Sync Settings" header to show or hide sync options:
 | Sync Metadata | Checked | Downloads company and ticker details (such as exchange, website, and financial metrics). |
 | Impute Missing Indicators | Unchecked | Estimates missing financial metadata indicators from available metrics. Enabled only when Sync Metadata is checked. |
 | Auto-Start Sync | Checked | Starts syncing automatically when Sync Progress opens. If unchecked, tickers wait until you click Start Sync. |
-| Re-fetch all historical data | Unchecked | Re-downloads all bars within the Lookback Period instead of fetching only recent missing days. |
-| Full History | Unchecked | Downloads all available historical price data instead of limiting to the Lookback Period. |
+| Re-fetch Lookback Period | Unchecked | Bypasses incremental resume. When Full History is unchecked, fetches from Jan 1 (`current year - Lookback Period`) and replaces stored bars from that cutoff onward. When combined with Full History, fetches maximum history and merges with stored dates (retaining stored-only dates). |
+| Full History (Initial / Re-fetch) | Unchecked | Fetches maximum available history when no stored daily file exists yet or when combined with Re-fetch Lookback Period (merging while retaining stored-only dates). Existing non-empty daily files without Re-fetch Lookback Period still resume incrementally from the day after the latest bar. |
 | Delay Range (s) | 3.0 ~ 5.0 sec | Wait range (3.0 to 60.0 seconds) between consecutive tickers during multi-ticker sync to avoid rate limits. |
 | Delete latest bars | 0 bars | Deletes the specified number of most recent bars (0 to 1000) before downloading fresh data (0 = keep all). Resets to 0 when you close the window. |
 | Lookback Period (years) | 10 years | Number of years of price history to fetch (1 to 50) when Full History is unchecked. |
@@ -237,13 +237,39 @@ Select the User Time Series node, select one or more series (checkboxes or the h
 - "Check File" or "Save" is grayed out: the name must be valid, a file must be chosen, and Open, High, Low, and Close each need a column (Date needs a column or the start date; Volume may stay (none)). Save is also grayed out while the file has a row that cannot be read and "Skip Bad Rows" is off. After a change, both buttons stay grayed out for a moment while a large file is read again.
 - The columns look wrong: change the list above that column; the table and notes update at once.
 - A series does not appear in the Tickers panel: select the User Time Series node; imported series are never listed under All Tickers.
-- Sync skips the series: this is intentional. To change the data, delete the series and import the corrected file.
+- Sync skips the series: this is intentional. To change the data, edit or insert bars in the **History** tab (section 7), or delete the series and import the corrected file.
 - The name is refused: use 1 to 12 ASCII letters, digits, `-` or `.`. A name that already exists as a series is refused.
 - External AI tools (MCP): the daily bars of an imported series can be read with the `allowUnregistered` argument (see the [MCP Server Command Reference](MCP_SERVER_COMMAND_REFERENCE.md)). They are not listed by the ticker tools.
 
 ---
 
-## 7. Next Steps & Related References
+## 7. Inspecting, Editing, Inserting, and Restoring Daily History (History Tab)
+
+To review or manually fix stored Daily (`D1`) OHLCV bars without writing external scripts or modal import files, open **Ticker Dashboard** for any symbol (right-click a row in the **Tickers** panel and open notes/dashboard) and switch to the **History** tab.
+
+### Viewing & Filtering Stored Bars
+
+- **Newest-first grid**: Displays the raw stored Daily (`D1`) rows (`Date`, `Open`, `High`, `Low`, `Close`, `Volume`), preserving missing or non-finite values as stored on disk.
+- **Abnormal bars**: Check **Abnormal bars** in the bottom bar to filter to rows flagged for OHLCV invariant issues (for example `High < Low` or non-positive values), missing/non-finite cells, non-monotonic dates, or duplicate calendar dates.
+
+### Editing Cells & Inserting Rows
+
+1. **Edit existing cells inline**: Click an `Open`, `High`, `Low`, `Close`, or `Volume` cell in the grid and type the replacement value (`Date` is read-only). Untouched cells remain unmodified and keep their exact stored IEEE-754 float32 bit values when saved.
+2. **Insert a new date row**: Use the input row directly below the grid (`yyyy-MM-dd` in `1900-01-01`..`2100-12-31`, `Open`, `High`, `Low`, `Close`, and `Volume`, where an empty `Volume` defaults to `0`), then click **Insert** to add it to the grid (or click **Save** directly while those boxes are filled). If the entered date already exists in the grid, its OHLCV cells are updated in place.
+
+### Saving, Restoring, Regenerating, and Deleting
+
+| Button | Behavior |
+|---|---|
+| **Save** | Saves all modified grid cells and newly inserted rows (plus any pending insert-bar input) atomically to `Data/Daily/{symbol}.parquet`, updates Weekly (`W1`) and Monthly (`MN1`) Parquet files on a best-effort basis, and reconciles quarantine entries. In standard local mode, **Save** writes a pre-save `.sa_undo` backup first. When an external Windows `StockAnalyzer.StorageBroker` service manages the data folder, **Save** launches an elevated UAC confirmation prompt before committing. |
+| **Restore** | If you have unsaved edits in the grid, **Restore** discards those unsaved edits and reloads the stored data. When there are no unsaved edits and a local `.sa_undo` backup exists, **Restore** atomically restores the pre-save Daily, Weekly, and Monthly Parquet files. |
+| **Regenerate** | Rebuilds Weekly (`W1`) and Monthly (`MN1`) Parquet files directly from the stored Daily (`D1`) file after confirmation. Enabled when the stored `D1` snapshot has `0` abnormal rows. |
+| **Sync** | Refreshes a market ticker via the online sync pipeline (disabled for imported `USR-` user series). |
+| **Delete** | When an **unsaved inserted row** is selected, **Delete** removes that pending row from the grid immediately on both market tickers and `USR-` user series without changing disk files. When a **saved row** on a market ticker is selected, **Delete** asks for confirmation and permanently deletes that date and all newer records; saved-row tail deletion remains disabled on imported `USR-` user series to protect owner-imported data. |
+
+---
+
+## 8. Next Steps & Related References
 
 - **Display your first chart**: [10. Installation & Data Pipeline — Quick Start](ReferenceManual/10_installation_and_data_pipeline.md#9-quick-start-displaying-your-first-chart-in-the-gui).
 - **Annotate charts**: [Chart Drawing Tools & Custom Icons Guide](DRAWING_TOOLS_GUIDE.md).

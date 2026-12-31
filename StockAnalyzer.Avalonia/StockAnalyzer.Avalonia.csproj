@@ -122,16 +122,12 @@
     <ProjectReference Include="..\StockAnalyzer.Core\StockAnalyzer.Core.csproj" />
   </ItemGroup>
 
-  <!-- Copy default drawing assets from Assets to solution-level Data\Drawings\ and target output directory after build -->
+  <!-- Copy default drawing assets from Assets to the target output directory after build -->
   <Target Name="CopyDefaultDrawingAssets" AfterTargets="Build">
     <ItemGroup>
       <_DefaultDrawingFiles Include="$(MSBuildProjectDirectory)\Assets\Icons\Drawings\**\*.*" />
     </ItemGroup>
-    <!-- Copy to solution-level Data\Drawings for IDE/development runtime discovery -->
-    <Copy SourceFiles="@(_DefaultDrawingFiles)"
-          DestinationFolder="$(MSBuildProjectDirectory)\..\Data\Drawings\%(RecursiveDir)"
-          SkipUnchangedFiles="true" />
-    <!-- Also copy to target output directory Data\Drawings for standalone execution -->
+    <!-- Copy to target output directory Data\Drawings for standalone execution -->
     <Copy SourceFiles="@(_DefaultDrawingFiles)"
           DestinationFolder="$(TargetDir)Data\Drawings\%(RecursiveDir)"
           SkipUnchangedFiles="true"

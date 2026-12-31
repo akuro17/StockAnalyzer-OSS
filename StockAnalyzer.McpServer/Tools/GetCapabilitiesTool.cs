@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Execution;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.ReinforcementLearning;
@@ -28,6 +30,7 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     private readonly SandboxedExecutionSettings? _execution;
     private readonly bool _compactDefaults;
     private readonly McpLimitsSnapshot? _limitSnapshot;
+    private readonly IOptions<CrossTickerAlignmentSettings>? _crossTickerAlignment;
     private readonly Func<McpExecutionContractSnapshot>? _executionContractSource;
 
     /// <param name="execution">The settings of the execution tools when <c>--enable-execution</c> is given; null when they are not offered.</param>
@@ -43,7 +46,14 @@ internal sealed class GetCapabilitiesTool : IMcpTool
     }
 
     internal GetCapabilitiesTool(IndicatorCatalog catalog, ScreenerCatalog screenerCatalog, SandboxedExecutionSettings? execution, bool compactDefaults, McpLimitsSnapshot? limitSnapshot, Func<McpExecutionContractSnapshot>? executionContractSource)
+        : this(catalog, screenerCatalog, execution, compactDefaults, limitSnapshot, executionContractSource, null)
     {
+    }
+
+    internal GetCapabilitiesTool(IndicatorCatalog catalog, ScreenerCatalog screenerCatalog, SandboxedExecutionSettings? execution, bool compactDefaults,
+        McpLimitsSnapshot? limitSnapshot, Func<McpExecutionContractSnapshot>? executionContractSource, IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment)
+    {
+        _crossTickerAlignment = crossTickerAlignment;
         _catalog = catalog;
         _screenerCatalog = screenerCatalog;
         _execution = execution;
@@ -123,6 +133,9 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             .StringArray("unitUndefined", "Indicators with undefined output unit.", required: true)
             .NestedObject("backtestOptimization", "Backtest optimization settings.", backtestOptSchema, required: true)
             .FreeObject("limits", "Opt-in numeric configuration limits keyed by setting name.")
+            .NestedObject("crossTickerAlignment", "Alignment in this host.", ToolSchema.Object()
+                .Integer("maxGapBars", "Maximum consecutive unmatched primary bars.", required: true,
+                    minimum: CrossTickerAlignmentSettings.MinMaxGapBars, maximum: CrossTickerAlignmentSettings.MaxMaxGapBars))
             .FreeObject("executionContracts", McpExecutionContractSnapshot.SchemaDescription)
             .NestedObject(McpExecutionContractSnapshot.V2Property, "Opt-in typed execution contracts.",
                 McpExecutionContractSnapshot.BuildTypedSchema())
@@ -266,6 +279,9 @@ internal sealed class GetCapabilitiesTool : IMcpTool
             if (includeLimits)
             {
                 (_limitSnapshot ?? throw new InvalidOperationException("The host did not supply validated limits.")).WriteJson(writer);
+                writer.WriteStartObject("crossTickerAlignment");
+                writer.WriteNumber("maxGapBars", CrossTickerAlignmentSettings.Resolve(_crossTickerAlignment));
+                writer.WriteEndObject();
             }
             if (includeExecution)
             {

@@ -29,6 +29,8 @@ public sealed class ResolvedLimitsCapabilityTests
         using JsonDocument result = await InvokeAsync(runtime, JsonSerializer.Serialize(new { includeIndicators = false, includeLimits, includeExecutionContracts }));
         JsonElement body = McpTestSupport.Structured(result);
         Assert.Equal(includeLimits, body.TryGetProperty("limits", out JsonElement limits));
+        Assert.Equal(includeLimits, body.TryGetProperty("crossTickerAlignment", out JsonElement alignment));
+        if (includeLimits) Assert.Equal("""{"maxGapBars":30}""", alignment.GetRawText());
         Assert.Equal(includeExecutionContracts, body.TryGetProperty("executionContracts", out JsonElement contracts));
         if (includeLimits) Assert.Equal(McpTestSupport.Structured(legacy).GetProperty("limits").GetRawText(), limits.GetRawText());
         if (includeExecutionContracts)
@@ -82,6 +84,7 @@ public sealed class ResolvedLimitsCapabilityTests
         using JsonDocument explicitNull = await InvokeAsync(runtime, """{"includeIndicators":false,"includeLimits":null}""");
         JsonElement legacy = McpTestSupport.Structured(omitted);
         Assert.False(legacy.TryGetProperty("limits", out _));
+        Assert.False(legacy.TryGetProperty("crossTickerAlignment", out _));
         Assert.Equal(legacy.GetRawText(), McpTestSupport.Structured(explicitFalse).GetRawText());
         Assert.Equal(legacy.GetRawText(), McpTestSupport.Structured(explicitNull).GetRawText());
 
@@ -293,6 +296,48 @@ public sealed class ResolvedLimitsCapabilityTests
         InvalidOperationException failure = Assert.Throws<InvalidOperationException>(
             () => McpServerComposition.Create(configuration, new LogSink(new StringWriter())));
         Assert.Contains("AiIntegration:MaxScreenerSymbols", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HostAlignmentSettingsAffectOnlyTheOptInSibling()
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(3, "AAPL");
+        var values = McpTestSupport.DataTreeConfiguration(fixture);
+        using var standard = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new LogSink(TextWriter.Null));
+        values["CrossTickerAlignment:MaxGapBars"] = "1";
+        using var configured = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new LogSink(TextWriter.Null));
+        await standard.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        await configured.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var omitted = await InvokeAsync(standard, """{"includeIndicators":false}""");
+        foreach (string args in new[] { """{"includeIndicators":false}""", """{"includeIndicators":false,"includeLimits":false}""" })
+        {
+            using var same = await InvokeAsync(configured, args);
+            Assert.Equal(omitted.RootElement.GetRawText(), same.RootElement.GetRawText());
+        }
+        const string requested = """{"includeIndicators":false,"includeLimits":true}""";
+        using var a = await InvokeAsync(standard, requested);
+        using var b = await InvokeAsync(configured, requested);
+        var first = McpTestSupport.Structured(a);
+        var second = McpTestSupport.Structured(b);
+        Assert.Equal("""{"maxGapBars":30}""", first.GetProperty("crossTickerAlignment").GetRawText());
+        Assert.Equal("""{"maxGapBars":1}""", second.GetProperty("crossTickerAlignment").GetRawText());
+        Assert.Equal(first.GetProperty("limits").GetRawText(), second.GetProperty("limits").GetRawText());
+    }
+
+    [Fact]
+    public async Task FullDetailedCatalogWithOptInAlignmentStaysWithinTheConfiguredResponseBudget()
+    {
+        using var fixture = ReadOnlyDataTreeFixture.Create(3, "AAPL");
+        using var runtime = McpServerComposition.Create(
+            new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(fixture)).Build(),
+            new LogSink(TextWriter.Null));
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var response = await InvokeAsync(runtime, """{"includeDetails":true,"includeLimits":true}""");
+        var body = McpTestSupport.Structured(response);
+        Assert.Equal(30, body.GetProperty("crossTickerAlignment").GetProperty("maxGapBars").GetInt32());
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(response.RootElement.GetRawText()) < new McpLimits().MaxResponseBytes);
     }
 
     private static async Task<JsonDocument> InvokeAsync(McpServerRuntime runtime, string args)

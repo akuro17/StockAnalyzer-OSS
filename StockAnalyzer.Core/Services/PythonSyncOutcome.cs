@@ -34,6 +34,7 @@ public sealed class PythonSyncOutcomeException : Exception
 {
     public PythonSyncOutcomeException(string message, Exception? inner = null) : base(message, inner) { }
     public PythonSyncReceipt? Receipt { get; internal set; }
+    public OhlcQuarantineEntry? QuarantinedEntry { get; internal set; }
 }
 
 public enum PythonSyncSymbolState

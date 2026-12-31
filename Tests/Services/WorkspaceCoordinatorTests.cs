@@ -684,6 +684,235 @@ public class WorkspaceCoordinatorTests : IDisposable
         Assert.False(_coordinator.IsAutoSaveLocked);
     }
 
+    // ---- M02: paired Empty/Unreadable fixtures, synchronous lock before preservation, single preserve, commit admission ----
+
+    [Theory]
+    [InlineData(new byte[0])]
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF })]
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF, (byte)' ', (byte)'\n', (byte)'\t' })]
+    public async Task Startup_EmptyOrBomWhitespace_IsEmpty_DefaultLayoutAndTabs_PreservesStorageReadOnly(byte[] bytes)
+    {
+        foreach (bool readOnly in new[] { false, true })
+        {
+            var state = readOnly ? TestDataStorageState.ReadOnlyState() : TestDataStorageState.WritableState();
+            var store = new LayoutStateStore();
+            var vm = new MockLayoutTarget();
+            var coordinator = CoordinatorWithState(state, store, vm);
+            await File.WriteAllBytesAsync(_testWorkspacePath, bytes);
+
+            await coordinator.InitializeWorkspaceAsync();
+
+            Assert.Equal(1, vm.InitializeDefaultPanelTabsCallCount);
+            Assert.Null(store.RestoreIssue);
+            Assert.Empty(PreservedCopies());
+            Assert.Equal(readOnly ? AutoSaveLock.StorageReadOnly : AutoSaveLock.None, store.AutoSaveLock);
+        }
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{\"Name\":\"trunc")]
+    public async Task Startup_JsonNullOrTruncated_IsUnreadable_AndLocksAndPreserves(string content)
+    {
+        var vm = new MockLayoutTarget();
+        _coordinator.Bind(vm);
+        await File.WriteAllTextAsync(_testWorkspacePath, content);
+        var original = await File.ReadAllBytesAsync(_testWorkspacePath);
+
+        await _coordinator.InitializeWorkspaceAsync();
+
+        Assert.True(_coordinator.IsAutoSaveLocked);
+        Assert.Equal(WorkspaceRestoreIssueKind.PartialRestore, _stateStore.RestoreIssue!.Kind);
+        Assert.Single(PreservedCopies());
+        await AssertEveryDefaultSavePathLeavesTheFileAlone(original);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Stage2Exception_LocksSynchronouslyBeforePreservation_PreservesOnceEvenWhenThrowingOrCancelled_AndRejectsQueuedSaves(
+        bool readOnly,
+        bool cancelPreserver)
+    {
+        var state = readOnly ? TestDataStorageState.ReadOnlyState() : TestDataStorageState.WritableState();
+        var store = new LayoutStateStore();
+        var vm = new MockLayoutTarget { ApplyPanelTabsFailure = new InvalidOperationException("stage 2 boom") };
+        await _serializationService.SaveAsync(new WorkspaceSettings { SelectedTicker = "AAPL", LeftPanelWidth = 321 }, _testWorkspacePath);
+        var original = await File.ReadAllBytesAsync(_testWorkspacePath);
+
+        int preserveCalls = 0;
+        bool lockedWhenPreserverEntered = false;
+        AutoSaveLock lockWhenPreserverEntered = AutoSaveLock.None;
+
+        var coordinator = new WorkspaceCoordinator(
+            store,
+            _serializationService,
+            _watchlistManager,
+            _options,
+            new YieldingTestDispatcher(),
+            NullLogger<WorkspaceCoordinator>.Instance,
+            dataStorageState: state)
+        {
+            PreserveOverride = _ =>
+            {
+                preserveCalls++;
+                lockedWhenPreserverEntered = store.AutoSaveLock != AutoSaveLock.None;
+                lockWhenPreserverEntered = store.AutoSaveLock;
+                if (cancelPreserver)
+                {
+                    throw new OperationCanceledException("cancelled during preserve");
+                }
+                throw new InvalidOperationException("preserver threw");
+            }
+        };
+        coordinator.Bind(vm);
+
+        await coordinator.InitializeWorkspaceAsync();
+
+        Assert.True(lockedWhenPreserverEntered);
+        Assert.Equal(readOnly ? AutoSaveLock.StorageReadOnly : AutoSaveLock.RestoreAnomaly, lockWhenPreserverEntered);
+        Assert.Equal(1, preserveCalls);
+        Assert.Equal(readOnly ? AutoSaveLock.StorageReadOnly : AutoSaveLock.RestoreAnomaly, store.AutoSaveLock);
+        Assert.Equal(WorkspaceRestoreIssueKind.RestoreFailed, store.RestoreIssue!.Kind);
+        Assert.Null(store.RestoreIssue.PreservedCopyPath);
+        Assert.Equal(200, vm.LeftPanelWidth); // fallback default layout applied
+        Assert.Equal(WorkspaceLifecycleState.Ready, store.LifecycleState);
+
+        await coordinator.SaveActiveWorkspaceAsync();
+        coordinator.ForceSaveSync(new WorkspaceSettings { Name = "FROM-SHUTDOWN" });
+        Assert.Equal(original, await File.ReadAllBytesAsync(_testWorkspacePath));
+    }
+
+    [Fact]
+    public async Task Stage2Exception_WhenFallbackAlsoFails_RemainsBlockedAndPreservesOnlyOnce()
+    {
+        var store = new LayoutStateStore();
+        var vm = new MockLayoutTarget { ApplyPanelTabsFailure = new InvalidOperationException("stage 2 boom") };
+        await _serializationService.SaveAsync(new WorkspaceSettings { SelectedTicker = "AAPL", LeftPanelWidth = 321 }, _testWorkspacePath);
+        var original = await File.ReadAllBytesAsync(_testWorkspacePath);
+
+        int preserveCalls = 0;
+        var dispatcher = new FailingOnNthPostAsyncDispatcher(failOnCall: 2); // 1st PostAsync = RestoreAll, 2nd = fallback
+        var coordinator = new WorkspaceCoordinator(
+            store,
+            _serializationService,
+            _watchlistManager,
+            _options,
+            dispatcher,
+            NullLogger<WorkspaceCoordinator>.Instance)
+        {
+            PreserveOverride = _ => { preserveCalls++; return null; }
+        };
+        coordinator.Bind(vm);
+
+        await coordinator.InitializeWorkspaceAsync();
+
+        Assert.Equal(1, preserveCalls);
+        Assert.Equal(AutoSaveLock.RestoreAnomaly, store.AutoSaveLock);
+        Assert.Equal(WorkspaceLifecycleState.Ready, store.LifecycleState);
+        await coordinator.SaveActiveWorkspaceAsync();
+        Assert.Equal(original, await File.ReadAllBytesAsync(_testWorkspacePath));
+    }
+
+    [Fact]
+    public async Task InFlightDefaultSave_LockedBeforeCaptureFinishes_IsRejectedAtCommitAdmission()
+    {
+        var store = new LayoutStateStore();
+        store.LifecycleState = WorkspaceLifecycleState.LoadingWorkspace;
+        store.LifecycleState = WorkspaceLifecycleState.Ready;
+        var original = await WriteOriginalAsync();
+
+        var captureStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCapture = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatcher = new GatedPostAsyncDispatcher(captureStarted, releaseCapture);
+
+        var coordinator = new WorkspaceCoordinator(
+            store,
+            _serializationService,
+            _watchlistManager,
+            _options,
+            dispatcher,
+            NullLogger<WorkspaceCoordinator>.Instance);
+        coordinator.Bind(new MockLayoutTarget { LeftPanelWidth = 777 });
+
+        Task inFlightAutoSave = coordinator.SaveActiveWorkspaceAsync();
+        await captureStarted.Task;
+
+        store.EngageAutoSaveLock(Issue());
+        releaseCapture.SetResult();
+        await inFlightAutoSave;
+
+        Assert.Equal(original, await File.ReadAllBytesAsync(_testWorkspacePath));
+    }
+
+    private WorkspaceCoordinator CoordinatorWithState(IDataStorageState state, LayoutStateStore store, MockLayoutTarget target)
+    {
+        var coordinator = new WorkspaceCoordinator(
+            store,
+            _serializationService,
+            _watchlistManager,
+            _options,
+            new YieldingTestDispatcher(),
+            NullLogger<WorkspaceCoordinator>.Instance,
+            dataStorageState: state);
+        coordinator.Bind(target);
+        return coordinator;
+    }
+
+    private sealed class FailingOnNthPostAsyncDispatcher : StockAnalyzer.Core.Services.IDispatcherService
+    {
+        private readonly int _failOnCall;
+        private int _calls;
+
+        public FailingOnNthPostAsyncDispatcher(int failOnCall) => _failOnCall = failOnCall;
+        public void Post(Action action) => action();
+        public void Post<T>(Action<T> action, T state) => action(state);
+        public Task PostAsync(Func<Task> action) => PostCoreAsync(() => action());
+        public Task PostAsync<TState>(Func<TState, Task> action, TState state) => PostCoreAsync(() => action(state));
+        public bool CheckAccess() => true;
+        public void VerifyAccess() { }
+
+        private async Task PostCoreAsync(Func<Task> action)
+        {
+            if (Interlocked.Increment(ref _calls) == _failOnCall)
+            {
+                throw new InvalidOperationException("fallback failed");
+            }
+            await action();
+        }
+    }
+
+    private sealed class GatedPostAsyncDispatcher : StockAnalyzer.Core.Services.IDispatcherService
+    {
+        private readonly TaskCompletionSource _started;
+        private readonly TaskCompletionSource _release;
+
+        public GatedPostAsyncDispatcher(TaskCompletionSource started, TaskCompletionSource release)
+        {
+            _started = started;
+            _release = release;
+        }
+
+        public void Post(Action action) => action();
+        public void Post<T>(Action<T> action, T state) => action(state);
+        public async Task PostAsync(Func<Task> action)
+        {
+            _started.TrySetResult();
+            await _release.Task;
+            await action();
+        }
+        public async Task PostAsync<TState>(Func<TState, Task> action, TState state)
+        {
+            _started.TrySetResult();
+            await _release.Task;
+            await action(state);
+        }
+        public bool CheckAccess() => true;
+        public void VerifyAccess() { }
+    }
+
     [Fact]
     public async Task ManualLoad_WithLostIndicator_LocksWithoutCopyAndKeepsTheWarnings()
     {

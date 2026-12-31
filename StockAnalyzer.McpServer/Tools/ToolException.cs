@@ -36,4 +36,7 @@ internal sealed class ToolException : Exception
     public string? MissingReason { get; }
 
     public PortfolioFailureDetail? PortfolioFailure { get; }
+
+    /// <summary>Present only for a chart run that finished its workers but could not publish its manifest.</summary>
+    public ChartExportBatchResult? ChartBatchEvidence { get; init; }
 }

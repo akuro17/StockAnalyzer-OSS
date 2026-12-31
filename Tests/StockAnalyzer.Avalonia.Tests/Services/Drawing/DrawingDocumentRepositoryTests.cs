@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Drawing.Serialization;
@@ -444,4 +447,72 @@ public class DrawingDocumentRepositoryTests : IClassFixture<IsolatedUiDataRootFi
         Assert.Equal("Custom Support Layer", loadedLayer.Name);
     }
 
+    [Fact]
+    public async Task Lk01_DrawingDocumentRepository_UsesSerializedPathGateWithoutLeakAcross1000Keys_AndHandlesCancel()
+    {
+        FieldInfo[] privateLockDicts = typeof(DrawingDocumentRepository)
+            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            .Where(f => f.FieldType.Name.Contains("Dictionary", StringComparison.Ordinal)
+                        && f.FieldType.GenericTypeArguments.Any(a => a == typeof(SemaphoreSlim)))
+            .ToArray();
+        Assert.Empty(privateLockDicts);
+
+        string drawingsDir = PathDiscovery.ResolveDataPath(null, "Data/Drawings");
+        for (int i = 0; i < 1000; i++)
+        {
+            var k = new DrawingDocumentKey($"ZZLK01_{i:D4}", TimeframeType.Daily);
+            var emptyDoc = new DrawingDocumentState(DrawingDocumentState.CurrentSchemaVersion, k, 1, Array.Empty<DrawingContextState>());
+            DrawingSaveResult res = await _repository.SaveDocumentAsync(emptyDoc);
+            Assert.True(res.IsSuccess);
+        }
+
+        Assert.Equal(0, SerializedPathGate.CountTrackedUnder(drawingsDir));
+
+        var blockedKey = new DrawingDocumentKey(TestTicker + "_CANCEL", TimeframeType.Daily);
+        Assert.True(new ChartDrawingRepository().TryResolveDocumentPath(blockedKey.Ticker, blockedKey.Timeframe, out string blockedPath));
+        var holder = await SerializedPathGate.AcquireAsync(blockedPath);
+        try
+        {
+            using var cts = new CancellationTokenSource(40);
+            var doc = new DrawingDocumentState(DrawingDocumentState.CurrentSchemaVersion, blockedKey, 1, Array.Empty<DrawingContextState>());
+            DrawingSaveResult cancelled = await _repository.SaveDocumentAsync(doc, cts.Token);
+            Assert.Equal(DrawingSaveStatus.Cancelled, cancelled.Status);
+        }
+        finally
+        {
+            holder.Dispose();
+        }
+        Assert.Equal(0, SerializedPathGate.CountTrackedUnder(drawingsDir));
+    }
+
+    [Fact]
+    public async Task Lk02_CompetingRevisionsUnderContention_PreserveLatestCommittedRevision_AndRejectStale()
+    {
+        var key = new DrawingDocumentKey(TestTicker + "_COMPETE", TimeframeType.Daily);
+        string drawingsDir = PathDiscovery.ResolveDataPath(null, "Data/Drawings");
+        string path = Path.Combine(drawingsDir, $"{key.Ticker}.{key.Timeframe}.json");
+        _createdFiles.Add(path);
+
+        var layer = new DrawingLayerRecord(Guid.NewGuid(), "Custom", PanelKey.Main, true, false, null);
+        var rev2 = new DrawingDocumentState(
+            DrawingDocumentState.CurrentSchemaVersion,
+            key,
+            revision: 2,
+            new[] { new DrawingContextState("Standard", new[] { layer }, null) });
+        var staleRev1 = new DrawingDocumentState(
+            DrawingDocumentState.CurrentSchemaVersion,
+            key,
+            revision: 1,
+            new[] { new DrawingContextState("Standard", new[] { layer }, null) });
+
+        Assert.True((await _repository.SaveDocumentAsync(rev2)).IsSuccess);
+
+        DrawingSaveResult staleResult = await _repository.SaveDocumentAsync(staleRev1);
+        Assert.False(staleResult.IsSuccess);
+        Assert.Equal(DrawingSaveStatus.IoFailure, staleResult.Status);
+
+        DrawingLoadResult reloaded = await _repository.LoadDocumentAsync(key);
+        Assert.True(reloaded.IsSuccess);
+        Assert.Equal(2, reloaded.Document!.Value.Revision);
+    }
 }

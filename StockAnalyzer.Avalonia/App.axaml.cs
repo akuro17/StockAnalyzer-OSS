@@ -144,6 +144,9 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                     StockAnalyzer.Avalonia.ViewModels.Watchlist.WatchlistItemViewModel.DispatcherService = Services.GetRequiredService<StockAnalyzer.Core.Services.IDispatcherService>();
                     StockAnalyzer.Core.Services.UserStrategyMetadataRepository.MarketDataProvider =
                         Services.GetRequiredService<StockAnalyzer.Core.Services.IMarketDataProvider>() as StockAnalyzer.Core.Services.ParquetMarketDataProvider;
+                    StockAnalyzer.Core.Services.UserStrategyMetadataRepository.Logger =
+                        Microsoft.Extensions.Logging.LoggerFactoryExtensions.CreateLogger<StockAnalyzer.Core.Services.UserStrategyMetadataRepository>(
+                            Services.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>());
 
                     // Configure Python setup decision hook
                     var pythonService = Services.GetRequiredService<StockAnalyzer.Core.Services.IPythonService>();

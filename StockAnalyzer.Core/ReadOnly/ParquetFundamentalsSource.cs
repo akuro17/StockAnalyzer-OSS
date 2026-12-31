@@ -30,13 +30,15 @@ public sealed class ParquetFundamentalsSource : IReadOnlyFundamentalsSource
     private readonly DuckDBConnectionManager? _dbManager;
     private readonly ILogger<ParquetFundamentalsSource> _logger;
     private readonly BoundedLruCache<ParquetFileCacheKey, IReadOnlyList<FiledFact>> _cache;
+    private readonly IDatasetGenerationVerifier? _generationVerifier;
 
     public ParquetFundamentalsSource(
         IOptions<MarketDataSettings> settings,
         IReadOnlyParquetConnectionPool? readPool = null,
         DuckDBConnectionManager? dbManager = null,
         ILogger<ParquetFundamentalsSource>? logger = null,
-        int cacheCapacity = DefaultCacheCapacity)
+        int cacheCapacity = DefaultCacheCapacity,
+        IDatasetGenerationVerifier? generationVerifier = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         if (readPool is null && dbManager is null)
@@ -49,7 +51,13 @@ public sealed class ParquetFundamentalsSource : IReadOnlyFundamentalsSource
         _dbManager = dbManager;
         _logger = logger ?? NullLogger<ParquetFundamentalsSource>.Instance;
         _cache = new BoundedLruCache<ParquetFileCacheKey, IReadOnlyList<FiledFact>>(cacheCapacity, ParquetFileCacheKeyComparer.Instance);
+        _generationVerifier = generationVerifier;
     }
+
+    internal int CacheCount => _cache.Count;
+
+    internal void SeedEntryForTest(string filePath, long length, long lastWriteTimeUtcTicks, IReadOnlyList<FiledFact> facts, string? generationId = null)
+        => _cache.TryAdd(new ParquetFileCacheKey(Path.GetFullPath(filePath), length, lastWriteTimeUtcTicks, generationId), facts);
 
     public async Task<FundamentalsReadResult> LoadFactsAsync(string canonicalSymbol, CancellationToken cancellationToken = default)
     {
@@ -77,8 +85,13 @@ public sealed class ParquetFundamentalsSource : IReadOnlyFundamentalsSource
             return FundamentalsReadResult.Missing;
         }
 
-        var cacheKey = new ParquetFileCacheKey(Path.GetFullPath(filePath), info.Length, info.LastWriteTimeUtc.Ticks);
-        if (_cache.TryGet(cacheKey, out var cached))
+        string datasetIdentity = DatasetGenerationIdentity.Fundamentals(canonical);
+        DatasetGenerationEvidence? evidenceBefore = null;
+        bool cacheAllowed = _generationVerifier is null
+            || DatasetGenerationIdentity.TryVerify(_generationVerifier, datasetIdentity, out evidenceBefore);
+
+        var cacheKey = new ParquetFileCacheKey(Path.GetFullPath(filePath), info.Length, info.LastWriteTimeUtc.Ticks, evidenceBefore?.GenerationId);
+        if (cacheAllowed && _cache.TryGet(cacheKey, out var cached))
         {
             return new FundamentalsReadResult(FundamentalsReadStatus.Read, cached);
         }
@@ -95,7 +108,14 @@ public sealed class ParquetFundamentalsSource : IReadOnlyFundamentalsSource
                 (conn, ct) => ReadFactsAsync(conn, filePath, ct),
                 cancellationToken).ConfigureAwait(false);
 
-            _cache.TryAdd(cacheKey, facts);
+            if (cacheAllowed
+                && (_generationVerifier is null
+                    || (evidenceBefore is not null
+                        && DatasetGenerationIdentity.TryVerify(_generationVerifier, datasetIdentity, out DatasetGenerationEvidence? evidenceAfter)
+                        && string.Equals(evidenceAfter.GenerationId, evidenceBefore.GenerationId, StringComparison.Ordinal))))
+            {
+                _cache.TryAdd(cacheKey, facts);
+            }
             return new FundamentalsReadResult(FundamentalsReadStatus.Read, facts);
         }
         catch (OperationCanceledException)

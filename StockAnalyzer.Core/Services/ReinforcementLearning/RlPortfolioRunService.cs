@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Execution;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.ReinforcementLearning;
 using StockAnalyzer.Core.Models.Settings;
@@ -80,6 +81,7 @@ public sealed class RlPortfolioService : IRlPortfolioService
     private readonly RlLocalSourceFolders? _sourceFolders;
     private readonly TrainingResourceLimits _limits;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    internal IExecutionAdmissionGate? ExecutionAdmissionGate { get; init; }
 
     /// <summary>Validates the settings against the frozen resource limits at construction: a hard-limit violation stops the application start instead of a later run.</summary>
     /// <param name="sourceFolders">The folders the panel is read from (preflight, start suggestion, capture); null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
@@ -165,7 +167,10 @@ public sealed class RlPortfolioService : IRlPortfolioService
         string panelDirectory = request.PanelId is { } stored ? panelLookupStore.ExistingPanelDirectory(stored)
             : (await RlPanelSnapshotFactory.PrepareAsync(request.Symbols, request.Start, request.EndExclusive,
                 outputStore.PanelDirectory(Guid.NewGuid()), _limits, settings, request.SymbolHoldout, request.Mode, plan, cancellationToken, _sourceFolders).ConfigureAwait(false)).Directory;
-        var runner = new RlPortfolioTrainingRunner(_gate, outputDataRoot, isTemp ? configuredDataRoot : null);
+        var runner = new RlPortfolioTrainingRunner(_gate, outputDataRoot, isTemp ? configuredDataRoot : null)
+        {
+            ExecutionAdmissionGate = ExecutionAdmissionGate,
+        };
         try
         {
             return await runner.RunAsync(new RlPortfolioTrainingRequest(panelDirectory, request.Costs, settings, request.SmokeOnly, null, request.Mode, plan, request.Transfer),

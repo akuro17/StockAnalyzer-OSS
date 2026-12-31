@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Polly;
+using StockAnalyzer.Core.Execution;
 using StockAnalyzer.Core.Models.ReinforcementLearning;
 using StockAnalyzer.Core.Models.Training;
 
@@ -37,8 +38,10 @@ internal static class RlWorkerProcess
     /// <param name="beforeStart">Runs after the cancellation check and immediately before the process starts (strict identity verification).</param>
     /// <param name="started">Receives the process id immediately after a successful start.</param>
     public static async Task RunAsync(string relativeScript, string configPath, string directory, TrainingResourceLimits limits,
-        RlWorkerRequestHandler? handler, CancellationToken ct, Action? beforeStart = null, Action<int>? started = null)
+        RlWorkerRequestHandler? handler, CancellationToken ct, Action? beforeStart = null, Action<int>? started = null,
+        IExecutionAdmissionGate? admissionGate = null, ExecutionOperationKind operationKind = ExecutionOperationKind.Unclassified)
     {
+        using ExecutionAdmissionLease? lease = admissionGate?.AdmitSubprocess(operationKind, Path.GetFileName(directory));
         var (script, pythonRoot, python) = ResolveInterpreter(relativeScript);
         if (!File.Exists(python)) throw new FileNotFoundException("Managed RL virtual environment is unavailable.", python);
         var start = new ProcessStartInfo(python)
@@ -54,15 +57,28 @@ internal static class RlWorkerProcess
             StandardInputEncoding = new UTF8Encoding(false, true),
         };
         start.ArgumentList.Add("-u"); start.ArgumentList.Add(script); start.ArgumentList.Add("--config"); start.ArgumentList.Add(configPath);
-        start.Environment[PythonChildEnvironment.IoEncodingVariable] = PythonChildEnvironment.IoEncodingValue;
-        start.Environment[PythonChildEnvironment.NoBytecodeVariable] = PythonChildEnvironment.NoBytecodeValue;
-        TrainingResourceGuard.ApplyToChild(start, limits);
-        await PumpAsync(start, Path.Combine(directory, Path.GetFileNameWithoutExtension(script) + ".stderr.log"), handler, beforeStart, started, ct).ConfigureAwait(false);
+        TrainingResourceLimits effectiveLimits = lease is not null
+            ? limits with { MaxRunDurationSeconds = Math.Min(limits.MaxRunDurationSeconds, lease.Cap.WallClockSeconds) }
+            : limits;
+        if (lease is not null)
+        {
+            ChildEnvironmentAllowlist.Apply(start, directory, operationKind, python, resourceLimits: effectiveLimits);
+        }
+        else
+        {
+            start.Environment[PythonChildEnvironment.IoEncodingVariable] = PythonChildEnvironment.IoEncodingValue;
+            start.Environment[PythonChildEnvironment.NoBytecodeVariable] = PythonChildEnvironment.NoBytecodeValue;
+        }
+        TrainingResourceGuard.ApplyToChild(start, effectiveLimits);
+        using var wallClockCts = lease is not null ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
+        wallClockCts?.CancelAfter(TimeSpan.FromSeconds(lease!.Cap.WallClockSeconds));
+        CancellationToken effectiveCt = wallClockCts?.Token ?? ct;
+        await PumpAsync(start, Path.Combine(directory, Path.GetFileNameWithoutExtension(script) + ".stderr.log"), handler, beforeStart, started, effectiveCt, lease?.JobObject).ConfigureAwait(false);
     }
 
     /// <summary>Starts <paramref name="start"/> and serves it until it exits; the seam for tests with an arbitrary interpreter and script.</summary>
     internal static async Task PumpAsync(ProcessStartInfo start, string stderrPath, RlWorkerRequestHandler? handler,
-        Action? beforeStart, Action<int>? started, CancellationToken ct)
+        Action? beforeStart, Action<int>? started, CancellationToken ct, ExecutionJobObjectHandle? enforcedJob = null)
     {
         using var process = new Process { StartInfo = start };
         using var stderr = new StreamWriter(stderrPath, false, TrainingConfigJson.Utf8NoBom);
@@ -71,7 +87,11 @@ internal static class RlWorkerProcess
         beforeStart?.Invoke();
         if (!process.Start()) throw new InvalidOperationException("RL interpreter did not start.");
         started?.Invoke(process.Id);
-        using var jobObject = WindowsJobObject.TryAssign(process);
+        using var jobObject = enforcedJob is null ? WindowsJobObject.TryAssign(process) : null;
+        if (enforcedJob is not null)
+        {
+            ExecutionJobObjectEnforcer.AssignOrTerminateTree(enforcedJob, process);
+        }
         var diagnostics = DrainDiagnosticsAsync(process.StandardError, stderr, ct);
         try
         {

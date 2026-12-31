@@ -86,6 +86,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private bool _workspaceInfoHudInitialized;
     private readonly IMessenger _messenger;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
+    private long _ownedLoadSequence;
     private CancellationTokenSource? _loadCts; // Cancellation for timeframe switching
     private CancellationTokenSource? _chartUpdateCts;
     private int _chartUpdateId = 0;
@@ -570,10 +571,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             }
         }
 
-        if (CanLoadData())
-        {
-            _ = LoadDataCommand.ExecuteAsync(null);
-        }
+        _ = LoadDataCommand.ExecuteAsync(null);
     }
 
     // Zero-Allocation collections for ComboBoxes
@@ -4588,6 +4586,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             return;
         }
 
+        long ownedLoadSequence = Interlocked.Increment(ref _ownedLoadSequence);
+        bool isLoadingClearedByPostedPublish = false;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -4605,7 +4605,21 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 return;
             }
 
-            IsLoading = true;
+            if (_dispatcherService is { } entryDispatcher && !entryDispatcher.CheckAccess())
+            {
+                entryDispatcher.Post(static state =>
+                {
+                    var (vm, sequence) = state;
+                    if (!vm._isDisposed && Volatile.Read(ref vm._ownedLoadSequence) == sequence)
+                    {
+                        vm.IsLoading = true;
+                    }
+                }, (this, ownedLoadSequence));
+            }
+            else
+            {
+                IsLoading = true;
+            }
 
             Core.Services.SymbolLookupSnapshot? lookupSnapshot = null;
             if (_marketDataProvider != null)
@@ -4751,7 +4765,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             {
                 try
                 {
-                    Core.Services.OhlcQuarantineStatus qStatus = await _quarantineStore.EvaluateSymbolAsync(sourceSymbol, token).ConfigureAwait(false);
+                    Core.Services.OhlcQuarantineStatus qStatus = await _quarantineStore.EvaluateSymbolAsync(sourceSymbol, token);
                     if (qStatus.IsQuarantined && qStatus.Entry is { } entry)
                     {
                         string qTemplate = Services.LocalizationManager.Instance["Chart_OhlcQuarantineWarning_Format"]
@@ -4790,8 +4804,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             var dispatcher = _dispatcherService;
             var predictionSymbol = sourceSymbol;
             var predictionTimeframe = sourceTimeframe;
-            dispatcher.Post<(ChartViewModel vm, CoreCandleData[] candles, CoreCandleData[]? extendedCandles, int extraLookback,
-                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, DateTime? cutoff, string? ohlcWarning, CancellationToken token)>(static (state) =>
+            var publishState = (vm: this, candles: renderedCandles, extendedCandles: extendedCandlesForCalc, extraLookback: actualExtraLookback,
+                symbol: predictionSymbol, timeframe: predictionTimeframe, loadedFrame: tf, provider: sourceProvider,
+                cutoff: batch?.LastSourceDailyTimestamp, ohlcWarningText: ohlcWarning, loadToken: token);
+
+            static void ApplyPublishedLoadResult((ChartViewModel vm, CoreCandleData[] candles, CoreCandleData[]? extendedCandles, int extraLookback,
+                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, DateTime? cutoff, string? ohlcWarningText, CancellationToken loadToken) state)
             {
                 var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, cutoff, ohlcWarningText, loadToken) = state;
                 if (vm._isDisposed || loadToken.IsCancellationRequested || vm.Symbol != symbol
@@ -4857,8 +4875,30 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 {
                     vm.CalculateComparisonDataAsync();
                 }
-            }, (this, renderedCandles, extendedCandlesForCalc, actualExtraLookback,
-                 predictionSymbol, predictionTimeframe, tf, sourceProvider, batch?.LastSourceDailyTimestamp, ohlcWarning, token));
+            }
+
+            if (dispatcher is not null && !dispatcher.CheckAccess())
+            {
+                isLoadingClearedByPostedPublish = true;
+                dispatcher.Post(static state =>
+                {
+                    try
+                    {
+                        ApplyPublishedLoadResult(state.PublishState);
+                    }
+                    finally
+                    {
+                        if (!state.PublishState.vm._isDisposed && Volatile.Read(ref state.PublishState.vm._ownedLoadSequence) == state.Sequence)
+                        {
+                            state.PublishState.vm.IsLoading = false;
+                        }
+                    }
+                }, (PublishState: publishState, Sequence: ownedLoadSequence));
+            }
+            else
+            {
+                ApplyPublishedLoadResult(publishState);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -4877,8 +4917,31 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         }
         finally
         {
-            IsLoading = false;
-            _loadLock.Release();
+            try
+            {
+                if (!isLoadingClearedByPostedPublish)
+                {
+                    if (_dispatcherService is { } dispatcher && !dispatcher.CheckAccess())
+                    {
+                        dispatcher.Post(static state =>
+                        {
+                            var (vm, sequence) = state;
+                            if (!vm._isDisposed && Volatile.Read(ref vm._ownedLoadSequence) == sequence)
+                            {
+                                vm.IsLoading = false;
+                            }
+                        }, (this, ownedLoadSequence));
+                    }
+                    else
+                    {
+                        IsLoading = false;
+                    }
+                }
+            }
+            finally
+            {
+                _loadLock.Release();
+            }
         }
     }
 

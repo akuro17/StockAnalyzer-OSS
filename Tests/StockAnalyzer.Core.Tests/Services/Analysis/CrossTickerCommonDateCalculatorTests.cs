@@ -362,6 +362,10 @@ public sealed class CrossTickerCommonDateCalculatorTests
     [InlineData(0, 30)]
     [InlineData(-5, 30)]
     [InlineData(10001, 30)]
+    [InlineData(int.MinValue, 30)]
+    [InlineData(-1, 30)]
+    [InlineData(30, 30)]
+    [InlineData(int.MaxValue, 30)]
     public void AnOutOfRangeGapLimitFallsBackToTheStandardValue(int configured, int expected)
         => Assert.Equal(expected, CrossTickerAlignmentSettings.Resolve(configured));
 
@@ -373,9 +377,11 @@ public sealed class CrossTickerCommonDateCalculatorTests
 
         Assert.Equal(DefaultGap, CrossTickerAlignmentSettings.Resolve(options));
         Assert.Equal(DefaultGap, CrossTickerAlignmentSettings.Resolve(options, logger));
-        Assert.Equal(DefaultGap, CrossTickerAlignmentSettings.Resolve(options, logger));
+        var secondConsumerLogger = new CountingLogger();
+        Assert.Equal(DefaultGap, CrossTickerAlignmentSettings.Resolve(options, secondConsumerLogger));
 
         Assert.Equal(1, logger.Warnings);
+        Assert.Equal(0, secondConsumerLogger.Warnings);
         Assert.Equal(DefaultGap, CrossTickerAlignmentSettings.Resolve((IOptions<CrossTickerAlignmentSettings>?)null));
     }
 

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Execution;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Backtest.Engine;
 using StockAnalyzer.Core.Models.ReinforcementLearning;
@@ -39,6 +40,7 @@ public sealed class RlPortfolioTrainingRunner
     private readonly TrainingJobGate _gate;
     private readonly string? _dataRoot;
     private readonly string? _baseDataRoot;
+    internal IExecutionAdmissionGate? ExecutionAdmissionGate { get; init; }
 
     public RlPortfolioTrainingRunner(TrainingJobGate? gate = null, string? dataRoot = null, string? baseDataRoot = null)
     { _gate = gate ?? new TrainingJobGate(); _dataRoot = dataRoot; _baseDataRoot = baseDataRoot; }
@@ -101,7 +103,10 @@ public sealed class RlPortfolioTrainingRunner
                 transfer_contract_hash = RlPortfolioTransferContract.ContractHash
             }, RlFiles.Json));
         using var lease = _gate.AcquireIdentity(identity);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Min(limits.MaxRunDurationSeconds, RlContract.JobDeadlineSeconds)));
+        int effectiveWallCap = ExecutionAdmissionGate is not null
+            ? Math.Min(Math.Min(limits.MaxRunDurationSeconds, RlContract.JobDeadlineSeconds), ExecutionJobCaps.PortfolioRlTraining.WallClockSeconds)
+            : Math.Min(limits.MaxRunDurationSeconds, RlContract.JobDeadlineSeconds);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(effectiveWallCap));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var ct = linked.Token;
 
@@ -274,9 +279,11 @@ public sealed class RlPortfolioTrainingRunner
         return RlPortfolioScaler.Load(runModelPath, baseModel.Metadata);
     }
 
-    private static Task RunWorkerAsync(string relativeScript, string configPath, string directory,
+    private Task RunWorkerAsync(string relativeScript, string configPath, string directory,
         TrainingResourceLimits limits, RlPortfolioIpcHost? host, CancellationToken ct)
-        => RlWorkerProcess.RunAsync(relativeScript, configPath, directory, limits, host is null ? null : host.Handle, ct);
+        => RlWorkerProcess.RunAsync(relativeScript, configPath, directory, limits, host is null ? null : host.Handle, ct,
+            admissionGate: ExecutionAdmissionGate,
+            operationKind: ExecutionOperationKind.PortfolioRlTraining);
 
     private static Task WriteAsync<T>(string path, T value, CancellationToken ct)
     {

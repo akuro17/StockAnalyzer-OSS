@@ -96,6 +96,14 @@ if (commandLine.Command is McpCommand.RebuildSearchIndex rebuildIndex)
         (stdout, stderr, token) => SearchMaintenanceCliRunner.RunRebuildAsync(rebuildIndex.Options, stdout, stderr, token));
 }
 
+if (commandLine.Command is McpCommand.VerifyBackupPackage verifyBackup)
+{
+    return await SearchMaintenanceCliRunner.RunWithConsoleCancellationAsync(
+        protocolOutput,
+        Console.Error,
+        (stdout, stderr, token) => BackupVerificationCliRunner.RunAsync(verifyBackup.Options, stdout, stderr, token));
+}
+
 // The help builds the tool registry like a session does, but stays silent (its stdout is the help text, its stderr empty).
 var log = new LogSink(Console.Error, quiet: commandLine.Command is McpCommand.Help);
 using var cancellation = new CancellationTokenSource();
@@ -109,9 +117,10 @@ McpServerRuntime runtime;
 try
 {
     runtime = McpServerComposition.Create(
-        McpServerComposition.LoadConfiguration(AppContext.BaseDirectory, dataDirOverride: commandLine.DataDir),
+        McpServerComposition.LoadConfiguration(AppContext.BaseDirectory, dataDirOverride: commandLine.DataDir, log: log),
         log,
         enableExecution: commandLine.EnableExecution,
+        allowUnisolatedExecution: commandLine.AllowUnisolatedExecution,
         enableDiscussion: commandLine.EnableDiscussion,
         enableNotesWrite: commandLine.EnableNotesWrite,
         enablePortfolioWrite: commandLine.EnablePortfolioWrite,
@@ -207,6 +216,7 @@ static string FormatValidatedLaunchArgs(McpCommandLineResult resolved)
 
         writer.WriteEndArray();
         writer.WriteBoolean("enableExecution", resolved.EnableExecution);
+        writer.WriteBoolean("allowUnisolatedExecution", resolved.AllowUnisolatedExecution);
         writer.WriteBoolean("enableDiscussion", resolved.EnableDiscussion);
         writer.WriteBoolean("enableNotesWrite", resolved.EnableNotesWrite);
         writer.WriteBoolean("enablePortfolioWrite", resolved.EnablePortfolioWrite);

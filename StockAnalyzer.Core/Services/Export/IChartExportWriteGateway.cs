@@ -174,6 +174,16 @@ public sealed record ChartExportManifestEntry
     public string? MissingReason { get; init; }
 }
 
+/// <summary>One terminal exception or outstanding image, identified in the validated run's plan order.</summary>
+public sealed record ChartExportExceptionTarget(
+    string RelativeKey, string Symbol, string TimeFrame,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? IndicatorId,
+    int TargetOrdinal, int UnitIndex, string Status,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ReasonCode)
+{
+    public const string Unprocessed = "unprocessed";
+}
+
 /// <summary>
 /// Serialized JSON manifest document describing exported chart images.
 /// </summary>
@@ -184,6 +194,8 @@ public sealed record ChartExportManifestDocument
     public bool Aborted { get; init; }
     public string? AbortReason { get; init; }
     public IReadOnlyList<ChartExportManifestEntry> Entries { get; init; } = Array.Empty<ChartExportManifestEntry>();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ChartExportExceptionTarget>? LastRunExceptions { get; init; }
 }
 
 /// <summary>
@@ -195,6 +207,7 @@ public sealed record ChartExportManifestWriteRequest
     public required ChartExportManifestMode Mode { get; init; }
     public string? ManifestFileName { get; init; }
     public required IReadOnlyList<ChartExportManifestEntry> Entries { get; init; }
+    public IReadOnlyList<ChartExportExceptionTarget>? LastRunExceptions { get; init; }
     public bool Aborted { get; init; }
     public string? AbortReason { get; init; }
     public DateTimeOffset? GeneratedAtUtc { get; init; }

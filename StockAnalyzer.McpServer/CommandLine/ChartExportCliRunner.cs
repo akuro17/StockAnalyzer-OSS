@@ -187,6 +187,12 @@ internal static class ChartExportCliRunner
                 catch (ToolException ex)
                 {
                     await stderr.WriteLineAsync($"Export failed ({ex.Code}): {sanitizer.Sanitize(ex.Message)}").ConfigureAwait(false);
+                    if (ex.ChartBatchEvidence is { } evidence)
+                    {
+                        await stdout.WriteAsync(ExportChartImagesTool.SerializeCliError(ex, evidence)).ConfigureAwait(false);
+                        await stdout.WriteAsync("\n").ConfigureAwait(false);
+                        await stdout.FlushAsync().ConfigureAwait(false);
+                    }
                     return McpCommandLine.ExitInitializationFailed;
                 }
                 catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or InvalidOperationException)

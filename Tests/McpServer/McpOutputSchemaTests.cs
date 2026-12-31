@@ -367,6 +367,37 @@ public sealed class McpOutputSchemaTests
         }
     }
 
+    [Fact]
+    public async Task AlignmentSchemaMatchesRealOptInResponsesAndRejectsInvalidChildren()
+    {
+        using var runtime = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(Path.GetTempPath()),
+            new LogSink(TextWriter.Null), toolsets: ["all"], progressiveDiscovery: true);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var search = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_search_tools",
+            """{"toolNames":["sa_get_capabilities"],"includeSchema":true}"""))!;
+        var schema = McpTestSupport.Structured(search).GetProperty("tools")[0].GetProperty("outputSchema");
+        const string key = "crossTickerAlignment";
+        Assert.DoesNotContain(schema.GetProperty("required").EnumerateArray(), p => p.GetString() == key);
+        var child = schema.GetProperty("properties").GetProperty(key);
+        Assert.False(child.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal("maxGapBars", Assert.Single(child.GetProperty("required").EnumerateArray()).GetString());
+        Assert.Equal("maxGapBars", Assert.Single(child.GetProperty("properties").EnumerateObject()).Name);
+        foreach (bool includeLimits in new[] { false, true })
+        {
+            using var response = (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_get_capabilities",
+                JsonSerializer.Serialize(new { includeIndicators = false, includeLimits })))!;
+            var body = McpTestSupport.Structured(response);
+            Assert.Equal(includeLimits, body.TryGetProperty(key, out _));
+            AssertConformsToSchema(schema, body, "$");
+        }
+        foreach (string bad in new[] { "null", "{}", """{"maxGapBars":null}""", """{"maxGapBars":1,"extra":2}""",
+            """{"maxGapBars":"1"}""", """{"maxGapBars":0}""", """{"maxGapBars":10001}""" })
+        {
+            using var sample = JsonDocument.Parse(bad);
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertConformsToSchema(child, sample.RootElement, key));
+        }
+    }
+
     /// <summary>
     /// Recursive JSON Schema validator ensuring data conforms to declared schema (types, required, additionalProperties, items).
     /// Built without external dependencies.

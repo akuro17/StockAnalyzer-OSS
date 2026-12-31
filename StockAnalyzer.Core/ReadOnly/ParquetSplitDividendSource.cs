@@ -28,13 +28,15 @@ public sealed class ParquetSplitDividendSource : ISplitDividendSource
     private readonly DuckDBConnectionManager? _dbManager;
     private readonly ILogger<ParquetSplitDividendSource> _logger;
     private readonly BoundedLruCache<ParquetFileCacheKey, IReadOnlyList<SplitDividendRow>> _cache;
+    private readonly IDatasetGenerationVerifier? _generationVerifier;
 
     public ParquetSplitDividendSource(
         IOptions<MarketDataSettings> settings,
         IReadOnlyParquetConnectionPool? readPool = null,
         DuckDBConnectionManager? dbManager = null,
         ILogger<ParquetSplitDividendSource>? logger = null,
-        int cacheCapacity = DefaultCacheCapacity)
+        int cacheCapacity = DefaultCacheCapacity,
+        IDatasetGenerationVerifier? generationVerifier = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         if (readPool is null && dbManager is null)
@@ -47,7 +49,13 @@ public sealed class ParquetSplitDividendSource : ISplitDividendSource
         _dbManager = dbManager;
         _logger = logger ?? NullLogger<ParquetSplitDividendSource>.Instance;
         _cache = new BoundedLruCache<ParquetFileCacheKey, IReadOnlyList<SplitDividendRow>>(cacheCapacity, ParquetFileCacheKeyComparer.Instance);
+        _generationVerifier = generationVerifier;
     }
+
+    internal int CacheCount => _cache.Count;
+
+    internal void SeedEntryForTest(string filePath, long length, long lastWriteTimeUtcTicks, IReadOnlyList<SplitDividendRow> rows, string? generationId = null)
+        => _cache.TryAdd(new ParquetFileCacheKey(Path.GetFullPath(filePath), length, lastWriteTimeUtcTicks, generationId), rows);
 
     public async Task<SplitDividendHistory> LoadHistoryAsync(string canonicalSymbol, CancellationToken cancellationToken = default)
     {
@@ -75,8 +83,13 @@ public sealed class ParquetSplitDividendSource : ISplitDividendSource
             return SplitDividendHistory.Missing;
         }
 
-        var cacheKey = new ParquetFileCacheKey(Path.GetFullPath(filePath), info.Length, info.LastWriteTimeUtc.Ticks);
-        if (_cache.TryGet(cacheKey, out var cached))
+        string datasetIdentity = DatasetGenerationIdentity.SplitDividend(canonical);
+        DatasetGenerationEvidence? evidenceBefore = null;
+        bool cacheAllowed = _generationVerifier is null
+            || DatasetGenerationIdentity.TryVerify(_generationVerifier, datasetIdentity, out evidenceBefore);
+
+        var cacheKey = new ParquetFileCacheKey(Path.GetFullPath(filePath), info.Length, info.LastWriteTimeUtc.Ticks, evidenceBefore?.GenerationId);
+        if (cacheAllowed && _cache.TryGet(cacheKey, out var cached))
         {
             return new SplitDividendHistory(Exists: true, IsReadable: true, Rows: cached);
         }
@@ -93,7 +106,14 @@ public sealed class ParquetSplitDividendSource : ISplitDividendSource
                 (conn, ct) => ReadRowsAsync(conn, filePath, ct),
                 cancellationToken).ConfigureAwait(false);
 
-            _cache.TryAdd(cacheKey, rows);
+            if (cacheAllowed
+                && (_generationVerifier is null
+                    || (evidenceBefore is not null
+                        && DatasetGenerationIdentity.TryVerify(_generationVerifier, datasetIdentity, out DatasetGenerationEvidence? evidenceAfter)
+                        && string.Equals(evidenceAfter.GenerationId, evidenceBefore.GenerationId, StringComparison.Ordinal))))
+            {
+                _cache.TryAdd(cacheKey, rows);
+            }
             return new SplitDividendHistory(Exists: true, IsReadable: true, Rows: rows);
         }
         catch (OperationCanceledException)

@@ -146,18 +146,22 @@ public static class ReadOnlyCoreServiceCollectionExtensions
                 budgetCoordinator: budget);
         });
 
+        services.TryAddSingleton<IDatasetGenerationVerifier>(UnverifiedDatasetGenerationVerifier.Instance);
+
         services.AddSingleton<IReadOnlyFundamentalsSource>(sp => new ParquetFundamentalsSource(
             sp.GetRequiredService<IOptions<MarketDataSettings>>(),
             sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
             sp.GetRequiredService<DuckDBConnectionManager>(),
-            sp.GetService<ILogger<ParquetFundamentalsSource>>()));
+            sp.GetService<ILogger<ParquetFundamentalsSource>>(),
+            generationVerifier: sp.GetService<IDatasetGenerationVerifier>()));
 
         services.AddSingleton<ISplitDividendSource>(sp => sp.GetRequiredService<ReadOnlyDataTree>().AreDataDirectoriesComplete
             ? new ParquetSplitDividendSource(
                 sp.GetRequiredService<IOptions<MarketDataSettings>>(),
                 sp.GetRequiredService<IReadOnlyParquetConnectionPool>(),
                 sp.GetRequiredService<DuckDBConnectionManager>(),
-                sp.GetService<ILogger<ParquetSplitDividendSource>>())
+                sp.GetService<ILogger<ParquetSplitDividendSource>>(),
+                generationVerifier: sp.GetService<IDatasetGenerationVerifier>())
             : EmptySplitDividendSource.Instance);
 
         services.AddSingleton<IIndicatorFactory, IndicatorFactory>();
@@ -266,7 +270,8 @@ public static class ReadOnlyCoreServiceCollectionExtensions
             sp.GetRequiredService<IDataService>(),
             sp.GetRequiredService<IOptions<MarketDataSettings>>().Value.TimeFrameCacheMaxEntries,
             sp.GetService<ILogger<TimeFrameManager>>(),
-            sp.GetRequiredService<ISymbolLookupSnapshotProvider>()));
+            sp.GetRequiredService<ISymbolLookupSnapshotProvider>(),
+            sp.GetService<IDatasetGenerationVerifier>()));
         services.AddSingleton<IBacktestEngine, BacktestEngine>();
         services.AddSingleton<BacktestReportGenerator>();
         services.AddSingleton<IQualifiedBacktestReportGenerator>(sp => sp.GetRequiredService<BacktestReportGenerator>());

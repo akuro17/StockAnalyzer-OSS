@@ -2158,6 +2158,18 @@ public partial class MainWindowViewModel : ViewModelBase,
     {
         if (message.Sender == null || _isExiting) return;
 
+        if (ReferenceEquals(message.Sender, ChartViewModel)
+            && !_isApplyingSettings
+            && !string.IsNullOrEmpty(message.Value))
+        {
+            if (!string.Equals(_selectedTicker, message.Value, StringComparison.Ordinal))
+            {
+                _selectedTicker = message.Value;
+                OnPropertyChanged(nameof(SelectedTicker));
+            }
+            TickerListViewModel?.SyncSelectionFromActiveChart(message.Value);
+        }
+
         // Sync main window panel tab titles
         var panelItem = LeftPanelTabs.Concat(RightPanelTabs)
                                    .Concat(TopPanelTabs)

@@ -1,11 +1,14 @@
 using System.IO;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Backup;
 using StockAnalyzer.McpServer;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.CommandLine;
@@ -1033,5 +1036,297 @@ public sealed class McpCommandLineTests : IDisposable
             enableChartExport: enableChartExport);
         _runtimes.Add(runtime);
         return runtime;
+    }
+
+    // ---- M08 (T-BK-01 .. T-BK-04) ------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("offline_strong")]
+    [InlineData("online_per_store")]
+    public async Task Bk01_VerifyBackupPackage_ValidModes_ReportStructuralOnly_AndRedactedOutput(string consistencyMode)
+    {
+        string pkgRoot = Path.Combine(_emptyRoot, "pkg_" + consistencyMode);
+        SeedValidBackupPackage(pkgRoot, consistencyMode);
+
+        McpCommandLineResult parsed = McpCommandLine.Parse(new[]
+        {
+            McpCommandLine.VerifyBackupPackageToken, "--package-dir", pkgRoot, "--json",
+        });
+        var cmd = Assert.IsType<McpCommand.VerifyBackupPackage>(parsed.Command);
+        Assert.False(parsed.EnableExecution);
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int exitCode = await BackupVerificationCliRunner.RunAsync(cmd.Options, stdout, stderr, CancellationToken.None);
+
+        Assert.Equal(McpCommandLine.ExitOk, exitCode);
+        Assert.Empty(stderr.ToString());
+
+        string outText = stdout.ToString();
+        Assert.DoesNotContain(pkgRoot, outText, StringComparison.OrdinalIgnoreCase);
+
+        using JsonDocument doc = JsonDocument.Parse(outText);
+        Assert.Equal("structural_only", doc.RootElement.GetProperty("status").GetString());
+        Assert.True(doc.RootElement.GetProperty("structuralVerified").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("completenessCertified").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("restoreEligible").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("writerQuiescenceCertified").GetBoolean());
+        Assert.Equal(consistencyMode, doc.RootElement.GetProperty("consistencyMode").GetString());
+        Assert.Equal(2, doc.RootElement.GetProperty("storeCount").GetInt32());
+        Assert.Equal(2, doc.RootElement.GetProperty("fileCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task Bk02_VerifyBackupPackage_RejectsTampering_Schema_Links_AndPathCollisions()
+    {
+        // 1) Payload digest / byte tampering
+        string pkgTamper = Path.Combine(_emptyRoot, "pkg_tamper");
+        SeedValidBackupPackage(pkgTamper, "offline_strong");
+        string notesPayload = Path.Combine(pkgTamper, "notes", "notes.db");
+        await File.WriteAllBytesAsync(notesPayload, Encoding.UTF8.GetBytes("tampered-bytes"));
+        var resTamper = await BackupPackageVerifier.VerifyPackageAsync(new(pkgTamper));
+        Assert.False(resTamper.IsStructurallyValid);
+        Assert.Equal("DIGEST_OR_SIZE_MISMATCH", resTamper.FailureCode);
+
+        // 2) Symlink / junction rejection
+        if (OperatingSystem.IsWindows())
+        {
+            string pkgLink = Path.Combine(_emptyRoot, "pkg_link");
+            SeedValidBackupPackage(pkgLink, "offline_strong");
+            string realExtra = Path.Combine(_emptyRoot, "real_extra");
+            Directory.CreateDirectory(realExtra);
+            string junctionPath = Path.Combine(pkgLink, "notes", "link_dir");
+            using (var p = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junctionPath}\" \"{realExtra}\"")
+            { CreateNoWindow = true, UseShellExecute = false })!)
+            {
+                p.WaitForExit();
+                Assert.Equal(0, p.ExitCode);
+            }
+            try
+            {
+                var resLink = await BackupPackageVerifier.VerifyPackageAsync(new(pkgLink));
+                Assert.False(resLink.IsStructurallyValid);
+                Assert.Equal("SYMLINK_REJECTED", resLink.FailureCode);
+            }
+            finally
+            {
+                if (Directory.Exists(junctionPath))
+                {
+                    Directory.Delete(junctionPath, recursive: false);
+                }
+            }
+        }
+
+        // 3) Bad manifest version / mode / store schema / overlapping prefixes / traversal / duplicate JSON key / unowned extra file
+        string pkgSchema = Path.Combine(_emptyRoot, "pkg_bad_manifest");
+        SeedValidBackupPackage(pkgSchema, "offline_strong");
+        string manifestPath = Path.Combine(pkgSchema, BackupPackageVerifier.ManifestFileName);
+
+        await File.WriteAllTextAsync(manifestPath, "{\"manifest_version\":2,\"created_utc\":\"2026-12-30T00:00:00Z\",\"consistency_mode\":\"offline_strong\",\"stores\":[],\"files\":[]}");
+        Assert.Equal("UNSUPPORTED_MANIFEST_VERSION", (await BackupPackageVerifier.VerifyPackageAsync(new(pkgSchema))).FailureCode);
+
+        await File.WriteAllTextAsync(manifestPath, "{\"manifest_version\":1,\"created_utc\":\"2026-12-30T00:00:00Z\",\"consistency_mode\":\"best_effort\",\"stores\":[],\"files\":[]}");
+        Assert.Equal("UNSUPPORTED_CONSISTENCY_MODE", (await BackupPackageVerifier.VerifyPackageAsync(new(pkgSchema))).FailureCode);
+
+        // Traverse / drive / backslash path rejected
+        byte[] payloadA = await File.ReadAllBytesAsync(Path.Combine(pkgSchema, "notes", "notes.db"));
+        string shaA = Convert.ToHexString(SHA256.HashData(payloadA)).ToLowerInvariant();
+        string badPathJson = JsonSerializer.Serialize(new
+        {
+            manifest_version = 1,
+            created_utc = "2026-12-30T00:00:00Z",
+            consistency_mode = "offline_strong",
+            stores = new[] { new { store_id = "notes", captured_utc = "2026-12-30T00:00:00Z", schema_version = 1, prefix = "notes" } },
+            files = new[] { new { store_id = "notes", relative_path = "notes/../notes/notes.db", size_bytes = payloadA.Length, sha256 = shaA } },
+        });
+        await File.WriteAllTextAsync(manifestPath, badPathJson);
+        Assert.Equal("PATH_SECURITY_VIOLATION", (await BackupPackageVerifier.VerifyPackageAsync(new(pkgSchema))).FailureCode);
+
+        // Overlapping store prefixes rejected
+        string overlapJson = JsonSerializer.Serialize(new
+        {
+            manifest_version = 1,
+            created_utc = "2026-12-30T00:00:00Z",
+            consistency_mode = "offline_strong",
+            stores = new[]
+            {
+                new { store_id = "a", captured_utc = "2026-12-30T00:00:00Z", schema_version = 1, prefix = "notes" },
+                new { store_id = "b", captured_utc = "2026-12-30T00:00:00Z", schema_version = 1, prefix = "notes/sub" },
+            },
+            files = new[] { new { store_id = "a", relative_path = "notes/notes.db", size_bytes = payloadA.Length, sha256 = shaA } },
+        });
+        await File.WriteAllTextAsync(manifestPath, overlapJson);
+        Assert.Equal("OWNERSHIP_VIOLATION", (await BackupPackageVerifier.VerifyPackageAsync(new(pkgSchema))).FailureCode);
+
+        // Unsupported store schema rejected
+        string unsupportedSchemaJson = JsonSerializer.Serialize(new
+        {
+            manifest_version = 1,
+            created_utc = "2026-12-30T00:00:00Z",
+            consistency_mode = "offline_strong",
+            stores = new[] { new { store_id = "notes", captured_utc = "2026-12-30T00:00:00Z", schema_version = 999, prefix = "notes" } },
+            files = new[] { new { store_id = "notes", relative_path = "notes/notes.db", size_bytes = payloadA.Length, sha256 = shaA } },
+        });
+        await File.WriteAllTextAsync(manifestPath, unsupportedSchemaJson);
+        Assert.Equal("UNSUPPORTED_STORE_SCHEMA", (await BackupPackageVerifier.VerifyPackageAsync(new(pkgSchema))).FailureCode);
+
+        // Extra unowned file on disk fails exact ordinal payload set check
+        string pkgExtra = Path.Combine(_emptyRoot, "pkg_extra");
+        SeedValidBackupPackage(pkgExtra, "offline_strong");
+        await File.WriteAllTextAsync(Path.Combine(pkgExtra, "notes", "extra.db"), "extra");
+        Assert.Equal("PAYLOAD_SET_MISMATCH", (await BackupPackageVerifier.VerifyPackageAsync(new(pkgExtra))).FailureCode);
+    }
+
+    [Theory]
+    [InlineData("--apply")]
+    [InlineData("--restore")]
+    [InlineData("--repair")]
+    [InlineData("--pre-restore-dir")]
+    [InlineData("--create")]
+    [InlineData("--write")]
+    public void Bk03_VerifyBackupPackage_RejectsWriteAndRestoreModesBeforeOpeningAnyTarget(string blockedFlag)
+    {
+        string nonExistentDir = Path.Combine(_emptyRoot, "does_not_exist");
+        McpCommandLineResult parsed = McpCommandLine.Parse(new[]
+        {
+            McpCommandLine.VerifyBackupPackageToken, "--package-dir", nonExistentDir, blockedFlag,
+        });
+        var invalid = Assert.IsType<McpCommand.Invalid>(parsed.Command);
+        Assert.Contains("prohibited", invalid.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Also cannot combine with MCP server execution/toolset switches
+        Assert.IsType<McpCommand.Invalid>(McpCommandLine.Parse(new[]
+        {
+            McpCommandLine.VerifyBackupPackageToken, "--package-dir", nonExistentDir, "--enable-execution",
+        }).Command);
+    }
+
+    [Fact]
+    public async Task Bk03_VerifyBackupPackage_PreservesAllFilesZeroMutations_AndExcludedFromReadOnlyServices()
+    {
+        string pkgRoot = Path.Combine(_emptyRoot, "pkg_ro");
+        string destRoot = Path.Combine(_emptyRoot, "dest_ro");
+        SeedValidBackupPackage(pkgRoot, "offline_strong");
+        Directory.CreateDirectory(destRoot);
+
+        var pkgBefore = Directory.GetFiles(pkgRoot, "*", SearchOption.AllDirectories)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToDictionary(p => p, p => (Bytes: File.ReadAllBytes(p), LastWrite: File.GetLastWriteTimeUtc(p)));
+
+        var cmd = Assert.IsType<McpCommand.VerifyBackupPackage>(
+            McpCommandLine.Parse(new[]
+            {
+                McpCommandLine.VerifyBackupPackageToken, "--package-dir", pkgRoot, "--destination-dir", destRoot, "--json",
+            }).Command);
+        int exit = await BackupVerificationCliRunner.RunAsync(cmd.Options, new StringWriter(), new StringWriter(), CancellationToken.None);
+        Assert.Equal(McpCommandLine.ExitOk, exit);
+
+        Assert.Equal(pkgBefore.Keys.ToArray(), Directory.GetFiles(pkgRoot, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal).ToArray());
+        foreach (var (path, snap) in pkgBefore)
+        {
+            Assert.Equal(snap.Bytes, await File.ReadAllBytesAsync(path));
+            Assert.Equal(snap.LastWrite, File.GetLastWriteTimeUtc(path));
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(destRoot));
+
+        // ESC-08: zero registration in ReadOnlyCoreServiceCollectionExtensions
+        var roServices = new ServiceCollection();
+        StockAnalyzer.Core.ReadOnly.ReadOnlyCoreServiceCollectionExtensions.AddStockAnalyzerReadOnlyCore(
+            roServices, McpTestSupport.EmptyDataConfiguration(_emptyRoot));
+        Assert.DoesNotContain(roServices, d =>
+            (d.ServiceType.FullName?.Contains("Backup", StringComparison.OrdinalIgnoreCase) ?? false)
+            || (d.ImplementationType?.FullName?.Contains("Backup", StringComparison.OrdinalIgnoreCase) ?? false));
+    }
+
+    [Fact]
+    public async Task Bk04_RejectsStraySidecarsWithoutDeletion_AndExcludesFromMcpDiscoveryAndCalls()
+    {
+        string pkgRoot = Path.Combine(_emptyRoot, "pkg_sidecar");
+        SeedValidBackupPackage(pkgRoot, "offline_strong");
+        string strayWal = Path.Combine(pkgRoot, "notes", "notes.db-wal");
+        await File.WriteAllBytesAsync(strayWal, new byte[] { 1, 2, 3, 4 });
+
+        var res = await BackupPackageVerifier.VerifyPackageAsync(new(pkgRoot));
+        Assert.False(res.IsStructurallyValid);
+        Assert.Equal("STRAY_SIDECAR_FOUND", res.FailureCode);
+        Assert.True(File.Exists(strayWal));
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, await File.ReadAllBytesAsync(strayWal));
+
+        using McpServerRuntime runtime = CreateRuntimeWithExecution(enableExecution: true, enableChartExport: true);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        foreach (RegisteredTool t in runtime.Tools.CallableTools)
+        {
+            Assert.DoesNotContain("backup", t.Tool.Name, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("restore", t.Tool.Name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        string? callJson = await runtime.Dispatcher.DispatchAsync(
+            """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"sa_verify_backup_package","arguments":{}}}""",
+            CancellationToken.None);
+        Assert.NotNull(callJson);
+        Assert.Contains("\"error\"", callJson, StringComparison.Ordinal);
+    }
+
+    private static void SeedValidBackupPackage(string packageDir, string consistencyMode)
+    {
+        Directory.CreateDirectory(Path.Combine(packageDir, "notes"));
+        Directory.CreateDirectory(Path.Combine(packageDir, "portfolio"));
+        byte[] notesBytes = Encoding.UTF8.GetBytes("sqlite-notes-payload-fixture");
+        byte[] portBytes = Encoding.UTF8.GetBytes("parquet-portfolio-payload-fixture");
+        File.WriteAllBytes(Path.Combine(packageDir, "notes", "notes.db"), notesBytes);
+        File.WriteAllBytes(Path.Combine(packageDir, "portfolio", "positions.parquet"), portBytes);
+
+        var manifest = new
+        {
+            manifest_version = 1,
+            created_utc = "2026-12-30T00:00:00Z",
+            consistency_mode = consistencyMode,
+            stores = new object[]
+            {
+                new { store_id = "notes", captured_utc = "2026-12-30T00:00:00Z", schema_version = 1, prefix = "notes" },
+                new { store_id = "portfolio", captured_utc = "2026-12-30T00:00:00Z", user_version = 1, prefix = "portfolio" },
+            },
+            files = new[]
+            {
+                new
+                {
+                    store_id = "notes",
+                    relative_path = "notes/notes.db",
+                    size_bytes = notesBytes.LongLength,
+                    sha256 = Convert.ToHexString(SHA256.HashData(notesBytes)).ToLowerInvariant(),
+                },
+                new
+                {
+                    store_id = "portfolio",
+                    relative_path = "portfolio/positions.parquet",
+                    size_bytes = portBytes.LongLength,
+                    sha256 = Convert.ToHexString(SHA256.HashData(portBytes)).ToLowerInvariant(),
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(packageDir, BackupPackageVerifier.ManifestFileName), JsonSerializer.Serialize(manifest));
+    }
+
+    [Fact]
+    public async Task VerifyBackupPackage_RejectsNonUtcTimestampAndAcceptsCustomManifestPathInPackage()
+    {
+        string pkgRoot = Path.Combine(_emptyRoot, "pkg_custom_manifest");
+        SeedValidBackupPackage(pkgRoot, "offline_strong");
+
+        // 1. Custom manifest inside package root is excluded from payload scan instead of failing PAYLOAD_SET_MISMATCH
+        string defaultManifest = Path.Combine(pkgRoot, BackupPackageVerifier.ManifestFileName);
+        string customManifest = Path.Combine(pkgRoot, "custom_backup_manifest.json");
+        File.Move(defaultManifest, customManifest);
+
+        var ok = await BackupPackageVerifier.VerifyPackageAsync(new(pkgRoot, ManifestPath: customManifest));
+        Assert.True(ok.IsStructurallyValid, $"{ok.FailureCode}: {ok.Message}");
+
+        // 2. Non-UTC offset or missing time component in created_utc is rejected fail-closed
+        string json = await File.ReadAllTextAsync(customManifest);
+        await File.WriteAllTextAsync(customManifest, json.Replace("\"created_utc\":\"2026-12-30T00:00:00Z\"", "\"created_utc\":\"2026-12-30T00:00:00+09:00\""));
+        var nonUtc = await BackupPackageVerifier.VerifyPackageAsync(new(pkgRoot, ManifestPath: customManifest));
+        Assert.False(nonUtc.IsStructurallyValid);
+        Assert.Equal("MANIFEST_INVALID", nonUtc.FailureCode);
     }
 }

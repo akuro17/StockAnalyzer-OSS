@@ -89,6 +89,11 @@ Filtering rules and limits (`ScreenerSettings`).
 - **`ConditionDragStartDistance`** (`double`, default `4`): Pointer drag threshold for condition reordering.
 - **`MaxConditionOffset`** (`integer`, default `500`): Maximum allowed historical bar lookback offset ($[-n]$).
 
+### `CrossTickerAlignment`
+- **`MaxGapBars`** (integer, default `30`, inclusive range `1..10000`): Number of consecutive primary bars without a matching comparison bar that a two-symbol calculation can bridge. A gap equal to the limit continues the segment. A longer gap restarts it, including warm-up; no future bar or forward-filled comparison price is used.
+- A missing key uses 30. Out-of-range Int32 values use 30 (not clamped); the first resolving consumer with a logger warns once per settings instance. Malformed or overflowing values retain the normal configuration binding error. The GUI About page and MCP `sa_get_capabilities` with `includeLimits: true` each show their own process's effective value. One host does not write or synchronize the other's settings.
+- Sources: [settings and bounds](../../StockAnalyzer.Core/Models/Settings/CrossTickerAlignmentSettings.cs), [option binding](../../StockAnalyzer.Core/Services/StockAnalyzerOptionsServiceCollectionExtensions.cs), [calculation](../indicators_formulas.md), [architecture](../SA_ARCHITECTURE_RULES.md).
+
 ### `ScatterMetrics`
 Scatter plot analysis limits (`ScatterMetricSettings`).
 - **`MaxRegisteredMetrics`** (`integer`, default `32`): Maximum registered metric definitions.
@@ -192,6 +197,17 @@ These settings are read by the MCP server from the `appsettings.json` in its own
 - **`AiIntegration:NotesWrite:AllowModifyAppNotes`** (`boolean`, default `false`): The same for notes and the note tools (`--enable-notes-write`).
 - **`AiIntegration:HostMemoryShareRatio`** (`double`, default `0.5`, range `[0.1, 1.0]`): The share of the performance profile's working memory budget and parallelism that the MCP server uses.
 
+### `StorageBroker` (optional single-writer service, Windows)
+Controls whether History edits and managed ingestion route through the external `StockAnalyzer.StorageBroker` Windows service (`StorageBrokerOptions`). When omitted or `Enabled` is `false` (and no `Data/Config/storage_authority.json` managed marker exists), the desktop app runs in standard local writable mode with `.sa_undo` backup/restore.
+- **`StorageBroker:Enabled`** (`boolean`, default `false`): Enables managed broker authority mode.
+- **`StorageBroker:EndpointName`** (`string`, default `"StockAnalyzer.StorageBroker.v1"`): Local named-pipe endpoint name.
+- **`StorageBroker:ExpectedServiceIdentity`** (`string?`, default `null`): Expected Windows service/account SID verified by clients on the pipe.
+- **`StorageBroker:ManagedDataRoot`** / **`StorageBroker:BrokerStorageRoot`** (`string?`, default `null`): Root paths for managed data and broker staging/journal/archive/audit storage (host configuration only).
+- **`StorageBroker:LogicalRootId`** (`string`, default `"default"`): Logical root identifier pinned in manifests and requests.
+- **`StorageBroker:ConnectTimeoutMs`** / **`PreviewTimeoutMs`** / **`CommitTimeoutMs`** / **`RecoveryTimeoutMs`** (`integer`, defaults `3000`, `30000`, `60000`, `120000`): IPC timeouts in milliseconds.
+- **`StorageBroker:ConsentChallengeTtlSeconds`** (`integer`, default `120`): Single-use validity window for elevated UAC transaction confirmation.
+- **`StorageBroker:StagingMaxBytes`** (`long`, default `536870912`), **`JournalMaxBytes`** (`long`, default `268435456`), **`JournalRetentionDays`** (`integer`, default `30`), **`ArchiveMaxBytes`** (`long`, default `5368709120`), **`ArchiveRetentionDays`** (`integer`, default `365`), **`ArchiveWarningPercent`** (`integer`, default `80`), **`AuditMaxBytes`** (`long`, default `1073741824`), **`AuditRetentionYears`** (`integer`, default `3`): Retention and storage-quota bounds enforced by `StockAnalyzer.StorageBroker`.
+
 ---
 
 ## 3. Cross-Field Constraints & Validation Invariants
@@ -291,6 +307,9 @@ When creating or modifying `appsettings.json`, the configuration validator check
     "MaxFilterGroupNameLength": 32,
     "ConditionDragStartDistance": 4,
     "MaxConditionOffset": 500
+  },
+  "CrossTickerAlignment": {
+    "MaxGapBars": 30
   },
   "ScatterMetrics": {
     "MaxRegisteredMetrics": 32,

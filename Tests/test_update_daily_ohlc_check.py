@@ -239,6 +239,23 @@ class UpdateDailyOhlcCheckTests(unittest.TestCase):
         self.assertEqual(2, invalid.height)
         self.assertEqual(2, update_daily.count_invalid_bars(frame))
 
+    def test_esc07b_currency_fx_and_non_futures_never_get_non_positive_exemption(self):
+        row_neg = {
+            "date": datetime.date(2026, 11, 20),
+            "open": -5.0,
+            "high": -1.0,
+            "low": -6.0,
+            "close": -2.0,
+            "volume": 100,
+        }
+        row_nan = dict(row_neg, close=float("nan"))
+
+        self.assertEqual([], update_daily.vendor_bar_violations("CL=F", row_neg))
+        self.assertEqual(["NonFiniteOrMissing"], [c for c, _ in update_daily.vendor_bar_violations("CL=F", row_nan)])
+        for non_futures in ("USDJPY=X", "EURUSD=X", "^GSPC", "^TNX", "7203-T", "SYNTH_USD"):
+            codes = [c for c, _ in update_daily.vendor_bar_violations(non_futures, row_neg)]
+            self.assertIn("NonPositivePrice", codes, non_futures)
+
 
 if __name__ == "__main__":
     unittest.main()

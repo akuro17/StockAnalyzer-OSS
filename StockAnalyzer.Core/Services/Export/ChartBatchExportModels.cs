@@ -72,6 +72,7 @@ public sealed class ChartBatchExportException : Exception
     public ChartDerivedFromEvidence? DerivedFrom { get; }
     public string? MissingReason { get; }
     public string? ExternalCode { get; }
+    public ChartBatchExportResult? BatchEvidence { get; init; }
 }
 
 /// <summary>Batch PNG export bounds and resource admission constants (max 1920x1200, PNG-only).</summary>
@@ -306,7 +307,10 @@ public sealed record ChartBatchExportResult(
     IReadOnlyList<ChartBatchFailureSample> Failures,
     bool FailuresTruncated,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<string>? TypedImages = null);
+    IReadOnlyList<string>? TypedImages = null)
+{
+    public IReadOnlyList<ChartExportExceptionTarget>? ExceptionTargets { get; init; }
+}
 
 /// <summary>Resolved symbol identity and registration status.</summary>
 public sealed record ChartBatchResolvedSymbol(string Symbol, bool IsRegistered);

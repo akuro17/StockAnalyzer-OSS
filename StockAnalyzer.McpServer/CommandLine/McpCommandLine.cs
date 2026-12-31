@@ -95,6 +95,9 @@ internal abstract record McpCommand
     /// <summary>Run headless non-MCP search index rebuild and print summary to stdout.</summary>
     public sealed record RebuildSearchIndex(RebuildSearchIndexCliOptions Options) : McpCommand;
 
+    /// <summary>Run human-only verify-only backup package check and print redacted result without starting MCP server.</summary>
+    public sealed record VerifyBackupPackage(VerifyBackupPackageCliOptions Options) : McpCommand;
+
     /// <summary>Validate MCP server launch options without touching disk or starting a server session.</summary>
     public sealed record ValidateLaunchArgs(McpCommandLineResult Resolved) : McpCommand;
 
@@ -116,6 +119,12 @@ internal sealed record RebuildSearchIndexCliOptions(
     bool Force,
     bool Json);
 
+internal sealed record VerifyBackupPackageCliOptions(
+    string PackageDirectory,
+    string? ManifestPath,
+    string? DestinationDirectory,
+    bool Json);
+
 internal sealed record McpCommandLineResult(
     McpCommand Command,
     bool EnableExecution,
@@ -131,6 +140,7 @@ internal sealed record McpCommandLineResult(
     string? DataDir = null)
 {
     public bool EnableWatchlistWrite { get; init; }
+    public bool AllowUnisolatedExecution { get; init; }
 }
 
 /// <summary>
@@ -145,8 +155,10 @@ internal static class McpCommandLine
     public const string ExportChartsToken = "--export-charts";
     public const string ImportSearchKnowledgeToken = "--import-search-knowledge";
     public const string RebuildSearchIndexToken = "--rebuild-search-index";
+    public const string VerifyBackupPackageToken = "--verify-backup-package";
     public const string ValidateLaunchArgsToken = "--validate-launch-args";
     public const string EnableExecutionToken = "--enable-execution";
+    public const string AllowUnisolatedExecutionToken = "--allow-unisolated-execution";
     public const string EnableDiscussionToken = McpToolsetProfiles.EnableDiscussionToken;
     public const string EnableNotesWriteToken = "--enable-notes-write";
     public const string EnablePortfolioWriteToken = "--enable-portfolio-write";
@@ -190,6 +202,7 @@ internal static class McpCommandLine
         bool version = false;
         bool initPortfolio = false;
         bool enableExecution = false;
+        bool allowUnisolatedExecution = false;
         bool enableDiscussion = false;
         bool enableNotesWrite = false;
         bool enablePortfolioWrite = false;
@@ -242,6 +255,16 @@ internal static class McpCommandLine
                 return ParseRebuildSearchIndex(args);
             }
 
+            if (string.Equals(token, VerifyBackupPackageToken, StringComparison.Ordinal))
+            {
+                if (processed > 0)
+                {
+                    return Invalid(token);
+                }
+
+                return ParseVerifyBackupPackage(args);
+            }
+
             if (string.Equals(token, ValidateLaunchArgsToken, StringComparison.Ordinal))
             {
                 if (processed > 0)
@@ -287,6 +310,10 @@ internal static class McpCommandLine
             else if (string.Equals(token, EnableExecutionToken, StringComparison.Ordinal))
             {
                 enableExecution = true;
+            }
+            else if (string.Equals(token, AllowUnisolatedExecutionToken, StringComparison.Ordinal))
+            {
+                allowUnisolatedExecution = true;
             }
             else if (string.Equals(token, EnableDiscussionToken, StringComparison.Ordinal))
             {
@@ -440,7 +467,7 @@ internal static class McpCommandLine
             enablePortfolioWrite,
             enableChartExport,
             enableDrawingsWrite,
-            dataDir) { EnableWatchlistWrite = enableWatchlistWrite };
+            dataDir) { EnableWatchlistWrite = enableWatchlistWrite, AllowUnisolatedExecution = allowUnisolatedExecution };
     }
 
     private static McpCommandLineResult ParseExportCharts(string[] args)
@@ -1340,6 +1367,56 @@ internal static class McpCommandLine
 
         return new McpCommandLineResult(
             new McpCommand.RebuildSearchIndex(new RebuildSearchIndexCliOptions(force, json)),
+            EnableExecution: false);
+    }
+
+    private static McpCommandLineResult ParseVerifyBackupPackage(string[] args)
+    {
+        string? packageDir = null;
+        string? manifestPath = null;
+        string? destinationDir = null;
+        bool json = false;
+
+        for (int index = 1; index < args.Length; index++)
+        {
+            string token = args[index];
+            switch (token)
+            {
+                case "--package-dir":
+                    if (packageDir is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out packageDir, out string? pkgErr)) return InvalidMessage(pkgErr!);
+                    break;
+                case "--manifest":
+                    if (manifestPath is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out manifestPath, out string? manErr)) return InvalidMessage(manErr!);
+                    break;
+                case "--destination-dir":
+                    if (destinationDir is not null) return InvalidMessage(DuplicateArgumentMessage(token));
+                    if (!TryReadValue(args, ref index, token, out destinationDir, out string? destErr)) return InvalidMessage(destErr!);
+                    break;
+                case "--json":
+                    if (json) return InvalidMessage(DuplicateArgumentMessage(token));
+                    json = true;
+                    break;
+                case "--apply":
+                case "--restore":
+                case "--repair":
+                case "--pre-restore-dir":
+                case "--create":
+                case "--write":
+                    return InvalidMessage($"Write/restore mode '{token}' is prohibited during verify-only {VerifyBackupPackageToken}.");
+                default:
+                    return Invalid(token);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(packageDir))
+        {
+            return InvalidMessage($"{VerifyBackupPackageToken} requires --package-dir <path>. Run with {HelpToken}.");
+        }
+
+        return new McpCommandLineResult(
+            new McpCommand.VerifyBackupPackage(new VerifyBackupPackageCliOptions(packageDir, manifestPath, destinationDir, json)),
             EnableExecution: false);
     }
 

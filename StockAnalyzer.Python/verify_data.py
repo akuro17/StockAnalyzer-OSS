@@ -71,6 +71,11 @@ if __name__ == "__main__":
         help="Update Data/Quarantine/ohlc_quarantine.json during --audit-all.",
     )
     parser.add_argument(
+        "--diagnostic-dry-run",
+        action="store_true",
+        help="Run read-only diagnostic dry-run breaker evaluation during --audit-all without mutating files or manifests.",
+    )
+    parser.add_argument(
         "--data-dir",
         type=str,
         default=None,
@@ -78,17 +83,27 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    if args.diagnostic_dry_run and not args.audit_all:
+        parser.error("--diagnostic-dry-run requires --audit-all")
+    if args.diagnostic_dry_run and args.sync_quarantine:
+        parser.error("--diagnostic-dry-run cannot be combined with --sync-quarantine")
+
     if args.audit_all:
         import sys
         import data_quality_audit
         daily_dir = resolve_daily_dir(args.data_dir)
         try:
-            report = data_quality_audit.audit_all_daily(daily_dir, sync_quarantine=args.sync_quarantine)
+            report = data_quality_audit.audit_all_daily(
+                daily_dir,
+                sync_quarantine=args.sync_quarantine,
+                diagnostic_dry_run=args.diagnostic_dry_run,
+            )
         except Exception as exc:
             sys.stdout.write(data_quality_audit.render({"schema_version": data_quality_audit.SCHEMA_VERSION, "error": str(exc)}) + "\n")
             sys.exit(data_quality_audit.EXIT_ERROR)
         sys.stdout.write(data_quality_audit.render(report) + "\n")
-        sys.exit(data_quality_audit.EXIT_ERROR if "error" in report else data_quality_audit.EXIT_OK)
+        has_err = "error" in report or bool(report.get("incomplete"))
+        sys.exit(data_quality_audit.EXIT_ERROR if has_err else data_quality_audit.EXIT_OK)
 
     if not args.ticker:
         parser.error("ticker is required unless --audit-all is specified")

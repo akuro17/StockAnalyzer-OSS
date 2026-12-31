@@ -339,17 +339,20 @@
                     </ScrollViewer>
                 </TabItem>
 
-                <!-- Tab 3: History (OHLCV time series, newest first, with continuity-preserving delete) -->
+                <!-- Tab 3: History (OHLCV time series, newest first, direct cell editing, simple row insertion, save & undo restore) -->
                 <TabItem Header="{l:Localize Dialog_Tab_History}" FontSize="{DynamicResource BaseFontSize}">
-                    <Grid RowDefinitions="*, Auto" Margin="0,12,0,0">
+                    <Grid RowDefinitions="*, Auto, Auto, Auto" Margin="0,12,0,0">
                         <Border Grid.Row="0"
                                 BorderBrush="{DynamicResource Brush.Border.Primary}"
                                 BorderThickness="1" CornerRadius="{StaticResource Radius.Sm}" ClipToBounds="True">
                             <Grid>
-                                <DataGrid ItemsSource="{Binding HistoryRows}"
-                                          SelectedItem="{Binding SelectedHistoryRow, Mode=TwoWay}"
+                                <DataGrid x:Name="HistoryDataGrid"
+                                          AutomationProperties.AutomationId="HistoryDataGrid"
+                                          ItemsSource="{Binding RawHistoryRows}"
+                                          SelectedItem="{Binding SelectedRawHistoryRow, Mode=TwoWay}"
                                           SelectionMode="Single"
-                                          IsReadOnly="True"
+                                          IsReadOnly="False"
+                                          CanUserSortColumns="False"
                                           ScrollViewer.AllowAutoHide="False"
                                           AutoGenerateColumns="False"
                                           CanUserResizeColumns="False"
@@ -358,41 +361,130 @@
                                           BorderThickness="0"
                                           Background="{DynamicResource Brush.Background.Primary}">
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="{l:Localize Col_Date}" Binding="{Binding Timestamp, StringFormat={}{0:yyyy-MM-dd}}" Width="130"/>
-                                        <DataGridTextColumn Header="{l:Localize Col_Open}" Binding="{Binding Open, StringFormat={}{0:N2}}" Width="*"/>
-                                        <DataGridTextColumn Header="{l:Localize Col_High}" Binding="{Binding High, StringFormat={}{0:N2}}" Width="*"/>
-                                        <DataGridTextColumn Header="{l:Localize Col_Low}" Binding="{Binding Low, StringFormat={}{0:N2}}" Width="*"/>
-                                        <DataGridTextColumn Header="{l:Localize Col_Close}" Binding="{Binding Close, StringFormat={}{0:N2}}" Width="*"/>
-                                        <DataGridTextColumn Header="{l:Localize Col_Volume}" Binding="{Binding Volume, StringFormat={}{0:N0}}" Width="*"/>
+                                        <DataGridTextColumn Header="{l:Localize Col_Date}" Binding="{Binding DateDisplay}" IsReadOnly="True" Width="130"/>
+                                        <DataGridTextColumn Header="{l:Localize Col_Open}" Binding="{Binding OpenInput, Mode=TwoWay}" Width="*"/>
+                                        <DataGridTextColumn Header="{l:Localize Col_High}" Binding="{Binding HighInput, Mode=TwoWay}" Width="*"/>
+                                        <DataGridTextColumn Header="{l:Localize Col_Low}" Binding="{Binding LowInput, Mode=TwoWay}" Width="*"/>
+                                        <DataGridTextColumn Header="{l:Localize Col_Close}" Binding="{Binding CloseInput, Mode=TwoWay}" Width="*"/>
+                                        <DataGridTextColumn Header="{l:Localize Col_Volume}" Binding="{Binding VolumeInput, Mode=TwoWay}" Width="*"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
 
-                                <!-- Zero-State overlay: shown only when the ticker has no time series data -->
-                                <TextBlock Text="{l:Localize History_NoDataMessage}"
-                                           IsVisible="{Binding !HasHistoryData}"
+                                <!-- Zero-State / Empty Filter / Error / Blocked overlay -->
+                                <TextBlock AutomationProperties.AutomationId="HistoryStatusOverlay"
+                                           Text="{Binding HistoryStatusMessage}"
+                                           IsVisible="{Binding IsHistoryOverlayVisible}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           TextWrapping="Wrap"
                                            Foreground="{DynamicResource Brush.Text.Secondary}"
                                            FontSize="{DynamicResource HelperFontSize}"/>
                             </Grid>
                         </Border>
 
-                        <!-- Sync (refresh from source) and Delete-from-selection actions -->
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="12">
-                            <Button Command="{Binding SyncHistoryCommand}"
+                        <!-- Simple inline Date + OHLCV insertion bar -->
+                        <Grid Grid.Row="1" ColumnDefinitions="130, *, *, *, *, *, Auto" ColumnSpacing="8" Margin="0,10,0,0">
+                            <Grid.Styles>
+                                <Style Selector="TextBox">
+                                    <Setter Property="FontSize" Value="{DynamicResource DetailFontSize}"/>
+                                    <Setter Property="MinHeight" Value="0"/>
+                                    <Setter Property="Padding" Value="10,5"/>
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="VerticalContentAlignment" Value="Center"/>
+                                </Style>
+                            </Grid.Styles>
+                            <TextBox Grid.Column="0" AutomationProperties.AutomationId="HistoryInsertDateTextBox"
+                                     Text="{Binding InsertDateText, Mode=TwoWay}" Watermark="yyyy-MM-dd"/>
+                            <TextBox Grid.Column="1" AutomationProperties.AutomationId="HistoryInsertOpenTextBox"
+                                     Text="{Binding InsertOpenText, Mode=TwoWay}" Watermark="{l:Localize Col_Open}"/>
+                            <TextBox Grid.Column="2" AutomationProperties.AutomationId="HistoryInsertHighTextBox"
+                                     Text="{Binding InsertHighText, Mode=TwoWay}" Watermark="{l:Localize Col_High}"/>
+                            <TextBox Grid.Column="3" AutomationProperties.AutomationId="HistoryInsertLowTextBox"
+                                     Text="{Binding InsertLowText, Mode=TwoWay}" Watermark="{l:Localize Col_Low}"/>
+                            <TextBox Grid.Column="4" AutomationProperties.AutomationId="HistoryInsertCloseTextBox"
+                                     Text="{Binding InsertCloseText, Mode=TwoWay}" Watermark="{l:Localize Col_Close}"/>
+                            <TextBox Grid.Column="5" AutomationProperties.AutomationId="HistoryInsertVolumeTextBox"
+                                     Text="{Binding InsertVolumeText, Mode=TwoWay}" Watermark="{l:Localize Col_Volume}"/>
+                            <Button Grid.Column="6" AutomationProperties.AutomationId="HistoryInsertRowButton"
+                                    AutomationProperties.Name="{l:Localize Btn_Insert}"
+                                    Command="{Binding InsertHistoryRowCommand}"
                                     Theme="{DynamicResource PrimaryButtonStyle}"
-                                    MinWidth="100" MinHeight="36"
-                                    HorizontalContentAlignment="Center"
-                                    ToolTip.Tip="{l:Localize Btn_Sync}">
-                                <TextBlock Text="{l:Localize Btn_Sync}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    FontSize="{DynamicResource DetailFontSize}"
+                                    MinWidth="100" MinHeight="0" Padding="12,0" Margin="0"
+                                    VerticalAlignment="Stretch"
+                                    HorizontalContentAlignment="Center">
+                                <TextBlock Text="{l:Localize Btn_Insert}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             </Button>
-                            <Button Command="{Binding DeleteHistoryFromSelectedCommand}"
-                                    Theme="{DynamicResource PrimaryButtonStyle}"
-                                    MinWidth="100" MinHeight="36"
-                                    HorizontalContentAlignment="Center"
-                                    ToolTip.Tip="{l:Localize Btn_Delete}">
-                                <TextBlock Text="{l:Localize Btn_Delete}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            </Button>
-                        </StackPanel>
+                        </Grid>
+
+                        <!-- Concise inline status / parse feedback -->
+                        <TextBlock Grid.Row="2"
+                                   AutomationProperties.AutomationId="HistoryEditMessageText"
+                                   Text="{Binding HistoryEditMessage}"
+                                   IsVisible="{Binding HistoryEditMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                   Foreground="{DynamicResource Brush.Semantic.Warning}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   TextWrapping="Wrap" Margin="0,6,0,0"/>
+
+                        <!-- Action row: Abnormal bars, Sync, Regenerate, Save, Restore, Delete -->
+                        <ScrollViewer Grid.Row="3"
+                                      AutomationProperties.AutomationId="HistoryActionScrollViewer"
+                                      Margin="0,10,0,0"
+                                      AllowAutoHide="False"
+                                      HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Disabled">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12">
+                                <StackPanel.Styles>
+                                    <Style Selector="Button">
+                                        <Setter Property="Margin" Value="0"/>
+                                    </Style>
+                                </StackPanel.Styles>
+                                <CheckBox AutomationProperties.AutomationId="HistoryAbnormalBarsCheckBox"
+                                          Content="{l:Localize History_Filter_AbnormalBars}"
+                                          IsChecked="{Binding IsAbnormalBarsFilterEnabled, Mode=TwoWay}"
+                                          VerticalAlignment="Center"/>
+                                <Button AutomationProperties.AutomationId="HistorySyncButton"
+                                        Command="{Binding SyncHistoryCommand}"
+                                        Theme="{DynamicResource PrimaryButtonStyle}"
+                                        MinWidth="100" MinHeight="36"
+                                        HorizontalContentAlignment="Center"
+                                        ToolTip.Tip="{l:Localize Btn_Sync}">
+                                    <TextBlock Text="{l:Localize Btn_Sync}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Button>
+                                <Button AutomationProperties.AutomationId="HistoryRegenerate"
+                                        AutomationProperties.Name="{l:Localize Btn_Regenerate}"
+                                        Command="{Binding RegenerateHistoryCommand}"
+                                        Theme="{DynamicResource PrimaryButtonStyle}"
+                                        MinWidth="100" MinHeight="36"
+                                        HorizontalContentAlignment="Center">
+                                    <TextBlock Text="{l:Localize Btn_Regenerate}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Button>
+                                <Button AutomationProperties.AutomationId="HistorySaveButton"
+                                        AutomationProperties.Name="{l:Localize Btn_Save}"
+                                        Command="{Binding SaveHistoryChangesCommand}"
+                                        Theme="{DynamicResource PrimaryButtonStyle}"
+                                        MinWidth="100" MinHeight="36"
+                                        HorizontalContentAlignment="Center">
+                                    <TextBlock Text="{l:Localize Btn_Save}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Button>
+                                <Button AutomationProperties.AutomationId="HistoryRestoreButton"
+                                        AutomationProperties.Name="{l:Localize Btn_Restore}"
+                                        Command="{Binding RestoreHistoryCommand}"
+                                        Theme="{DynamicResource PrimaryButtonStyle}"
+                                        MinWidth="100" MinHeight="36"
+                                        HorizontalContentAlignment="Center">
+                                    <TextBlock Text="{l:Localize Btn_Restore}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Button>
+                                <Button AutomationProperties.AutomationId="HistoryDeleteButton"
+                                        Command="{Binding DeleteHistoryFromSelectedCommand}"
+                                        IsEnabled="{Binding IsDeleteButtonEnabled}"
+                                        Theme="{DynamicResource PrimaryButtonStyle}"
+                                        MinWidth="100" MinHeight="36"
+                                        HorizontalContentAlignment="Center"
+                                        ToolTip.Tip="{l:Localize Btn_Delete}">
+                                    <TextBlock Text="{l:Localize Btn_Delete}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Button>
+                            </StackPanel>
+                        </ScrollViewer>
                     </Grid>
                 </TabItem>
             </TabControl>
@@ -483,6 +575,19 @@
                            Foreground="{DynamicResource Brush.Semantic.Warning}"
                            FontSize="{DynamicResource DetailFontSize}"
                            VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding BundlesSaveFailedText}"
+                           IsVisible="{Binding IsBundlesSaveFailed}"
+                           Foreground="{DynamicResource Brush.Semantic.Warning}"
+                           FontSize="{DynamicResource DetailFontSize}"
+                           TextWrapping="Wrap" MaxWidth="420"
+                           VerticalAlignment="Center"/>
+                <Button Content="{l:Localize Dashboard_BundlesSaveRetry}"
+                        Command="{Binding RetrySaveCommand}"
+                        IsVisible="{Binding IsBundlesSaveFailed}"
+                        Theme="{DynamicResource SecondaryButtonStyle}"
+                        FontSize="{DynamicResource BaseFontSize}"
+                        MinWidth="100" Height="36"
+                        HorizontalContentAlignment="Center"/>
                 <Button Content="{l:Localize Btn_OK}"
                         Command="{Binding SaveCommand}"
                         Theme="{DynamicResource PrimaryButtonStyle}"

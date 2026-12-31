@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -182,8 +183,9 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
     /// by the dialog's owner (<c>DialogService.ShowNoteTrashDialogAsync</c>) after the dialog closes.</summary>
     public void Dispose()
     {
-        if (_isDisposed) return;
+        if (Interlocked.Exchange(ref _disposeOnce, 1) != 0) return;
         _isDisposed = true;
+        _lifetimeCts.Cancel();
 
         _notesSettingsManager.PropertyChanged -= _notesSettingsChangedHandler;
         _messenger.Unregister<NotesChangedExternallyMessage>(this);
@@ -192,8 +194,27 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         GC.SuppressFinalize(this);
     }
 
+    private readonly CancellationTokenSource _lifetimeCts = new();
+    private int _disposeOnce;
+    private long _latestRefreshGeneration;
     private Task _refreshChain = Task.CompletedTask;
     private readonly object _refreshChainLock = new();
+
+    private sealed record UiRefreshDispatchState(
+        NoteTrashViewModel ViewModel,
+        long Generation,
+        CancellationToken CallerToken,
+        CancellationToken LifetimeToken,
+        bool Succeeded,
+        IReadOnlyList<Note>? DeletedNotes);
+
+    internal void SetLatestRefreshGenerationForTest(long generation)
+    {
+        lock (_refreshChainLock)
+        {
+            _latestRefreshGeneration = generation;
+        }
+    }
 
     /// <summary>
     /// Reloads the trash list. Calls are serialized onto a single chain (same rationale as
@@ -204,9 +225,27 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
     public Task RefreshAsync(CancellationToken ct = default)
     {
         if (_isDisposed) return Task.CompletedTask;
+        if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
+
         lock (_refreshChainLock)
         {
-            _refreshChain = _refreshChain.ContinueWith(_ => RefreshCoreAsync(ct), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+            if (_isDisposed) return Task.CompletedTask;
+            if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
+
+            long generation = checked(_latestRefreshGeneration + 1);
+            _latestRefreshGeneration = generation;
+
+            _refreshChain = _refreshChain.ContinueWith(
+                static (_, state) =>
+                {
+                    var (vm, gen, token) = ((NoteTrashViewModel, long, CancellationToken))state!;
+                    return vm.RefreshCoreAsync(gen, token);
+                },
+                (this, generation, ct),
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+
             return _refreshChain;
         }
     }
@@ -214,45 +253,98 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
     private async Task RefreshInBackgroundAsync()
     {
         try { await RefreshAsync().ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_isDisposed || _lifetimeCts.IsCancellationRequested)
+        {
+            // Expected during disposal/shutdown while a background refresh was queued or waiting on UI dispatch.
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger?.LogWarning("Cannot refresh the Notes Trash list ({ErrorType}).", ex.GetType().Name);
         }
     }
 
-    private async Task RefreshCoreAsync(CancellationToken ct)
+    private async Task RefreshCoreAsync(long generation, CancellationToken ct)
     {
-        if (_isDisposed) return;
+        CancellationToken lifetimeToken = _lifetimeCts.Token;
+        if (_isDisposed || lifetimeToken.IsCancellationRequested)
+        {
+            if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+            throw new OperationCanceledException(lifetimeToken);
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetimeToken);
+        CancellationToken linkedToken = linkedCts.Token;
+
         IReadOnlyList<Note> deleted;
         try
         {
-            deleted = await _noteRepository.GetAllDeletedAsync(ct).ConfigureAwait(false);
+            deleted = await _noteRepository.GetAllDeletedAsync(linkedToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            PostToUi(() => SetReadFailed(true));
-            throw;
+            ExceptionDispatchInfo edi = ExceptionDispatchInfo.Capture(ex);
+            var failState = new UiRefreshDispatchState(this, generation, ct, lifetimeToken, Succeeded: false, DeletedNotes: null);
+            await PostAsyncToUi(
+                static state =>
+                {
+                    state.ViewModel.ApplyRefreshOutcomeOnUi(state);
+                    return Task.CompletedTask;
+                },
+                failState).WaitAsync(linkedToken).ConfigureAwait(false);
+
+            linkedToken.ThrowIfCancellationRequested();
+            edi.Throw();
+            return;
         }
 
-        void UpdateCollection()
-        {
-            if (_isDisposed) return;
-            SetReadFailed(false);
-            DeletedNotes.Clear();
-            foreach (var note in deleted)
+        var successState = new UiRefreshDispatchState(this, generation, ct, lifetimeToken, Succeeded: true, DeletedNotes: deleted);
+        await PostAsyncToUi(
+            static state =>
             {
-                DeletedNotes.Add(new NoteTrashItemViewModel(
-                    note,
-                    HandleRestoreRequestedAsync,
-                    HandlePermanentlyDeleteRequestedAsync,
-                    _notesSettingsManager.BodyFontSize,
-                    _notesSettingsManager.BodyTextColor,
-                    _notesSettingsManager.BodyBackgroundColor,
-                    () => IsStorageWritable));
-            }
+                state.ViewModel.ApplyRefreshOutcomeOnUi(state);
+                return Task.CompletedTask;
+            },
+            successState).WaitAsync(linkedToken).ConfigureAwait(false);
+    }
+
+    private void ApplyRefreshOutcomeOnUi(UiRefreshDispatchState state)
+    {
+        if (_isDisposed || state.LifetimeToken.IsCancellationRequested || state.CallerToken.IsCancellationRequested)
+        {
+            return;
         }
 
-        PostToUi(UpdateCollection);
+        if (state.Generation != Volatile.Read(ref _latestRefreshGeneration))
+        {
+            return;
+        }
+
+        if (!state.Succeeded)
+        {
+            SetReadFailed(true);
+            return;
+        }
+
+        SetReadFailed(false);
+        DeletedNotes.Clear();
+        if (state.DeletedNotes is null)
+        {
+            return;
+        }
+
+        foreach (var note in state.DeletedNotes)
+        {
+            DeletedNotes.Add(new NoteTrashItemViewModel(
+                note,
+                HandleRestoreRequestedAsync,
+                HandlePermanentlyDeleteRequestedAsync,
+                _notesSettingsManager.BodyFontSize,
+                _notesSettingsManager.BodyTextColor,
+                _notesSettingsManager.BodyBackgroundColor,
+                () => IsStorageWritable));
+        }
     }
 
     private void SetReadFailed(bool failed)
@@ -294,6 +386,21 @@ public partial class NoteTrashViewModel : ViewModelBase, IDisposable
         {
             global::Avalonia.Threading.Dispatcher.UIThread.Post(action);
         }
+    }
+
+    private Task PostAsyncToUi<TState>(Func<TState, Task> action, TState state)
+    {
+        if (_dispatcherService is not null)
+        {
+            return _dispatcherService.PostAsync(action, state);
+        }
+
+        if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            return action(state);
+        }
+
+        return global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => action(state));
     }
 
     private async Task<bool> TryMutateAsync(Func<Task> mutation)

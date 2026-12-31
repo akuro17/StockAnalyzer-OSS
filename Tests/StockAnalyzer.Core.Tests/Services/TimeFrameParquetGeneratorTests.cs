@@ -192,6 +192,46 @@ public sealed class TimeFrameParquetGeneratorTests : IDisposable
         Assert.Equal(1, failed);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SingleDiagnostics_UsesOnlyTheOriginalEvaluation(bool includeEntry)
+    {
+        const string symbol = "AAA";
+        await WriteDailyParquetAsync(symbol, CreateDailyBars(new DateTime(2026, 1, 6), 1));
+        var entry = includeEntry ? new OhlcQuarantineEntry(symbol, 1, 1, 1, 0, null,
+            [nameof(CandleViolationCode.LowAboveClose)], DateTimeOffset.UnixEpoch) : null;
+        var store = new Mock<IOhlcQuarantineStore>(MockBehavior.Strict);
+        store.Setup(s => s.EvaluateSymbolAsync(symbol, CancellationToken.None))
+            .ReturnsAsync(new OhlcQuarantineStatus(true, entry, false));
+        var generator = new TimeFrameParquetGenerator(_dbManager, _settings, quarantineStore: store.Object);
+        var result = await generator.GenerateSingleWithDiagnosticsAsync(symbol, default);
+        Assert.Equal(1, result.Failed);
+        Assert.Same(entry, result.Blocked);
+        store.Verify(s => s.EvaluateSymbolAsync(symbol, CancellationToken.None), Times.Once);
+        store.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task SingleDiagnostics_RawRejectionAndCorruptManifestHaveNoDecisionEntry()
+    {
+        const string symbol = "AAA";
+        await WriteDailyParquetAsync(symbol, [Bar(2022, 5, 17, 2622, 2643, 2601, 2599, 1354000)]);
+        var store = new OhlcQuarantineStore(_dbManager, _settings);
+        var generator = new TimeFrameParquetGenerator(_dbManager, _settings, quarantineStore: store);
+        foreach (var source in new[] { _generator, generator })
+        {
+            var result = await source.GenerateSingleWithDiagnosticsAsync(symbol, default);
+            Assert.Equal(1, result.Failed);
+            Assert.Null(result.Blocked);
+        }
+        Assert.True(File.Exists(store.ManifestPath));
+        File.WriteAllText(store.ManifestPath, "{");
+        var corrupt = await generator.GenerateSingleWithDiagnosticsAsync(symbol, default);
+        Assert.Equal(1, corrupt.Failed);
+        Assert.Null(corrupt.Blocked);
+    }
+
     [Fact]
     public async Task GenerateAsync_AllSymbols_GeneratesFromDailyParquetFolder()
     {

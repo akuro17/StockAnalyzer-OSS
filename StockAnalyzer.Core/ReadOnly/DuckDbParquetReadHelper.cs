@@ -14,7 +14,8 @@ namespace StockAnalyzer.Core.ReadOnly;
 internal readonly record struct ParquetFileCacheKey(
     string FullPath,
     long Length,
-    long LastWriteTimeUtcTicks);
+    long LastWriteTimeUtcTicks,
+    string? GenerationId = null);
 
 internal sealed class ParquetFileCacheKeyComparer : IEqualityComparer<ParquetFileCacheKey>
 {
@@ -27,10 +28,11 @@ internal sealed class ParquetFileCacheKeyComparer : IEqualityComparer<ParquetFil
     public bool Equals(ParquetFileCacheKey x, ParquetFileCacheKey y)
         => x.Length == y.Length
            && x.LastWriteTimeUtcTicks == y.LastWriteTimeUtcTicks
+           && string.Equals(x.GenerationId, y.GenerationId, StringComparison.Ordinal)
            && PathComparer.Equals(x.FullPath, y.FullPath);
 
     public int GetHashCode(ParquetFileCacheKey obj)
-        => HashCode.Combine(PathComparer.GetHashCode(obj.FullPath), obj.Length, obj.LastWriteTimeUtcTicks);
+        => HashCode.Combine(PathComparer.GetHashCode(obj.FullPath), obj.Length, obj.LastWriteTimeUtcTicks, obj.GenerationId);
 }
 
 internal static class DuckDbParquetReadHelper

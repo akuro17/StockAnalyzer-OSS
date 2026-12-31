@@ -35,6 +35,7 @@ using Xunit;
 
 namespace StockAnalyzer.Core.Tests.Services;
 
+[Collection("ChildProcess")]
 public sealed class OhlcQuarantineStoreTests : IDisposable
 {
     private readonly string _root;
@@ -362,5 +363,89 @@ public sealed class OhlcQuarantineStoreTests : IDisposable
         var sandboxOrchestrator = Assert.IsType<TrainingOrchestrator>(orchestratorDescriptor.ImplementationFactory!(fakeProvider.Object));
         const System.Reflection.BindingFlags nonPublicInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         Assert.Same(store, typeof(TrainingOrchestrator).GetField("_quarantineStore", nonPublicInstance)!.GetValue(sandboxOrchestrator));
+    }
+
+    [Fact]
+    public async Task Qr01_AssetClassProfiles_AllowNonPositivePricesOnlyForContinuousFutures()
+    {
+        WriteDailyParquet("CL=F", (new DateTime(2026, 1, 5), -5m, -1m, -6m, -2m, 100L));
+        WriteDailyParquet("ES=F", (new DateTime(2026, 1, 5), 0m, 10m, 0m, 5m, 100L));
+        WriteDailyParquet("USDJPY=X", (new DateTime(2026, 1, 5), 100m, 105m, 95m, -1m, 100L)); // FX: NO currency exemption
+        WriteDailyParquet("^GSPC", (new DateTime(2026, 1, 5), 100m, 105m, 95m, 0m, 100L));    // Index: rejected
+        WriteDailyParquet("7203-T", (new DateTime(2026, 1, 5), 100m, 105m, 95m, -2m, 100L));   // Equity: rejected
+        WriteDailyParquet("SYNTH_01", (new DateTime(2026, 1, 5), 100m, 105m, 95m, -3m, 100L)); // Non-futures/unmapped: rejected
+
+        var store = new OhlcQuarantineStore(_dbManager, _options);
+        OhlcDiagnosticDryRunReport report = await store.AuditDiagnosticDryRunAsync();
+
+        Assert.False(report.IsIncomplete);
+        Assert.Equal(6, report.CanonicalSymbolCount);
+        Assert.Equal(4, report.AnomalousSymbolCount);
+        Assert.Equal(new[] { "7203-T", "SYNTH_01", "USDJPY=X", "^GSPC" }, report.Entries.Select(e => e.Symbol).ToArray());
+    }
+
+    [Theory]
+    [InlineData(19, 1, OhlcDiagnosticBreakerState.Clear, false)]
+    [InlineData(20, 1, OhlcDiagnosticBreakerState.Clear, false)]
+    [InlineData(20, 2, OhlcDiagnosticBreakerState.Trip, true)]
+    [InlineData(1000, 50, OhlcDiagnosticBreakerState.Clear, false)]
+    [InlineData(1020, 51, OhlcDiagnosticBreakerState.Trip, true)]
+    [InlineData(0, 0, OhlcDiagnosticBreakerState.Skipped, false)]
+    public void Qr02_EvaluateDiagnosticBreaker_ExactThresholds_AndNullUnknownProjection(
+        int total, int anomalous, OhlcDiagnosticBreakerState expectedState, bool expectedTripped)
+    {
+        OhlcDiagnosticDryRunReport report = OhlcQuarantineStore.EvaluateDiagnosticBreaker(total, anomalous, projectedOwnedBytes: null);
+
+        Assert.False(report.IsIncomplete);
+        Assert.Equal(expectedState, report.BreakerState);
+        Assert.Equal(expectedTripped, report.IsTripped);
+        Assert.Null(report.ProjectedOwnedBytes);
+        Assert.Equal(100L * 1024L * 1024L, report.OwnedBytesThreshold);
+
+        if (total > 0)
+        {
+            Assert.Equal(OhlcDiagnosticBreakerState.Trip,
+                OhlcQuarantineStore.EvaluateDiagnosticBreaker(1, 0, projectedOwnedBytes: 100L * 1024L * 1024L).BreakerState);
+            Assert.Equal(OhlcDiagnosticBreakerState.Clear,
+                OhlcQuarantineStore.EvaluateDiagnosticBreaker(1, 0, projectedOwnedBytes: (100L * 1024L * 1024L) - 1).BreakerState);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => OhlcQuarantineStore.EvaluateDiagnosticBreaker(1, 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => OhlcQuarantineStore.EvaluateDiagnosticBreaker(1, 0, projectedOwnedBytes: -1));
+    }
+
+    [Fact]
+    public async Task Qr02_And_Qr03_DiagnosticDryRun_DetectsDuplicatesAsIncomplete_AndNeverMutatesOnMalformedOrCanceled()
+    {
+        WriteDailyParquet("7203-T", (new DateTime(2026, 1, 5), 100m, 105m, 95m, 102m, 1000L));
+        WriteDailyParquet("7203.T", (new DateTime(2026, 1, 5), 100m, 105m, 95m, 102m, 1000L));
+        await File.WriteAllBytesAsync(Path.Combine(_settings.DailyDataPath!, "CORRUPT.parquet"), new byte[] { 1, 2, 3, 4 });
+
+        var snapshot = Directory.GetFiles(_root, "*", SearchOption.AllDirectories)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToDictionary(p => p, p => (Bytes: File.ReadAllBytes(p), LastWriteUtc: File.GetLastWriteTimeUtc(p)));
+
+        var store = new OhlcQuarantineStore(_dbManager, _options);
+        OhlcDiagnosticDryRunReport report = await store.AuditDiagnosticDryRunAsync();
+
+        Assert.True(report.IsIncomplete);
+        Assert.Equal(OhlcDiagnosticBreakerState.Incomplete, report.BreakerState);
+        Assert.Contains("conflicting_duplicate:7203-T", report.IncompleteReasons);
+        Assert.Null(report.ProjectedOwnedBytes);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.AuditDiagnosticDryRunAsync(cancellationToken: cts.Token));
+
+        var after = Directory.GetFiles(_root, "*", SearchOption.AllDirectories)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(snapshot.Keys.ToArray(), after);
+        foreach (string path in after)
+        {
+            Assert.Equal(snapshot[path].Bytes, await File.ReadAllBytesAsync(path));
+            Assert.Equal(snapshot[path].LastWriteUtc, File.GetLastWriteTimeUtc(path));
+        }
+        Assert.False(File.Exists(store.ManifestPath));
     }
 }

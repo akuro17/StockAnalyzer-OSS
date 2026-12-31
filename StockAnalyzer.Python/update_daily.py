@@ -477,7 +477,7 @@ def validate_resync_file(path, stored_dates, symbol=None):
 
 
 def prepare_ticker(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False,
-                   trim_latest_bars=0, invocation=None):
+                   trim_latest_bars=0, invocation=None, candidate_output_dir=None):
     canonical = validate_and_canonicalize_ticker(symbol, auto_suffix_japanese_code=True)
     if canonical is None:
         logging.error(f"Skipping invalid ticker symbol: {symbol!r}")
@@ -485,6 +485,7 @@ def prepare_ticker(provider, symbol, delay=None, start_period=5, full_history=Fa
     symbol = canonical
     file_path = os.path.join(DATA_ROOT, f"{symbol}.parquet")
     existing_daily_path = file_path if os.path.exists(file_path) else resolve_parquet_path(DATA_ROOT, symbol, ".parquet")
+    target_path = os.path.join(os.path.abspath(candidate_output_dir), f"{symbol}.parquet") if candidate_output_dir else file_path
 
     start_ts = WHOLE_HISTORY_START_TS
     existing_df = None
@@ -524,7 +525,7 @@ def prepare_ticker(provider, symbol, delay=None, start_period=5, full_history=Fa
             raise ValueError(f"Failed to download initial data for new ticker {symbol} (data is empty or failed)")
         logging.info(f"{symbol}: No new data found.")
         if trimmed:
-            return prepare_daily_stage(PreparedDailyUpdate(symbol, file_path, existing_daily_path, existing_df, "Trimmed", invocation=invocation))
+            return prepare_daily_stage(PreparedDailyUpdate(symbol, target_path, existing_daily_path, existing_df, "Trimmed", invocation=invocation))
         return None
 
     df_new = normalize_vendor_frame(symbol, df_new_pd)
@@ -560,7 +561,7 @@ def prepare_ticker(provider, symbol, delay=None, start_period=5, full_history=Fa
     df_combined = df_combined.filter(pl.col("date").is_not_null() & pl.col("close").is_not_null())
 
     return prepare_daily_stage(PreparedDailyUpdate(
-        symbol, file_path, existing_daily_path, df_combined, action, resync_stored_dates, invocation=invocation))
+        symbol, target_path, existing_daily_path, df_combined, action, resync_stored_dates, invocation=invocation))
 
 
 def _inspect_daily_for_quarantine(canonical_symbol, file_path):
@@ -570,12 +571,17 @@ def _inspect_daily_for_quarantine(canonical_symbol, file_path):
     return data_quality_audit.inspect_daily_file_for_quarantine(canonical_symbol, file_path)
 
 
-def publish_ticker(provider, candidate, pair_basis_evidence=False):
+def publish_ticker(provider, candidate, pair_basis_evidence=False, candidate_only=False):
     symbol, file_path = candidate.symbol, candidate.file_path
     existing_daily_path, df_combined = candidate.existing_daily_path, candidate.frame
     resync_stored_dates, action = candidate.resync_stored_dates, candidate.action
     tmp_path = candidate.stage_path
     try:
+        if candidate_only:
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
+            os.replace(tmp_path, file_path)
+            logging.info(f"{symbol}: {action} candidate staged for managed publication. Total rows: {len(df_combined)}")
+            return True, 0
         evidence = None
         if pair_basis_evidence:
             try:
@@ -653,13 +659,15 @@ def publish_ticker(provider, candidate, pair_basis_evidence=False):
 
 
 def _update_ticker_impl(provider, symbol, delay=None, start_period=5, full_history=False, force_period=False,
-                        pair_basis_evidence=False, trim_latest_bars=0, before_publish=None, invocation=None):
-    candidate = prepare_ticker(provider, symbol, delay, start_period, full_history, force_period, trim_latest_bars, invocation)
+                        pair_basis_evidence=False, trim_latest_bars=0, before_publish=None, invocation=None,
+                        candidate_output_dir=None):
+    candidate = prepare_ticker(provider, symbol, delay, start_period, full_history, force_period, trim_latest_bars, invocation,
+                               candidate_output_dir=candidate_output_dir)
     try:
         # A valid no-update request may still explicitly refresh metadata.
         if before_publish is not None:
             before_publish()
-        return publish_ticker(provider, candidate, pair_basis_evidence) if candidate is not None else (False, 0)
+        return publish_ticker(provider, candidate, pair_basis_evidence, candidate_only=bool(candidate_output_dir)) if candidate is not None else (False, 0)
     finally:
         if candidate is not None:
             candidate.cleanup()
@@ -701,6 +709,8 @@ def main():
     parser.add_argument("--trim-latest-bars", type=int, default=0)
     parser.add_argument("--force-metadata", action="store_true")
     parser.add_argument("--impute-missing", action="store_true")
+    parser.add_argument("--candidate-output-dir", type=str, default=None,
+                        help="Isolated directory for staged candidate Parquet output in broker-managed mode.")
     add_report_arguments(parser)
     args = parser.parse_args()
     validate_stage_owner(parser, args, child=True)
@@ -732,6 +742,7 @@ def run_daily_update(args, tickers, kept, protected):
     total_invalid_bars = 0
     tickers_with_invalid_bars = 0
     for symbol in kept:
+        candidate_dir = getattr(args, "candidate_output_dir", None)
         try:
             updated, invalid_bars = _update_ticker_impl(
                 provider,
@@ -743,7 +754,8 @@ def run_daily_update(args, tickers, kept, protected):
                 pair_basis_evidence=args.pair_basis_evidence,
                 trim_latest_bars=args.trim_latest_bars,
                 invocation=invocation,
-                before_publish=(lambda: refresh_metadata(symbol, args.impute_missing, invocation)) if args.force_metadata else None,
+                candidate_output_dir=candidate_dir,
+                before_publish=(lambda: refresh_metadata(symbol, args.impute_missing, invocation)) if (args.force_metadata and not candidate_dir) else None,
             )
             outcomes[symbol] = result_entry(symbol, "Published" if updated else "NoUpdate", version=version)
             if updated:

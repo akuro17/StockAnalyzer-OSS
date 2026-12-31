@@ -110,7 +110,11 @@ public static class PathDiscovery
     }
 
     public static string ResolveDataPath(string? configPath, string defaultFolderName = StockAnalyzer.Core.Models.MarketDataSettings.DefaultDailyDataPath, string? filePattern = null)
+        => ResolveDataPath(configPath, defaultFolderName, filePattern, out _);
+
+    internal static string ResolveDataPath(string? configPath, string defaultFolderName, string? filePattern, out string? solutionCheckout)
     {
+        solutionCheckout = null;
         Log($"[ResolveDataPath] configPath: {configPath}, default: {defaultFolderName}, pattern: {filePattern}");
         if (Environment.GetEnvironmentVariable(UiTestEnabledEnvironmentVariable) == "1")
         {
@@ -173,6 +177,7 @@ public static class PathDiscovery
 
             if (slnExists)
             {
+                solutionCheckout = current;
                 int dataIdx = relativePath.IndexOf(DataFolderName, StringComparison.OrdinalIgnoreCase);
                 if (dataIdx >= 0)
                 {
@@ -209,6 +214,13 @@ public static class PathDiscovery
             resolvedPath = fallbackDataDir ?? candidate;
         }
 
+        CreateResolvedDataPath(resolvedPath);
+        return resolvedPath;
+    }
+
+    // Shared by a caller that already resolved the same path without creating it.
+    internal static void CreateResolvedDataPath(string resolvedPath)
+    {
         // OSS requirement: Auto-create directory if it doesn't exist
         try
         {
@@ -222,7 +234,6 @@ public static class PathDiscovery
             // Ignore failure to guarantee resilience (e.g. read-only media)
         }
 
-        return resolvedPath;
     }
 
     /// <summary>
@@ -240,7 +251,11 @@ public static class PathDiscovery
     /// <see cref="AppDomain.BaseDirectory"/>; tests pass a temporary tree.
     /// </summary>
     public static string ResolveDataPathWithoutCreating(string? configPath, string defaultFolderName = StockAnalyzer.Core.Models.MarketDataSettings.DefaultDailyDataPath, string? filePattern = null, string? baseDirectory = null)
+        => ResolveDataPathWithoutCreating(configPath, defaultFolderName, filePattern, baseDirectory, out _);
+
+    internal static string ResolveDataPathWithoutCreating(string? configPath, string defaultFolderName, string? filePattern, string? baseDirectory, out string? solutionCheckout)
     {
+        solutionCheckout = null;
         if (Environment.GetEnvironmentVariable(UiTestEnabledEnvironmentVariable) == "1")
         {
             string isolatedRoot = Environment.GetEnvironmentVariable(UiTestDataRootEnvironmentVariable)
@@ -276,6 +291,7 @@ public static class PathDiscovery
 
             if (File.Exists(Path.Combine(current, SolutionFileName)))
             {
+                solutionCheckout = current;
                 return resolved;
             }
 
@@ -545,6 +561,58 @@ public static class PathDiscovery
     {
         var dataRoot = ResolveDataPathWithoutCreating(null, DataFolderName);
         return Path.Combine(dataRoot, ModelsFolderName, ModelGenerationsFolderName);
+    }
+
+    /// <summary>True when an existing filesystem entry (including a dangling link) is a reparse point or symbolic link, or cannot be inspected safely (fail-closed).</summary>
+    internal static bool IsReparsePointOrSymlink(string path)
+    {
+        try
+        {
+            FileAttributes attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+
+            string? linkTarget = (attrs & FileAttributes.Directory) != 0
+                ? new DirectoryInfo(path).LinkTarget
+                : new FileInfo(path).LinkTarget;
+            return linkTarget is not null;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    /// <summary>True when <paramref name="path"/> or any existing ancestor directory traverses a symbolic link or reparse point, or fails attribute inspection.</summary>
+    internal static bool HasReparsePointOrSymlinkInChain(string path)
+    {
+        for (string? current = Path.GetFullPath(path); !string.IsNullOrEmpty(current);)
+        {
+            if (IsReparsePointOrSymlink(current))
+            {
+                return true;
+            }
+
+            string? parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            current = parent;
+        }
+
+        return false;
     }
 
     private static void Log(string msg) { /* No-op for production */ }

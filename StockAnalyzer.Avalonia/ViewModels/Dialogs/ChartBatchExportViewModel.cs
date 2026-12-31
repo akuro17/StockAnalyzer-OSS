@@ -73,6 +73,24 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
     // Read the manager's current immutable settings reference once per explicit comparison request.
     internal Func<IReadOnlyList<ComparisonSeriesSettingItem>?>? CurrentComparisonStyles { get; set; }
 
+    private IReadOnlyList<string> _exceptionRows = Array.Empty<string>();
+    public IReadOnlyList<string> ExceptionRows
+    {
+        get => _exceptionRows;
+        private set { if (SetProperty(ref _exceptionRows, value)) OnPropertyChanged(nameof(HasExceptionRows)); }
+    }
+    public bool HasExceptionRows => ExceptionRows.Count > 0;
+
+    internal void PublishExceptionRows(IReadOnlyList<ChartExportExceptionTarget>? targets)
+    {
+        string failure = LocalizeOrDefault("Dialog_ExportChartImage_Batch_FailedRow", "Failed");
+        string pending = LocalizeOrDefault("Dialog_ExportChartImage_Batch_UnprocessedRow", "Unprocessed");
+        string format = LocalizeOrDefault("Dialog_ExportChartImage_Batch_ExceptionRowFormat", "{0}: {1} ({2}, {3}; unit {4}, target {5}) {6}");
+        ExceptionRows = (targets ?? Array.Empty<ChartExportExceptionTarget>()).Select(row =>
+            string.Format(CultureInfo.CurrentCulture, format, row.Status == ChartExportExceptionTarget.Unprocessed ? pending : failure,
+                row.RelativeKey, row.Symbol, row.TimeFrame, row.UnitIndex, row.TargetOrdinal, row.ReasonCode)).ToArray();
+    }
+
     private CancellationTokenSource? _batchCts;
     private Task? _activeBatchTask;
     private int _disposed;
@@ -460,6 +478,7 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
         ValidationMessage = string.Empty;
         StatusMessage = string.Empty;
         LastResult = null;
+        ExceptionRows = Array.Empty<string>();
         RequestedCount = 0;
         SucceededCount = 0;
         SkippedCount = 0;
@@ -677,6 +696,7 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
 
             ChartBatchExportResult result = await service.ExecuteAsync(request, progress, cts.Token).ConfigureAwait(true);
             LastResult = result;
+            PublishExceptionRows(result.ExceptionTargets);
             RequestedCount = result.Requested;
             SucceededCount = result.Succeeded;
             SkippedCount = result.Skipped;
@@ -711,6 +731,16 @@ public partial class ChartBatchExportViewModel : ViewModelBase, IDisposable
         }
         catch (ChartBatchExportException ex)
         {
+            if (ex.BatchEvidence is { } evidence)
+            {
+                LastResult = evidence;
+                RequestedCount = evidence.Requested;
+                SucceededCount = evidence.Succeeded;
+                SkippedCount = evidence.Skipped;
+                FailedCount = evidence.Failed;
+                CancelledCount = evidence.Cancelled;
+                PublishExceptionRows(evidence.ExceptionTargets);
+            }
             SetValidationFailure(ex.Message);
         }
         catch (Exception ex)

@@ -22,7 +22,11 @@ namespace StockAnalyzer.Core.Execution;
 public static class SandboxedExecutionServiceCollectionExtensions
 {
     /// <exception cref="ExecutionLimitsException">A configured execution setting is outside its band.</exception>
-    public static IServiceCollection AddStockAnalyzerSandboxedExecution(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddStockAnalyzerSandboxedExecution(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        bool enableExecution = false,
+        bool allowUnisolatedExecution = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -31,6 +35,19 @@ public static class SandboxedExecutionServiceCollectionExtensions
             ?? new SandboxedExecutionSettings();
         ExecutionLimits.Validate(settings);
         services.TryAddSingleton(settings);
+
+        if (enableExecution)
+        {
+            services.TryAddSingleton<IExecutionAdmissionAuditLog>(_ => new ExecutionAdmissionAuditLog(settings.AuditLogPath));
+            services.TryAddSingleton<IExecutionPrincipalProvider, ExecutionPrincipalProvider>();
+            services.TryAddSingleton<INetworkIsolationProbe, DefaultNetworkIsolationProbe>();
+            services.TryAddSingleton<IExecutionAdmissionGate>(sp => new ExecutionAdmissionGate(
+                enableExecution: true,
+                allowUnisolatedExecution: allowUnisolatedExecution,
+                sp.GetRequiredService<IExecutionAdmissionAuditLog>(),
+                sp.GetRequiredService<IExecutionPrincipalProvider>(),
+                sp.GetRequiredService<INetworkIsolationProbe>()));
+        }
 
         services.TryAddSingleton<IPythonExecutableResolver>(sp => new ConfiguredPythonExecutableResolver(
             sp.GetService<IOptions<PythonSettings>>() ?? Options.Create(new PythonSettings()),
@@ -44,7 +61,8 @@ public static class SandboxedExecutionServiceCollectionExtensions
             executableResolver: sp.GetRequiredService<IPythonExecutableResolver>(),
             limitSource: sp.GetService<ITrainingLimitSource>(),
             trainingBudgetCoordinator: SandboxTrainingBudget(sp.GetService<ITrainingLimitSource>()),
-            quarantineStore: sp.GetService<IOhlcQuarantineStore>()));
+            quarantineStore: sp.GetService<IOhlcQuarantineStore>(),
+            admissionGate: sp.GetService<IExecutionAdmissionGate>()));
         services.TryAddSingleton<ISandboxedExecutionGateway>(sp => new SandboxedExecutionGateway(
             sp.GetRequiredService<ITrainingOrchestrator>(),
             sp.GetRequiredService<IPythonExecutableResolver>(),
@@ -54,7 +72,8 @@ public static class SandboxedExecutionServiceCollectionExtensions
             modelRegistry: sp.GetService<IModelGenerationRegistry>(),
             portfolioSettings: sp.GetService<RlPortfolioSettings>(),
             limitSource: sp.GetService<ITrainingLimitSource>(),
-            quarantineStore: sp.GetService<IOhlcQuarantineStore>()));
+            quarantineStore: sp.GetService<IOhlcQuarantineStore>(),
+            admissionGate: sp.GetService<IExecutionAdmissionGate>()));
         return services;
     }
 

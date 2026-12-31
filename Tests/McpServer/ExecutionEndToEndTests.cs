@@ -51,10 +51,19 @@ public sealed class ExecutionEndToEndTests
             throw SkipException.ForSkip("No ticker of the application's ticker list has a daily file in its Data/Daily folder to train on.");
         }
 
+        if (!OperatingSystem.IsWindows())
+        {
+            throw SkipException.ForSkip("Unisolated execution exception is authorized for Windows E2E verification only.");
+        }
+
         IReadOnlyList<string> before = Snapshot(dataRoot);
         string jobId;
         string whole;
-        using (McpServerRuntime runtime = McpServerComposition.Create(new ConfigurationBuilder().Build(), new LogSink(new StringWriter()), enableExecution: true))
+        using (McpServerRuntime runtime = McpServerComposition.Create(
+            new ConfigurationBuilder().Build(),
+            new LogSink(new StringWriter()),
+            enableExecution: true,
+            allowUnisolatedExecution: true))
         {
             runtime.PrepareExecution();
             McpMessageDispatcher dispatcher = runtime.Dispatcher;

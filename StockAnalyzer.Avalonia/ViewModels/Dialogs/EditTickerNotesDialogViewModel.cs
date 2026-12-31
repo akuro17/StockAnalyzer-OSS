@@ -11,11 +11,15 @@ using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.HistoryCorrection;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Screener;
+using StockAnalyzer.Core.Models.UserSeries;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.HistoryCorrection;
 using StockAnalyzer.Core.Services.Screener;
+using StockAnalyzer.Core.Services.UserSeries;
 
 namespace StockAnalyzer.Avalonia.ViewModels.Dialogs;
 
@@ -107,6 +111,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
     [NotifyCanExecuteChangedFor(nameof(ApplyCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RetrySaveCommand))]
     private bool _isStrategyLoaded;
 
     /// <summary>True when the stored strategy of <see cref="Symbol"/> exists but cannot be read (Save and Apply stay disabled).</summary>
@@ -114,6 +119,18 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     private bool _isStrategyLoadFailed;
 
     private int _strategyLoadGeneration;
+
+    /// <summary>True while the newest signal-bundle edit is not on disk: the edit is kept, and Retry saves it again.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(RetrySaveCommand))]
+    private bool _isBundlesSaveFailed;
+
+    /// <summary>Localized reason shown next to the Retry action; empty while <see cref="IsBundlesSaveFailed"/> is false.</summary>
+    [ObservableProperty]
+    private string _bundlesSaveFailedText = string.Empty;
+
+    /// <summary>Sequence of the signal-bundle saves started by this dialog; only the newest one may change the dirty state.</summary>
+    private int _bundlesSaveSequence;
 
     public Action<bool>? CloseAction { get; set; }
     /// <summary>Called after Save and after Apply have stored the shown symbol.</summary>
@@ -189,18 +206,35 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     private readonly IDialogService? _dialogService;
     private readonly ITickerSyncService? _tickerSyncService;
     private readonly IUserSeriesGuard? _userSeriesGuard;
+    private readonly IUserSeriesRegistryReader? _userSeriesRegistryReader;
+    private readonly IHistorySourceReader? _historySourceReader;
+    private readonly IDispatcherService? _dispatcherService;
+    private readonly IHistoryTimeFrameRegenerationService? _historyRegenerationService;
+    private readonly IHistoryCorrectionTransactionService? _historyCorrectionTransactionService;
 
     // Null when the view model is built without services: the bundles then keep their saved status.
     private readonly ISignalBundleEvaluator? _signalEvaluator;
     private CancellationTokenSource? _evaluationCts;
     private int _evaluationGeneration;
     private bool _isApplyingSignalFlags;
+    private CancellationTokenSource? _historyLoadCts;
+    private CancellationTokenSource? _historyRegenerationCts;
+    private int _historyLoadGeneration;
+    private bool _isSyncingHistorySelection;
+    private bool _hasLegacyRawIdentityMismatch;
+    private List<HistoryGridRowViewModel> _allProjectedHistoryRows = new();
 
     /// <summary>The evaluation of the signal bundles started last; completed when none is running.</summary>
     public Task PendingEvaluation { get; private set; } = Task.CompletedTask;
 
+    /// <summary>Last started History load task; exposed for deterministic test awaiting.</summary>
+    public Task PendingHistoryLoad { get; private set; } = Task.CompletedTask;
+
     /// <summary>OHLCV rows for the History tab, kept sorted newest-first, mirroring _candles.</summary>
     public ObservableCollection<CandleData> HistoryRows { get; } = new();
+
+    /// <summary>Read-only original-data projection bound to the History grid (unrounded/raw missing states preserved).</summary>
+    public ObservableCollection<HistoryGridRowViewModel> RawHistoryRows { get; } = new();
 
     /// <summary>Drives the History tab's Zero-State overlay: true once at least one row is loaded.</summary>
     public bool HasHistoryData => HistoryRows.Count > 0;
@@ -208,6 +242,115 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(DeleteHistoryFromSelectedCommand))]
     private CandleData? _selectedHistoryRow;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DeleteHistoryFromSelectedCommand))]
+    [NotifyPropertyChangedFor(nameof(IsDeleteButtonEnabled))]
+    private HistoryGridRowViewModel? _selectedRawHistoryRow;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DeleteHistoryFromSelectedCommand))]
+    private bool _isAbnormalBarsFilterEnabled;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DeleteHistoryFromSelectedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SyncHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RegenerateHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InsertHistoryRowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestoreHistoryCommand))]
+    private bool _isHistoryLoading;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DeleteHistoryFromSelectedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SyncHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RegenerateHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InsertHistoryRowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestoreHistoryCommand))]
+    private bool _isHistoryRegenerating;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DeleteHistoryFromSelectedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SyncHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RegenerateHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InsertHistoryRowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestoreHistoryCommand))]
+    private bool _isHistoryCorrecting;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(RegenerateHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InsertHistoryRowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestoreHistoryCommand))]
+    private HistorySourceLoadStatus _historyLoadStatus = HistorySourceLoadStatus.Unavailable;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SyncHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RegenerateHistoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InsertHistoryRowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestoreHistoryCommand))]
+    [NotifyPropertyChangedFor(nameof(IsDeleteButtonEnabled))]
+    private HistoryOwnershipClass _historyOwnership = HistoryOwnershipClass.Vendor;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(InsertHistoryRowCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    private string _insertDateText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    private string _insertOpenText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    private string _insertHighText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    private string _insertLowText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    private string _insertCloseText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveHistoryChangesCommand))]
+    private string _insertVolumeText = string.Empty;
+
+    [ObservableProperty]
+    private string _historyEditMessage = string.Empty;
+
+    public bool HasUnsavedHistoryChanges => _allProjectedHistoryRows.Any(r => r.IsModified);
+    public bool HasSavedHistoryBackup => !string.IsNullOrWhiteSpace(Symbol) && (_historyCorrectionTransactionService?.HasUndoBackup(Symbol) ?? false);
+
+    [ObservableProperty]
+    private int _historyInvalidBarCount;
+
+    [ObservableProperty]
+    private int _historyNonMonotonicBarCount;
+
+    [ObservableProperty]
+    private int _historyAmbiguousDayRowCount;
+
+    [ObservableProperty]
+    private int _historyAbnormalRowCount;
+
+    [ObservableProperty]
+    private bool _isHistoryOverlayVisible;
+
+    [ObservableProperty]
+    private string _historyStatusMessage = string.Empty;
+
+    public HistorySourceSnapshot? CurrentRawSnapshot { get; private set; }
+
+    public bool HasAmbiguousHistoryIdentity => CurrentRawSnapshot?.HasAmbiguousDays == true || (CurrentRawSnapshot?.Rows.Any(r => !r.Day.HasValue) ?? false);
+
+    public bool IsDeleteButtonEnabled =>
+        HistoryOwnership == HistoryOwnershipClass.Vendor
+        || (SelectedRawHistoryRow?.IsInsertedRow == true);
 
     public EditTickerNotesDialogViewModel(
         string ticker,
@@ -226,9 +369,19 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         IIndicatorFactory? indicatorFactory = null,
         ISignalBundleEvaluator? signalEvaluator = null,
         IToastNotificationService? toastService = null,
-        IUserSeriesGuard? userSeriesGuard = null)
+        IUserSeriesGuard? userSeriesGuard = null,
+        IUserSeriesRegistryReader? userSeriesRegistryReader = null,
+        IHistorySourceReader? historySourceReader = null,
+        IDispatcherService? dispatcherService = null,
+        IHistoryTimeFrameRegenerationService? historyRegenerationService = null,
+        IHistoryCorrectionTransactionService? historyCorrectionTransactionService = null)
     {
         _userSeriesGuard = userSeriesGuard;
+        _userSeriesRegistryReader = userSeriesRegistryReader;
+        _historySourceReader = historySourceReader;
+        _dispatcherService = dispatcherService;
+        _historyRegenerationService = historyRegenerationService;
+        _historyCorrectionTransactionService = historyCorrectionTransactionService;
         _signalEvaluator = signalEvaluator;
         _marketDataProvider = marketDataProvider;
         _dialogService = dialogService;
@@ -237,6 +390,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         Ticker = ticker ?? string.Empty;
         // Direct field assignment to avoid triggering OnSymbolChanged during construction
         _symbol = Ticker;
+        _historyOwnership = IsSymbolReserved(_symbol) ? HistoryOwnershipClass.Blocked : HistoryOwnershipClass.Vendor;
         _longText = longVal?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         _exitLongText = exitLong?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         _stopLossLongText = stopLossLong?.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
@@ -260,9 +414,11 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         _selectedSignalOption = longOption;
         _selectedTargetForBundleOption = BundleTargetOptions[0]; // Default Long (excluding None)
 
+        LocalizationManager.Instance.LocaleChanged += OnLocaleChanged;
+
         InitializeMatrixColumns();
         LoadExistingStrategyMetadata();
-        _ = LoadTickerCandlesAsync();
+        PendingHistoryLoad = LoadTickerCandlesAsync();
 
         // Subscribe to ticker selection to support Sync mode
         WeakReferenceMessenger.Default.Register<TickerSelectedMessage>(this, static (recipient, message) =>
@@ -377,8 +533,9 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         }
 
         InitializeMatrixColumns();
+        ResetHistoryForSymbolChange(symbol);
         _ = LoadStrategyAsync(symbol);
-        _ = LoadTickerCandlesAsync();
+        PendingHistoryLoad = LoadTickerCandlesAsync();
     }
 
     private void LoadExistingStrategyMetadata()
@@ -469,60 +626,563 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         UpdateMatrixColumns();
     }
 
-    private async Task LoadTickerCandlesAsync()
+    private bool IsSymbolReserved(string? symbol)
     {
-        if (string.IsNullOrWhiteSpace(Symbol)) return;
+        if (string.IsNullOrWhiteSpace(symbol)) return false;
+        if (_userSeriesGuard?.IsReserved(symbol) == true) return true;
+        return UserSeriesSymbolPolicy.IsReserved(TickerSymbol.Canonicalize(symbol));
+    }
 
-        var loadSymbol = Symbol; // capture to avoid race with Symbol changes
+    private void OnLocaleChanged(object? sender, EventArgs e)
+    {
+        if (_isDisposed) return;
+
+        void RefreshLocalizedHistory()
+        {
+            if (_isDisposed) return;
+            ApplyHistoryFilter();
+            UpdateHistoryOverlayState();
+        }
+
+        if (_dispatcherService != null && !_dispatcherService.CheckAccess())
+        {
+            _dispatcherService.Post(RefreshLocalizedHistory);
+        }
+        else
+        {
+            RefreshLocalizedHistory();
+        }
+    }
+
+    private void ResetHistoryForSymbolChange(string symbol)
+    {
+        IsAbnormalBarsFilterEnabled = false;
+        _isSyncingHistorySelection = true;
         try
         {
+            SelectedRawHistoryRow = null;
+            SelectedHistoryRow = null;
+        }
+        finally
+        {
+            _isSyncingHistorySelection = false;
+        }
+
+        _allProjectedHistoryRows.Clear();
+        RawHistoryRows.Clear();
+        CurrentRawSnapshot = null;
+        _hasLegacyRawIdentityMismatch = false;
+        HistoryInvalidBarCount = 0;
+        HistoryNonMonotonicBarCount = 0;
+        HistoryAmbiguousDayRowCount = 0;
+        HistoryAbnormalRowCount = 0;
+        HistoryLoadStatus = HistorySourceLoadStatus.Unavailable;
+        HistoryOwnership = IsSymbolReserved(symbol) ? HistoryOwnershipClass.Blocked : HistoryOwnershipClass.Vendor;
+        IsHistoryOverlayVisible = false;
+        HistoryStatusMessage = string.Empty;
+        HistoryEditMessage = string.Empty;
+        InsertDateText = string.Empty;
+        InsertOpenText = string.Empty;
+        InsertHighText = string.Empty;
+        InsertLowText = string.Empty;
+        InsertCloseText = string.Empty;
+        InsertVolumeText = string.Empty;
+        DeleteHistoryFromSelectedCommand.NotifyCanExecuteChanged();
+        SyncHistoryCommand.NotifyCanExecuteChanged();
+        NotifyHistoryInlineCommands();
+    }
+
+    partial void OnIsAbnormalBarsFilterEnabledChanged(bool value)
+    {
+        ApplyHistoryFilter();
+        UpdateHistoryOverlayState();
+    }
+
+    partial void OnSelectedRawHistoryRowChanged(HistoryGridRowViewModel? value)
+    {
+        if (_isSyncingHistorySelection) return;
+        _isSyncingHistorySelection = true;
+        try
+        {
+            if (value?.Day is { } day && !HasAmbiguousHistoryIdentity && !_hasLegacyRawIdentityMismatch)
+            {
+                var match = HistoryRows.FirstOrDefault(r => DateOnly.FromDateTime(r.Timestamp) == day);
+                SelectedHistoryRow = match.Timestamp != default ? match : null;
+            }
+            else
+            {
+                SelectedHistoryRow = null;
+            }
+        }
+        finally
+        {
+            _isSyncingHistorySelection = false;
+        }
+    }
+
+    partial void OnSelectedHistoryRowChanged(CandleData? value)
+    {
+        if (_isSyncingHistorySelection) return;
+        _isSyncingHistorySelection = true;
+        try
+        {
+            if (value is { } candle)
+            {
+                var day = DateOnly.FromDateTime(candle.Timestamp);
+                SelectedRawHistoryRow = RawHistoryRows.FirstOrDefault(r => r.Day == day);
+            }
+            else
+            {
+                SelectedRawHistoryRow = null;
+            }
+        }
+        finally
+        {
+            _isSyncingHistorySelection = false;
+        }
+    }
+
+    private Task LoadTickerCandlesAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Symbol) || _isDisposed)
+        {
+            IsHistoryLoading = false;
+            return Task.CompletedTask;
+        }
+
+        var cts = new CancellationTokenSource();
+        CancellationTokenSource? previous = Interlocked.Exchange(ref _historyLoadCts, cts);
+        if (previous != null)
+        {
+            try { previous.Cancel(); } catch { }
+            previous.Dispose();
+        }
+
+        int generation = ++_historyLoadGeneration;
+        var loadSymbol = Symbol;
+        return LoadTickerCandlesCoreAsync(loadSymbol, generation, cts.Token);
+    }
+
+    private async Task LoadTickerCandlesCoreAsync(string loadSymbol, int generation, CancellationToken ct)
+    {
+        IsHistoryLoading = true;
+        try
+        {
+            IReadOnlyList<CandleData>? loadedCandles = null;
+            TickerMetadata? loadedMeta = null;
+            bool legacyFailed = false;
+
             if (_marketDataProvider != null)
             {
-                _candles = await _marketDataProvider.GetTickersDataAsync(loadSymbol, TimeFrame.D1);
-                _metadata = await _marketDataProvider.GetMetadataAsync(loadSymbol);
+                try
+                {
+                    loadedCandles = await _marketDataProvider.GetTickersDataAsync(loadSymbol, TimeFrame.D1);
+                    loadedMeta = await _marketDataProvider.GetMetadataAsync(loadSymbol);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    legacyFailed = true;
+                    System.Diagnostics.Debug.WriteLine($"Failed to load candle data for {loadSymbol}: {ex.Message}");
+                }
             }
-            // Only apply if Symbol hasn't changed during the async load
-            if (string.Equals(Symbol, loadSymbol, StringComparison.OrdinalIgnoreCase))
+
+            if (IsStaleOrDisposed(loadSymbol, generation, ct)) return;
+
+            HistorySourceLoadResult rawResult;
+            if (_historySourceReader == null)
             {
-                if (string.IsNullOrEmpty(_longText) && (_metadata.Long.HasValue || _metadata.EntryPrice.HasValue))
+                rawResult = HistorySourceLoadResult.Unavailable();
+            }
+            else
+            {
+                try
                 {
-                    _longText = (_metadata.Long ?? _metadata.EntryPrice)!.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                    OnPropertyChanged(nameof(LongText));
+                    rawResult = await _historySourceReader.LoadDailySnapshotAsync(loadSymbol, ct)
+                        ?? HistorySourceLoadResult.Unavailable();
                 }
-                if (string.IsNullOrEmpty(_exitLongText) && (_metadata.ExitLong.HasValue || _metadata.TargetPrice.HasValue))
+                catch (OperationCanceledException)
                 {
-                    _exitLongText = (_metadata.ExitLong ?? _metadata.TargetPrice)!.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                    OnPropertyChanged(nameof(ExitLongText));
+                    return;
                 }
-                if (string.IsNullOrEmpty(_stopLossLongText) && (_metadata.StopLossLong.HasValue || _metadata.StopLoss.HasValue))
+                catch (Exception ex)
                 {
-                    _stopLossLongText = (_metadata.StopLossLong ?? _metadata.StopLoss)!.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                    OnPropertyChanged(nameof(StopLossLongText));
+                    System.Diagnostics.Debug.WriteLine($"Failed to load raw history snapshot for {loadSymbol}: {ex.Message}");
+                    rawResult = HistorySourceLoadResult.Error(ex.Message);
                 }
-                if (string.IsNullOrEmpty(_shortText) && _metadata.Short.HasValue)
+            }
+
+            if (IsStaleOrDisposed(loadSymbol, generation, ct)) return;
+
+            HistoryOwnershipClass ownership;
+            try
+            {
+                ownership = await ResolveHistoryOwnershipAsync(loadSymbol, rawResult, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (IsStaleOrDisposed(loadSymbol, generation, ct)) return;
+
+            await RunOnUiThreadAsync(() =>
+            {
+                if (IsStaleOrDisposed(loadSymbol, generation, ct)) return;
+
+                if (_marketDataProvider != null)
                 {
-                    _shortText = _metadata.Short.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                    OnPropertyChanged(nameof(ShortText));
-                }
-                if (string.IsNullOrEmpty(_exitShortText) && _metadata.ExitShort.HasValue)
-                {
-                    _exitShortText = _metadata.ExitShort.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                    OnPropertyChanged(nameof(ExitShortText));
-                }
-                if (string.IsNullOrEmpty(_stopLossShortText) && _metadata.StopLossShort.HasValue)
-                {
-                    _stopLossShortText = _metadata.StopLossShort.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                    OnPropertyChanged(nameof(StopLossShortText));
+                    if (!legacyFailed && loadedCandles != null)
+                    {
+                        _candles = loadedCandles;
+                        _metadata = loadedMeta ?? TickerMetadata.Unknown;
+
+                        if (string.IsNullOrEmpty(_longText) && (_metadata.Long.HasValue || _metadata.EntryPrice.HasValue))
+                        {
+                            _longText = (_metadata.Long ?? _metadata.EntryPrice)!.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                            OnPropertyChanged(nameof(LongText));
+                        }
+                        if (string.IsNullOrEmpty(_exitLongText) && (_metadata.ExitLong.HasValue || _metadata.TargetPrice.HasValue))
+                        {
+                            _exitLongText = (_metadata.ExitLong ?? _metadata.TargetPrice)!.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                            OnPropertyChanged(nameof(ExitLongText));
+                        }
+                        if (string.IsNullOrEmpty(_stopLossLongText) && (_metadata.StopLossLong.HasValue || _metadata.StopLoss.HasValue))
+                        {
+                            _stopLossLongText = (_metadata.StopLossLong ?? _metadata.StopLoss)!.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                            OnPropertyChanged(nameof(StopLossLongText));
+                        }
+                        if (string.IsNullOrEmpty(_shortText) && _metadata.Short.HasValue)
+                        {
+                            _shortText = _metadata.Short.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                            OnPropertyChanged(nameof(ShortText));
+                        }
+                        if (string.IsNullOrEmpty(_exitShortText) && _metadata.ExitShort.HasValue)
+                        {
+                            _exitShortText = _metadata.ExitShort.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                            OnPropertyChanged(nameof(ExitShortText));
+                        }
+                        if (string.IsNullOrEmpty(_stopLossShortText) && _metadata.StopLossShort.HasValue)
+                        {
+                            _stopLossShortText = _metadata.StopLossShort.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                            OnPropertyChanged(nameof(StopLossShortText));
+                        }
+                    }
+                    else
+                    {
+                        _candles = Array.Empty<CandleData>();
+                    }
+
+                    EvaluateSignals();
+                    RefreshHistoryRows();
                 }
 
-                EvaluateSignals();
-                RefreshHistoryRows();
+                ApplyRawHistorySnapshot(rawResult, ownership);
+            });
+        }
+        finally
+        {
+            if (!IsStaleOrDisposed(loadSymbol, generation, ct))
+            {
+                await RunOnUiThreadAsync(() =>
+                {
+                    if (!IsStaleOrDisposed(loadSymbol, generation, ct))
+                    {
+                        IsHistoryLoading = false;
+                        UpdateHistoryOverlayState();
+                        NotifyHistoryInlineCommands();
+                    }
+                });
             }
         }
-        catch (Exception ex)
+    }
+
+    private bool IsStaleOrDisposed(string loadSymbol, int generation, CancellationToken ct) =>
+        _isDisposed
+        || ct.IsCancellationRequested
+        || generation != _historyLoadGeneration
+        || !string.Equals(Symbol, loadSymbol, StringComparison.OrdinalIgnoreCase);
+
+    private Task RunOnUiThreadAsync(Action action)
+    {
+        if (_dispatcherService != null && !_dispatcherService.CheckAccess())
         {
-            System.Diagnostics.Debug.WriteLine($"Failed to load candle data for {loadSymbol}: {ex.Message}");
+            return _dispatcherService.PostAsync(() =>
+            {
+                action();
+                return Task.CompletedTask;
+            });
         }
+
+        action();
+        return Task.CompletedTask;
+    }
+
+    private Task RunOnUiThreadAsync(Func<Task> asyncAction)
+    {
+        if (_dispatcherService != null && !_dispatcherService.CheckAccess())
+        {
+            return _dispatcherService.PostAsync(asyncAction);
+        }
+
+        return asyncAction();
+    }
+
+    private async Task<HistoryOwnershipClass> ResolveHistoryOwnershipAsync(
+        string symbol,
+        HistorySourceLoadResult rawResult,
+        CancellationToken ct)
+    {
+        if (!TickerSymbol.TryCanonicalizeNonSynthetic(symbol, out string canonical) || !AttestedFileNames.IsPlain(canonical))
+        {
+            return HistoryOwnershipClass.Blocked;
+        }
+
+        bool hasFile = rawResult.Status is HistorySourceLoadStatus.Loaded or HistorySourceLoadStatus.Empty;
+
+        if (_userSeriesRegistryReader != null)
+        {
+            IReadOnlyList<UserSeriesRegistryEntry> entries;
+            try
+            {
+                entries = await _userSeriesRegistryReader.GetEntriesAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return HistoryOwnershipClass.Blocked;
+            }
+
+            bool isRegistered = entries.Any(e => string.Equals(e.Symbol, canonical, StringComparison.OrdinalIgnoreCase));
+            if (isRegistered)
+            {
+                return (_historySourceReader != null && !hasFile)
+                    ? HistoryOwnershipClass.Blocked
+                    : HistoryOwnershipClass.UserOwned;
+            }
+
+            if (IsSymbolReserved(canonical))
+            {
+                return HistoryOwnershipClass.Blocked;
+            }
+
+            return rawResult.Status == HistorySourceLoadStatus.Blocked
+                ? HistoryOwnershipClass.Blocked
+                : HistoryOwnershipClass.Vendor;
+        }
+
+        if (_userSeriesGuard != null)
+        {
+            if (await _userSeriesGuard.IsUserSeriesAsync(canonical, ct))
+            {
+                return (_historySourceReader != null && !hasFile && IsSymbolReserved(canonical))
+                    ? HistoryOwnershipClass.Blocked
+                    : HistoryOwnershipClass.UserOwned;
+            }
+        }
+        else if (IsSymbolReserved(canonical))
+        {
+            return HistoryOwnershipClass.Blocked;
+        }
+
+        return rawResult.Status == HistorySourceLoadStatus.Blocked
+            ? HistoryOwnershipClass.Blocked
+            : HistoryOwnershipClass.Vendor;
+    }
+
+    private void ApplyRawHistorySnapshot(HistorySourceLoadResult rawResult, HistoryOwnershipClass ownership)
+    {
+        ClearInsertInputs();
+        HistoryEditMessage = string.Empty;
+        HistoryOwnership = ownership;
+        HistoryLoadStatus = ownership == HistoryOwnershipClass.Blocked && rawResult.Status is HistorySourceLoadStatus.NoData or HistorySourceLoadStatus.Empty or HistorySourceLoadStatus.Loaded
+            ? HistorySourceLoadStatus.Blocked
+            : rawResult.Status;
+
+        CurrentRawSnapshot = rawResult.Snapshot;
+        if (rawResult.Snapshot is { } snapshot && HistoryLoadStatus != HistorySourceLoadStatus.Blocked)
+        {
+            HistoryInvalidBarCount = snapshot.InvalidBarCount;
+            HistoryNonMonotonicBarCount = snapshot.NonMonotonicBarCount;
+            HistoryAmbiguousDayRowCount = snapshot.AmbiguousDayRowCount;
+            HistoryAbnormalRowCount = snapshot.AbnormalRowCount;
+            _hasLegacyRawIdentityMismatch = ComputeLegacyRawIdentityMismatch(snapshot, _candles);
+
+            _allProjectedHistoryRows = snapshot.Rows
+                .OrderByDescending(r => r.Day.HasValue)
+                .ThenByDescending(r => r.Day)
+                .ThenBy(r => r.SnapshotOrdinal)
+                .Select(r =>
+                {
+                    var vmRow = new HistoryGridRowViewModel(r);
+                    vmRow.DirtyStateChanged = OnInlineRowDirtyChanged;
+                    return vmRow;
+                })
+                .ToList();
+        }
+        else
+        {
+            HistoryInvalidBarCount = 0;
+            HistoryNonMonotonicBarCount = 0;
+            HistoryAmbiguousDayRowCount = 0;
+            HistoryAbnormalRowCount = 0;
+            _hasLegacyRawIdentityMismatch = false;
+            _allProjectedHistoryRows = new List<HistoryGridRowViewModel>();
+        }
+
+        ApplyHistoryFilter();
+        UpdateHistoryOverlayState();
+        OnPropertyChanged(nameof(HasAmbiguousHistoryIdentity));
+        NotifyHistoryInlineCommands();
+    }
+
+    private void OnInlineRowDirtyChanged()
+    {
+        HistoryEditMessage = string.Empty;
+        OnPropertyChanged(nameof(HasUnsavedHistoryChanges));
+        SaveHistoryChangesCommand.NotifyCanExecuteChanged();
+        RestoreHistoryCommand.NotifyCanExecuteChanged();
+    }
+
+    private void NotifyHistoryInlineCommands()
+    {
+        OnPropertyChanged(nameof(HasUnsavedHistoryChanges));
+        OnPropertyChanged(nameof(HasSavedHistoryBackup));
+        DeleteHistoryFromSelectedCommand.NotifyCanExecuteChanged();
+        SyncHistoryCommand.NotifyCanExecuteChanged();
+        RegenerateHistoryCommand.NotifyCanExecuteChanged();
+        InsertHistoryRowCommand.NotifyCanExecuteChanged();
+        SaveHistoryChangesCommand.NotifyCanExecuteChanged();
+        RestoreHistoryCommand.NotifyCanExecuteChanged();
+    }
+
+    private static bool ComputeLegacyRawIdentityMismatch(HistorySourceSnapshot snapshot, IReadOnlyList<CandleData> legacyCandles)
+    {
+        if (snapshot.HasAmbiguousDays || snapshot.Rows.Any(r => !r.Day.HasValue))
+        {
+            return true;
+        }
+
+        if (snapshot.Rows.Count != legacyCandles.Count)
+        {
+            return true;
+        }
+
+        var rawDays = new HashSet<DateOnly>();
+        foreach (var row in snapshot.Rows)
+        {
+            if (row.Day is { } d) rawDays.Add(d);
+        }
+
+        var legacyDays = new HashSet<DateOnly>();
+        foreach (var candle in legacyCandles)
+        {
+            legacyDays.Add(DateOnly.FromDateTime(candle.Timestamp));
+        }
+
+        return !rawDays.SetEquals(legacyDays);
+    }
+
+    private void ApplyHistoryFilter()
+    {
+        HistoryGridRowViewModel? previousSelection = SelectedRawHistoryRow;
+        RawHistoryRows.Clear();
+
+        IEnumerable<HistoryGridRowViewModel> filtered = IsAbnormalBarsFilterEnabled
+            ? _allProjectedHistoryRows.Where(r => r.IsAbnormal)
+            : _allProjectedHistoryRows;
+
+        foreach (var row in filtered)
+        {
+            RawHistoryRows.Add(row);
+        }
+
+        if (previousSelection != null)
+        {
+            HistoryGridRowViewModel? preserved = RawHistoryRows.FirstOrDefault(r => ReferenceEquals(r, previousSelection))
+                ?? (previousSelection.IsInsertedRow
+                    ? RawHistoryRows.FirstOrDefault(r => r.IsInsertedRow && r.Day == previousSelection.Day)
+                    : RawHistoryRows.FirstOrDefault(r => !r.IsInsertedRow && r.SnapshotOrdinal == previousSelection.SnapshotOrdinal));
+            if (preserved is null)
+            {
+                _isSyncingHistorySelection = true;
+                try
+                {
+                    SelectedRawHistoryRow = null;
+                    SelectedHistoryRow = null;
+                }
+                finally
+                {
+                    _isSyncingHistorySelection = false;
+                }
+            }
+            else
+            {
+                SelectedRawHistoryRow = preserved;
+            }
+        }
+    }
+
+    private void UpdateHistoryOverlayState()
+    {
+        if (IsHistoryLoading || RawHistoryRows.Count > 0)
+        {
+            IsHistoryOverlayVisible = false;
+            HistoryStatusMessage = string.Empty;
+            return;
+        }
+
+        IsHistoryOverlayVisible = true;
+        HistoryStatusMessage = HistoryLoadStatus switch
+        {
+            HistorySourceLoadStatus.Unavailable => ResolveLocalized("History_UnavailableMessage", "History inspection service is unavailable."),
+            HistorySourceLoadStatus.Blocked => ResolveLocalized("History_BlockedMessage", "History access is blocked for this symbol."),
+            HistorySourceLoadStatus.Error or HistorySourceLoadStatus.SourceChanged => ResolveLocalized("History_ReadErrorMessage", "Failed to read daily history data."),
+            HistorySourceLoadStatus.Loaded when CurrentRawSnapshot?.Rows.Count > 0 && IsAbnormalBarsFilterEnabled
+                => ResolveLocalized("History_NoAbnormalMatchesMessage", "No abnormal bars found."),
+            _ => ResolveLocalized("History_NoDataMessage", "No time series data available for this ticker."),
+        };
+    }
+
+    private static string ResolveLocalized(string key, string fallback) =>
+        LocalizationManager.Instance.TryGet(key, out string? value) ? value : fallback;
+
+    private static string FormatLocalized(string key, string fallbackFormat, params object[] args) =>
+        string.Format(System.Globalization.CultureInfo.CurrentCulture, ResolveLocalized(key, fallbackFormat), args);
+
+    private static string FormatServiceError(HistoryCorrectionSaveResult result)
+    {
+        string detail = string.IsNullOrWhiteSpace(result.Message) ? result.ErrorCode.ToString() : result.Message;
+        return result.ErrorCode switch
+        {
+            StorageBrokerErrorCode.AuthorityUnavailable => FormatLocalized(
+                "History_Error_Service_AuthorityUnavailable",
+                "Storage save authority is unavailable ({0}).",
+                detail),
+            StorageBrokerErrorCode.ConsentRequired => FormatLocalized(
+                "History_Error_Service_ConsentRequired",
+                "Elevated confirmation is required or canceled ({0}).",
+                detail),
+            StorageBrokerErrorCode.ValidationFailed => FormatLocalized(
+                "History_Error_Service_ValidationFailed",
+                "Validation failed: {0}",
+                detail),
+            StorageBrokerErrorCode.InvalidRequest => FormatLocalized(
+                "History_Error_Service_InvalidRequest",
+                "Invalid operation request: {0}",
+                detail),
+            _ => FormatLocalized(
+                "History_Error_Service_Fallback",
+                "Operation failed ({0}): {1}",
+                result.ErrorCode,
+                detail),
+        };
     }
 
     /// <summary>Rebuilds HistoryRows from _candles, newest date first (History tab display order).</summary>
@@ -537,7 +1197,30 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(HasHistoryData));
     }
 
-    private bool CanDeleteHistoryFromSelected() => SelectedHistoryRow.HasValue;
+    private bool CanDeleteHistoryFromSelected()
+    {
+        if (_isDisposed || IsHistoryLoading || IsHistoryRegenerating || IsHistoryCorrecting)
+        {
+            return false;
+        }
+
+        if (SelectedRawHistoryRow?.IsInsertedRow == true)
+        {
+            return true;
+        }
+
+        if (IsAbnormalBarsFilterEnabled || HasAmbiguousHistoryIdentity || _hasLegacyRawIdentityMismatch)
+        {
+            return false;
+        }
+
+        if (CurrentRawSnapshot != null)
+        {
+            return SelectedRawHistoryRow?.Day is not null;
+        }
+
+        return SelectedHistoryRow.HasValue;
+    }
 
     /// <summary>
     /// Deletes the selected History row and every newer row for the current symbol, preserving
@@ -547,11 +1230,53 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     [RelayCommand(CanExecute = nameof(CanDeleteHistoryFromSelected))]
     private async Task DeleteHistoryFromSelectedAsync()
     {
-        if (_isDisposed || !SelectedHistoryRow.HasValue || string.IsNullOrWhiteSpace(Symbol)) return;
+        if (_isDisposed || IsHistoryLoading || IsHistoryRegenerating || IsHistoryCorrecting || string.IsNullOrWhiteSpace(Symbol))
+        {
+            return;
+        }
 
-        var cutoff = SelectedHistoryRow.Value.Timestamp;
+        if (SelectedRawHistoryRow is { IsInsertedRow: true } insertedRow)
+        {
+            _allProjectedHistoryRows.Remove(insertedRow);
+            _isSyncingHistorySelection = true;
+            try
+            {
+                SelectedRawHistoryRow = null;
+                SelectedHistoryRow = null;
+            }
+            finally
+            {
+                _isSyncingHistorySelection = false;
+            }
+
+            ApplyHistoryFilter();
+            UpdateHistoryOverlayState();
+            HistoryEditMessage = string.Empty;
+            NotifyHistoryInlineCommands();
+            return;
+        }
+
+        if (IsAbnormalBarsFilterEnabled || HasAmbiguousHistoryIdentity || _hasLegacyRawIdentityMismatch)
+        {
+            return;
+        }
+
+        DateTime cutoff;
+        int countToDelete;
+        if (CurrentRawSnapshot != null)
+        {
+            if (SelectedRawHistoryRow?.Day is not { } selectedDay) return;
+            cutoff = SelectedRawHistoryRow.Source.OriginalTimestamp ?? selectedDay.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            countToDelete = CurrentRawSnapshot.Rows.Count(r => r.Day.HasValue && r.Day.Value >= selectedDay);
+        }
+        else
+        {
+            if (!SelectedHistoryRow.HasValue) return;
+            cutoff = SelectedHistoryRow.Value.Timestamp;
+            countToDelete = HistoryRows.Count(r => r.Timestamp >= cutoff);
+        }
+
         var symbol = Symbol;
-        var countToDelete = HistoryRows.Count(r => r.Timestamp >= cutoff);
         if (countToDelete == 0) return;
 
         // An imported user series keeps exactly the bars the owner imported: a cut would be permanent, because the vendor sync never refills a user series.
@@ -560,6 +1285,11 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
             await _dialogService.ShowAlertAsync(
                 LocalizationManager.Instance["History_ConfirmDelete_Title"],
                 string.Format(LocalizationManager.Instance["History_DeleteBlockedUserSeries"], symbol));
+            return;
+        }
+
+        if (HistoryOwnership != HistoryOwnershipClass.Vendor)
+        {
             return;
         }
 
@@ -590,30 +1320,439 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
         if (_isDisposed) return;
 
         await LoadTickerCandlesAsync();
-        if (_isDisposed) return;
+        if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
 
         // Notify any view currently displaying this symbol (main chart, watchlist row) to refresh.
         WeakReferenceMessenger.Default.Send(new TickerDataRefreshedMessage(symbol));
     }
 
+    private bool CanSyncHistory() =>
+        !_isDisposed
+        && !IsHistoryLoading
+        && !IsHistoryRegenerating
+        && !IsHistoryCorrecting
+        && !string.IsNullOrWhiteSpace(Symbol)
+        && HistoryOwnership == HistoryOwnershipClass.Vendor
+        && !IsSymbolReserved(Symbol);
+
     /// <summary>
     /// Runs the shared "Sync Progress" flow (same window used by the chart's "Sync Symbol" action)
     /// for the currently displayed symbol, then reloads the History tab and notifies other views.
     /// </summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSyncHistory))]
     private Task SyncHistoryAsync()
     {
-        if (_isDisposed || string.IsNullOrWhiteSpace(Symbol) || _tickerSyncService == null) return Task.CompletedTask;
+        if (_isDisposed || string.IsNullOrWhiteSpace(Symbol) || _tickerSyncService == null || !CanSyncHistory()) return Task.CompletedTask;
 
         var symbol = Symbol;
         return _tickerSyncService.SyncSingleTickerAsync(symbol, async () =>
         {
-            // Guard against "Ghost" updates: the Sync Progress window can outlive this dialog.
-            if (_isDisposed) return;
+            // Guard against "Ghost" updates: the Sync Progress window can outlive this dialog or the symbol may have changed.
+            if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
+            if (_userSeriesGuard != null && await _userSeriesGuard.IsUserSeriesAsync(symbol)) return;
+            if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
+
             await LoadTickerCandlesAsync();
-            if (_isDisposed) return;
+            if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
             WeakReferenceMessenger.Default.Send(new TickerDataRefreshedMessage(symbol));
         });
+    }
+
+    private bool CanRegenerateHistory() =>
+        !_isDisposed
+        && !IsHistoryLoading
+        && !IsHistoryRegenerating
+        && !IsHistoryCorrecting
+        && !string.IsNullOrWhiteSpace(Symbol)
+        && HistoryOwnership is HistoryOwnershipClass.Vendor or HistoryOwnershipClass.UserOwned
+        && HistoryLoadStatus == HistorySourceLoadStatus.Loaded
+        && CurrentRawSnapshot is { Rows.Count: > 0 } snap
+        && snap.AbnormalRowCount == 0
+        && !snap.HasAmbiguousDays
+        && !HasAmbiguousHistoryIdentity
+        && (_historyRegenerationService?.HasSupportedWriteAuthority() ?? false);
+
+    [RelayCommand(CanExecute = nameof(CanRegenerateHistory))]
+    private async Task RegenerateHistoryAsync()
+    {
+        if (!CanRegenerateHistory() || _historyRegenerationService == null || _dialogService == null)
+        {
+            return;
+        }
+
+        string symbol = Symbol;
+        HistorySourceSnapshot snapshot = CurrentRawSnapshot!;
+        int loadGeneration = _historyLoadGeneration;
+        DateOnly latestDay = snapshot.Rows.Where(r => r.Day.HasValue).Max(r => r.Day!.Value);
+
+        bool confirmed = await _dialogService.ShowConfirmationAsync(
+            LocalizationManager.Instance["History_Regenerate_ConfirmTitle"],
+            string.Format(
+                LocalizationManager.Instance["History_Regenerate_ConfirmMessage"],
+                symbol,
+                snapshot.Rows.Count,
+                latestDay));
+        if (!confirmed || _isDisposed || loadGeneration != _historyLoadGeneration || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var regenCts = new CancellationTokenSource();
+        CancellationTokenSource? prevCts = Interlocked.Exchange(ref _historyRegenerationCts, regenCts);
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch { }
+            prevCts.Dispose();
+        }
+
+        IsHistoryRegenerating = true;
+        try
+        {
+            HistoryRegenerationResult result = await _historyRegenerationService.RegenerateAsync(
+                symbol,
+                snapshot.Sha256Digest,
+                regenCts.Token).ConfigureAwait(false);
+
+            if (_isDisposed || regenCts.IsCancellationRequested || loadGeneration != _historyLoadGeneration || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                await RunOnUiThreadAsync(async () =>
+                {
+                    if (!_isDisposed && _dialogService != null)
+                    {
+                        await _dialogService.ShowAlertAsync(
+                            LocalizationManager.Instance["History_Regenerate_FailedTitle"],
+                            result.ErrorMessage ?? result.Status.ToString());
+                    }
+                });
+                return;
+            }
+
+            await RunOnUiThreadAsync(async () =>
+            {
+                if (_isDisposed || loadGeneration != _historyLoadGeneration || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                Task reloadTask = LoadTickerCandlesAsync();
+                int reloadGeneration = _historyLoadGeneration;
+                await reloadTask;
+                if (_isDisposed || reloadGeneration != _historyLoadGeneration || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                WeakReferenceMessenger.Default.Send(new TickerDataRefreshedMessage(symbol));
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Dialog closed or symbol changed while regenerating; ignore stale completion cleanly.
+        }
+        finally
+        {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _historyRegenerationCts, null, regenCts), regenCts))
+            {
+                regenCts.Dispose();
+            }
+
+            await RunOnUiThreadAsync(() =>
+            {
+                IsHistoryRegenerating = false;
+                NotifyHistoryInlineCommands();
+            });
+        }
+    }
+
+    private bool CanModifyInlineHistory() =>
+        !_isDisposed
+        && !IsHistoryLoading
+        && !IsHistoryRegenerating
+        && !IsHistoryCorrecting
+        && !string.IsNullOrWhiteSpace(Symbol)
+        && HistoryOwnership is HistoryOwnershipClass.Vendor or HistoryOwnershipClass.UserOwned
+        && HistoryLoadStatus != HistorySourceLoadStatus.Blocked
+        && !HasAmbiguousHistoryIdentity
+        && (_historyCorrectionTransactionService?.CanSaveLocallyOrManaged() ?? false);
+
+    private bool HasPendingInsertStripInput() =>
+        !string.IsNullOrWhiteSpace(InsertDateText)
+        || !string.IsNullOrWhiteSpace(InsertOpenText)
+        || !string.IsNullOrWhiteSpace(InsertHighText)
+        || !string.IsNullOrWhiteSpace(InsertLowText)
+        || !string.IsNullOrWhiteSpace(InsertCloseText);
+
+    private bool CanInsertHistoryRow() => CanModifyInlineHistory();
+
+    private bool CanSaveHistoryChanges() =>
+        CanModifyInlineHistory()
+        && (HasUnsavedHistoryChanges || HasPendingInsertStripInput());
+
+    private bool CanRestoreHistory() =>
+        !_isDisposed
+        && !IsHistoryLoading
+        && !IsHistoryRegenerating
+        && !IsHistoryCorrecting
+        && !string.IsNullOrWhiteSpace(Symbol)
+        && HistoryOwnership is HistoryOwnershipClass.Vendor or HistoryOwnershipClass.UserOwned
+        && (HasUnsavedHistoryChanges || HasSavedHistoryBackup);
+
+    [RelayCommand(CanExecute = nameof(CanInsertHistoryRow))]
+    private void InsertHistoryRow()
+    {
+        if (!TryApplyInsertStripIntoRows(out string? err))
+        {
+            HistoryEditMessage = err ?? ResolveLocalized("History_Error_InvalidRowInput", "Invalid row input.");
+            return;
+        }
+
+        HistoryEditMessage = string.Empty;
+        ApplyHistoryFilter();
+        UpdateHistoryOverlayState();
+        NotifyHistoryInlineCommands();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSaveHistoryChanges))]
+    private async Task SaveHistoryChangesAsync()
+    {
+        if (!CanSaveHistoryChanges() || _historyCorrectionTransactionService == null)
+        {
+            return;
+        }
+
+        HistoryEditMessage = string.Empty;
+
+        // If user filled the Insert strip and clicked Save directly, stage that row first cleanly.
+        if (HasPendingInsertStripInput())
+        {
+            if (!TryApplyInsertStripIntoRows(out string? insertErr))
+            {
+                HistoryEditMessage = insertErr ?? ResolveLocalized("History_Error_InvalidRowInput", "Invalid row input.");
+                return;
+            }
+            ApplyHistoryFilter();
+            UpdateHistoryOverlayState();
+        }
+
+        var edits = new List<HistoryInlineRowEdit>();
+        foreach (HistoryGridRowViewModel row in _allProjectedHistoryRows)
+        {
+            if (!row.IsModified) continue;
+            if (!row.TryBuildInlineEdit(out HistoryInlineRowEdit? edit, out string? err))
+            {
+                HistoryEditMessage = err ?? ResolveLocalized("History_Error_InvalidCellValue", "Invalid cell value.");
+                return;
+            }
+            if (edit is not null)
+            {
+                edits.Add(edit);
+            }
+        }
+
+        if (edits.Count == 0)
+        {
+            HistoryEditMessage = ResolveLocalized("History_Error_NoChangesToSave", "No changed values to save.");
+            return;
+        }
+
+        string symbol = Symbol;
+        IsHistoryCorrecting = true;
+        try
+        {
+            HistoryCorrectionSaveResult result = await _historyCorrectionTransactionService
+                .SaveInlineEditsAsync(symbol, edits)
+                .ConfigureAwait(false);
+
+            if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                await RunOnUiThreadAsync(() =>
+                {
+                    HistoryEditMessage = FormatServiceError(result);
+                });
+                return;
+            }
+
+            await RunOnUiThreadAsync(async () =>
+            {
+                if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                HistoryEditMessage = string.Empty;
+                await LoadTickerCandlesAsync();
+                if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                NotifyHistoryInlineCommands();
+                WeakReferenceMessenger.Default.Send(new TickerDataRefreshedMessage(symbol));
+            });
+        }
+        finally
+        {
+            await RunOnUiThreadAsync(() =>
+            {
+                IsHistoryCorrecting = false;
+                NotifyHistoryInlineCommands();
+            });
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRestoreHistory))]
+    private async Task RestoreHistoryAsync()
+    {
+        if (!CanRestoreHistory())
+        {
+            return;
+        }
+
+        string symbol = Symbol;
+        HistoryEditMessage = string.Empty;
+
+        // First undo unsaved inline grid edits if any are pending; otherwise restore the pre-save disk backup.
+        if (HasUnsavedHistoryChanges)
+        {
+            ClearInsertInputs();
+            await LoadTickerCandlesAsync();
+            NotifyHistoryInlineCommands();
+            return;
+        }
+
+        if (_historyCorrectionTransactionService == null || !HasSavedHistoryBackup)
+        {
+            return;
+        }
+
+        IsHistoryCorrecting = true;
+        try
+        {
+            HistoryCorrectionSaveResult result = await _historyCorrectionTransactionService
+                .RestoreBackupAsync(symbol)
+                .ConfigureAwait(false);
+
+            if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                await RunOnUiThreadAsync(() =>
+                {
+                    HistoryEditMessage = FormatServiceError(result);
+                });
+                return;
+            }
+
+            await RunOnUiThreadAsync(async () =>
+            {
+                if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                HistoryEditMessage = string.Empty;
+                await LoadTickerCandlesAsync();
+                if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                NotifyHistoryInlineCommands();
+                WeakReferenceMessenger.Default.Send(new TickerDataRefreshedMessage(symbol));
+            });
+        }
+        finally
+        {
+            await RunOnUiThreadAsync(() =>
+            {
+                IsHistoryCorrecting = false;
+                NotifyHistoryInlineCommands();
+            });
+        }
+    }
+
+    private bool TryApplyInsertStripIntoRows(out string? error)
+    {
+        string dateClean = InsertDateText.Trim();
+        if (string.IsNullOrEmpty(dateClean)
+            || UserSeriesCellParser.HasTimePart(dateClean)
+            || !UserSeriesCellParser.TryParseDate(dateClean, out DateTime parsedDt)
+            || !UserSeriesCellParser.IsInRange(parsedDt))
+        {
+            error = FormatLocalized("History_Error_InvalidDateFormat", "Invalid date '{0}'. Use yyyy-MM-dd (e.g. 2024-01-05).", InsertDateText);
+            return false;
+        }
+
+        if (!HistoryGridRowViewModel.TryParseEditablePrice(InsertOpenText, out decimal o, out string? oErr))
+        {
+            error = $"{ResolveLocalized("Col_Open", "Open")}: {oErr}";
+            return false;
+        }
+        if (!HistoryGridRowViewModel.TryParseEditablePrice(InsertHighText, out decimal h, out string? hErr))
+        {
+            error = $"{ResolveLocalized("Col_High", "High")}: {hErr}";
+            return false;
+        }
+        if (!HistoryGridRowViewModel.TryParseEditablePrice(InsertLowText, out decimal l, out string? lErr))
+        {
+            error = $"{ResolveLocalized("Col_Low", "Low")}: {lErr}";
+            return false;
+        }
+        if (!HistoryGridRowViewModel.TryParseEditablePrice(InsertCloseText, out decimal c, out string? cErr))
+        {
+            error = $"{ResolveLocalized("Col_Close", "Close")}: {cErr}";
+            return false;
+        }
+        if (!HistoryGridRowViewModel.TryParseEditableVolume(InsertVolumeText, allowEmptyAsZero: true, out long v, out string? vErr))
+        {
+            error = $"{ResolveLocalized("Col_Volume", "Volume")}: {vErr}";
+            return false;
+        }
+
+        var day = DateOnly.FromDateTime(parsedDt);
+        HistoryGridRowViewModel? existing = _allProjectedHistoryRows.FirstOrDefault(r => r.Day == day);
+        if (existing is not null)
+        {
+            existing.ApplyInsertedValues(o, h, l, c, v);
+        }
+        else
+        {
+            var inserted = HistoryGridRowViewModel.CreateInserted(day, o, h, l, c, v);
+            inserted.DirtyStateChanged = OnInlineRowDirtyChanged;
+            _allProjectedHistoryRows.Add(inserted);
+            _allProjectedHistoryRows = _allProjectedHistoryRows
+                .OrderByDescending(r => r.Day.HasValue)
+                .ThenByDescending(r => r.Day)
+                .ThenBy(r => r.SnapshotOrdinal)
+                .ToList();
+        }
+
+        ClearInsertInputs();
+        error = null;
+        return true;
+    }
+
+    private void ClearInsertInputs()
+    {
+        InsertDateText = string.Empty;
+        InsertOpenText = string.Empty;
+        InsertHighText = string.Empty;
+        InsertLowText = string.Empty;
+        InsertCloseText = string.Empty;
+        InsertVolumeText = string.Empty;
     }
 
     private async Task LoadAvailableTickersAsync()
@@ -856,12 +1995,13 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     /// latest article, maintained by TickerMetadataNotesCacheSynchronizer), so its current value
     /// is read back and passed through unchanged to avoid clobbering that cache.
     /// </summary>
-    private Task PersistStrategyAsync()
+    private async Task<bool> PersistStrategyAsync()
     {
-        var existingNotes = UserStrategyMetadataRepository.Instance.GetStrategy(Symbol)?.Notes;
+        string symbol = Symbol;
+        var existingNotes = UserStrategyMetadataRepository.Instance.GetStrategy(symbol)?.Notes;
 
         UserStrategyMetadataRepository.Instance.SaveStrategy(
-            Symbol,
+            symbol,
             Long,
             ExitLong,
             StopLossLong,
@@ -877,8 +2017,28 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
             IsSLShort,
             Reminder ?? string.Empty);
 
-        UserStrategyMetadataRepository.Instance.SaveSignalBundles(Symbol, BundledConditions);
-        return Task.CompletedTask;
+        // An awaited save: the cache update alone is never proof of disk publication. Only the newest request may clear or set the dirty state.
+        int sequence = ++_bundlesSaveSequence;
+        try
+        {
+            await UserStrategyMetadataRepository.Instance.SaveSignalBundlesAsync(symbol, BundledConditions.ToList());
+        }
+        catch (SignalBundlesSaveException ex)
+        {
+            if (!_isDisposed && sequence == _bundlesSaveSequence)
+            {
+                BundlesSaveFailedText = LocalizationManager.Instance[ex.Failure == SignalBundlesSaveFailure.StoredFileUnreadable ? "Dashboard_BundlesSaveBlocked" : "Dashboard_BundlesSaveFailed"];
+                IsBundlesSaveFailed = true;
+            }
+            return false;
+        }
+
+        if (!_isDisposed && sequence == _bundlesSaveSequence)
+        {
+            IsBundlesSaveFailed = false;
+            BundlesSaveFailedText = string.Empty;
+        }
+        return true;
     }
 
     [RelayCommand(CanExecute = nameof(IsStrategyLoaded))]
@@ -886,7 +2046,7 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     {
         if (_isDisposed || !IsStrategyLoaded) return;
 
-        await PersistWithEvaluationAsync();
+        if (!await PersistWithEvaluationAsync()) return;
         if (_isDisposed) return;
 
         OnApplyCallback?.Invoke();
@@ -898,27 +2058,41 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     {
         if (_isDisposed || !IsStrategyLoaded) return;
 
-        await PersistWithEvaluationAsync();
+        if (!await PersistWithEvaluationAsync()) return;
         if (_isDisposed) return;
 
         OnApplyCallback?.Invoke();
     }
 
+    /// <summary>Saves the kept edit again after a failed save; the dialog stays open.</summary>
+    [RelayCommand(CanExecute = nameof(CanRetrySave))]
+    private async Task RetrySaveAsync()
+    {
+        if (_isDisposed || !IsStrategyLoaded) return;
+
+        if (!await PersistWithEvaluationAsync()) return;
+        if (_isDisposed) return;
+
+        OnApplyCallback?.Invoke();
+    }
+
+    private bool CanRetrySave() => IsBundlesSaveFailed && IsStrategyLoaded;
+
     /// <summary>
     /// Saves what the dialog shows now, then, if an evaluation is running, waits for it and saves its statuses and flags too. The first save is not delayed: the symbol can
-    /// change while waiting, which replaces the fields on screen.
+    /// change while waiting, which replaces the fields on screen. False when a signal-bundle save did not reach the disk.
     /// </summary>
-    private async Task PersistWithEvaluationAsync()
+    private async Task<bool> PersistWithEvaluationAsync()
     {
-        await PersistStrategyAsync();
+        if (!await PersistStrategyAsync()) return false;
 
         Task pending = PendingEvaluation;
-        if (pending.IsCompleted) return;
+        if (pending.IsCompleted) return true;
 
         string symbol = Symbol;
         await pending;
-        if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return;
-        await PersistStrategyAsync();
+        if (_isDisposed || !string.Equals(Symbol, symbol, StringComparison.OrdinalIgnoreCase)) return true;
+        return await PersistStrategyAsync();
     }
 
     [RelayCommand]
@@ -935,6 +2109,19 @@ public partial class EditTickerNotesDialogViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         _isDisposed = true;
+        LocalizationManager.Instance.LocaleChanged -= OnLocaleChanged;
+        CancellationTokenSource? historyCts = Interlocked.Exchange(ref _historyLoadCts, null);
+        if (historyCts != null)
+        {
+            try { historyCts.Cancel(); } catch { }
+            historyCts.Dispose();
+        }
+        CancellationTokenSource? regenCts = Interlocked.Exchange(ref _historyRegenerationCts, null);
+        if (regenCts != null)
+        {
+            try { regenCts.Cancel(); } catch { }
+            regenCts.Dispose();
+        }
         CancelEvaluation();
         WeakReferenceMessenger.Default.Unregister<TickerSelectedMessage>(this);
     }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Threading;
 using Avalonia;
 using Avalonia.Media;
 using SkiaSharp;
@@ -27,21 +28,31 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
 
     public List<ChartPoint> Points { get; private set; }
 
-    private string _iconPath = string.Empty;
+    private enum BitmapPhase { Empty, Waiting, Preparing, Lazy, Complete, Disposed }
+
+    private sealed record BitmapState(string Path, BitmapPhase Phase, SKBitmap? Bitmap = null,
+        IconDrawingService? Owner = null, IconDrawingService.RootResolution? Root = null, SKImage? Image = null);
+    private BitmapState _bitmapState = new(string.Empty, BitmapPhase.Empty);
+    internal bool IsAwaitingIconService => Volatile.Read(ref _bitmapState).Phase == BitmapPhase.Waiting;
 
     [Category("Style")]
     [DisplayName("Icon Path")]
     [ParameterTag(DrawingParameterTags.Common)]
     public string IconPath
     {
-        get => _iconPath;
+        get => Volatile.Read(ref _bitmapState).Path;
         set
         {
             var normalized = value ?? string.Empty;
-            if (_iconPath == normalized) return;
-            _iconPath = normalized;
-            _cachedBitmap = null;
-            _bitmapLoadAttempted = false;
+            BitmapState old, next;
+            do
+            {
+                old = Volatile.Read(ref _bitmapState);
+                if (old.Phase == BitmapPhase.Disposed || old.Path == normalized) return;
+                next = new(normalized, normalized.Length == 0 ? BitmapPhase.Empty : BitmapPhase.Waiting);
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref _bitmapState, next, old), old));
+            if (normalized.Length == 0) DrawingThemeContext.RemoveResolvedIconWaiter(this);
+            else PrepareWaitingBitmap();
         }
     }
 
@@ -147,9 +158,8 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
     // Zero-allocation pre-allocated cached paints
     private readonly SKPaint _bitmapPaint;
     private readonly SKPaint _selectedBorderPaint;
-    private SKBitmap? _cachedBitmap;
-    private bool _bitmapLoadAttempted;
-    private bool _disposed;
+    private readonly SKPaint _placeholderPaint;
+    private bool IsDisposed => Volatile.Read(ref _bitmapState).Phase == BitmapPhase.Disposed;
 
     public IconObject() : this(new ChartPoint(DateTime.UtcNow, 0m))
     {
@@ -158,7 +168,6 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
     public IconObject(ChartPoint point, string iconPath = "", string customName = "")
     {
         Points = new List<ChartPoint> { point };
-        _iconPath = iconPath ?? string.Empty;
         CustomName = !string.IsNullOrEmpty(customName) ? customName : (!string.IsNullOrEmpty(iconPath) ? System.IO.Path.GetFileNameWithoutExtension(iconPath) : "Icon");
         _fontColor = DrawingThemeContext.MainTextColor;
         _fontSize = DrawingThemeContext.DrawingIconFontSize > 0 ? DrawingThemeContext.DrawingIconFontSize : 32.0;
@@ -179,13 +188,21 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
             IsAntialias = true
         };
 
+        _placeholderPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1f,
+            IsAntialias = true
+        };
         UpdatePaint();
+        IconPath = iconPath ?? string.Empty;
     }
 
     private void UpdatePaint()
     {
         byte alpha = (byte)Math.Clamp((int)Math.Round(_fontOpacity * 2.55), 0, 255);
         _bitmapPaint.Color = new SKColor(_fontColor.R, _fontColor.G, _fontColor.B, alpha);
+        _placeholderPaint.Color = _bitmapPaint.Color;
         _bitmapPaint.ColorFilter?.Dispose();
         _bitmapPaint.ColorFilter = SKColorFilter.CreateBlendMode(
             new SKColor(_fontColor.R, _fontColor.G, _fontColor.B, alpha),
@@ -193,31 +210,70 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
         );
     }
 
-    private SKBitmap? EnsureBitmap()
+    internal void PrepareWaitingBitmap()
     {
-        if (_cachedBitmap != null) return _cachedBitmap;
-        if (_bitmapLoadAttempted || string.IsNullOrEmpty(_iconPath)) return null;
+        var state = Volatile.Read(ref _bitmapState);
+        if (state.Phase != BitmapPhase.Waiting) return;
+        var service = DrawingThemeContext.GetIconServiceOrWait(this);
+        if (service == null) return;
+        var preparing = state with { Phase = BitmapPhase.Preparing };
+        if (!ReferenceEquals(Interlocked.CompareExchange(ref _bitmapState, preparing, state), state)) return;
+        DrawingThemeContext.RemoveResolvedIconWaiter(this);
 
+        // I/O and decoding are outside the context lock. Publish only if this is
+        // still the same acquisition, so a changed ID or disposed object wins.
+        BitmapState next;
+        if (service is IconDrawingService concrete)
+        {
+            next = concrete.TryPrepareBitmap(state.Path, out var bitmap, out var image, out var root)
+                ? new(state.Path, BitmapPhase.Complete, bitmap, Image: image)
+                : new(state.Path, BitmapPhase.Lazy, Owner: concrete, Root: root);
+        }
+        else
+        {
+            next = new(state.Path, BitmapPhase.Lazy);
+        }
+        Interlocked.CompareExchange(ref _bitmapState, next, preparing);
+    }
+
+    private SKBitmap? EnsureBitmap(out SKImage? image)
+    {
+        var state = Volatile.Read(ref _bitmapState);
+        image = state.Image;
+        if (state.Phase == BitmapPhase.Complete) return state.Bitmap;
+        if (state.Phase != BitmapPhase.Lazy) return null;
         var service = DrawingThemeContext.IconDrawingService;
         if (service == null) return null;
 
-        _bitmapLoadAttempted = true;
-        _cachedBitmap = service.GetSkiaBitmap(_iconPath);
-        return _cachedBitmap;
+        // Legacy non-development single-image load, retaining the old negative
+        // cache. No such work can occur for a prepared development icon.
+        var loading = state with { Phase = BitmapPhase.Preparing };
+        if (!ReferenceEquals(Interlocked.CompareExchange(ref _bitmapState, loading, state), state)) return null;
+        var bitmap = service is IconDrawingService concrete && ReferenceEquals(concrete, state.Owner)
+            ? concrete.GetSkiaBitmap(state.Path, state.Root)
+            : service.GetSkiaBitmap(state.Path);
+        var complete = new BitmapState(state.Path, BitmapPhase.Complete, bitmap);
+        return ReferenceEquals(Interlocked.CompareExchange(ref _bitmapState, complete, loading), loading) ? bitmap : null;
     }
 
     internal void SetBitmap(SKBitmap? bitmap)
     {
-        _cachedBitmap = bitmap;
-        _bitmapLoadAttempted = true;
+        BitmapState state, next;
+        do
+        {
+            state = Volatile.Read(ref _bitmapState);
+            if (state.Phase == BitmapPhase.Disposed) return;
+            next = new(state.Path, BitmapPhase.Complete, bitmap);
+        } while (!ReferenceEquals(Interlocked.CompareExchange(ref _bitmapState, next, state), state));
+        DrawingThemeContext.RemoveResolvedIconWaiter(this);
     }
 
     public void Render(SKCanvas canvas, ICoordinateTransform transform)
     {
-        if (canvas == null || transform == null || Points.Count == 0 || _disposed || !IsVisible) return;
+        if (canvas == null || transform == null || Points.Count == 0 || IsDisposed || !IsVisible) return;
 
         var pt = transform.ChartToScreen(Points[0]);
-        var bitmap = EnsureBitmap();
+        var bitmap = EnsureBitmap(out var image);
 
         float targetSize = (float)_fontSize;
         float w = targetSize;
@@ -234,21 +290,18 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
         float y = (float)pt.Y;
         var destRect = new SKRect(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f);
 
-        if (bitmap != null)
+        if (image != null)
+        {
+            canvas.DrawImage(image, destRect, _bitmapPaint);
+        }
+        else if (bitmap != null)
         {
             canvas.DrawBitmap(bitmap, destRect, _bitmapPaint);
         }
         else
         {
             // Fallback placeholder if image not found
-            using var placeholderPaint = new SKPaint
-            {
-                Color = SkiaColor,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1f,
-                IsAntialias = true
-            };
-            canvas.DrawRect(destRect, placeholderPaint);
+            canvas.DrawRect(destRect, _placeholderPaint);
         }
 
         // Invisible control point: SelectionHandleRenderer is NOT called for Points[0].
@@ -261,14 +314,14 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
 
     public bool HitTest(global::Avalonia.Point screenPoint, ICoordinateTransform transform, double tolerance = ChartConstants.DefaultHitTestTolerance)
     {
-        if (Points.Count == 0 || _disposed || !IsVisible) return false;
+        if (Points.Count == 0 || IsDisposed || !IsVisible) return false;
 
         var pt = transform.ChartToScreen(Points[0]);
         float targetSize = (float)_fontSize;
         float w = targetSize;
         float h = targetSize;
 
-        var bitmap = EnsureBitmap();
+        var bitmap = EnsureBitmap(out _);
         if (bitmap != null && bitmap.Width > 0 && bitmap.Height > 0)
         {
             float maxDim = Math.Max(bitmap.Width, bitmap.Height);
@@ -293,8 +346,15 @@ public class IconObject : IChartObject, IDisposable, IIndependentStrokeAlpha
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        BitmapState state, disposed;
+        do
+        {
+            state = Volatile.Read(ref _bitmapState);
+            if (state.Phase == BitmapPhase.Disposed) return;
+            disposed = new(state.Path, BitmapPhase.Disposed);
+        } while (!ReferenceEquals(Interlocked.CompareExchange(ref _bitmapState, disposed, state), state));
+        DrawingThemeContext.RemoveResolvedIconWaiter(this);
+        _placeholderPaint.Dispose();
         _bitmapPaint.ColorFilter?.Dispose();
         _bitmapPaint.Dispose();
         _selectedBorderPaint.PathEffect?.Dispose();

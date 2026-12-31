@@ -77,6 +77,8 @@ If the folder does not exist, StockAnalyzer creates it automatically on startup.
 
 ### Automatic Category Grouping via Subfolders
 
+In a development checkout, your own `Data/Drawings/Icon/Arrow` files take precedence. Missing standard arrows are read from the build output without creating or replacing files in your data folder. Removing your override and refreshing shows the standard arrow again, but does not restore a file in your folder.
+
 Organize your icons into subdirectories to automatically create **Category Tabs** in the drawing sidebar:
 
 ```text

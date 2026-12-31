@@ -100,6 +100,17 @@ public sealed class LayoutSaveScheduler : ILayoutSaveScheduler
         await _saveGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_isDisposed || _saveAction == null)
+            {
+                return;
+            }
+
+            if (_stateStore.AutoSaveLock != AutoSaveLock.None)
+            {
+                _logger.LogDebug("Queued layout save rejected at commit admission. Automatic saving is locked: {Lock}", _stateStore.AutoSaveLock);
+                return;
+            }
+
             _logger.LogInformation("Executing safe serialized layout write operation...");
             await _saveAction().ConfigureAwait(false);
         }

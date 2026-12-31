@@ -6,6 +6,8 @@
 
 Returns dataset identity (`dataSetId` matching `^[0-9a-f]{8}$`, registered `tickerCount`, and `latestBarDate`, which is `null` when `tickerCount == 0`; two distinct path spellings to the same directory may produce different `dataSetId` hashes) alongside selected StockAnalyzer settings that shape what the tools accept: the default symbol, screener and backtest condition limits, the zigzag threshold (percent) and the prediction window. File locations, credentials and interface settings are never returned. Without section, all sections are returned.
 
+The same allowlist applies to `stockanalyzer://settings/current`. Neither surface exposes `CrossTickerAlignment:MaxGapBars`. For this MCP process's effective calculation parameter, call [sa_get_capabilities](sa_get_capabilities.md) with `includeLimits: true`.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |

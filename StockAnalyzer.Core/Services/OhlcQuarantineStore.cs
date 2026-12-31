@@ -12,7 +12,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.HistoryCorrection;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.HistoryCorrection;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -77,6 +79,27 @@ public readonly record struct OhlcQuarantineStatus(
     OhlcQuarantineEntry? Entry,
     bool WasSelfHealed);
 
+/// <summary>Diagnostic dry-run circuit-breaker classification (never performs repairs or writes).</summary>
+public enum OhlcDiagnosticBreakerState
+{
+    Clear,
+    Trip,
+    Skipped,
+    Incomplete,
+}
+
+/// <summary>Result of evaluating diagnostic dry-run anomaly counts and optional projected owned bytes.</summary>
+public sealed record OhlcDiagnosticDryRunReport(
+    bool IsIncomplete,
+    IReadOnlyList<string> IncompleteReasons,
+    int CanonicalSymbolCount,
+    int AnomalousSymbolCount,
+    long? ProjectedOwnedBytes,
+    long OwnedBytesThreshold,
+    OhlcDiagnosticBreakerState BreakerState,
+    bool IsTripped,
+    IReadOnlyList<OhlcQuarantineEntry> Entries);
+
 /// <summary>
 /// Single source of truth for non-destructive, reversible OHLCV quarantine management (<c>Data/Quarantine/ohlc_quarantine.json</c>).
 /// </summary>
@@ -99,6 +122,10 @@ public interface IOhlcQuarantineStore
 public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
 {
     public const int SchemaVersion = 1;
+    public const int DiagnosticBreakerMinSymbols = 20;
+    public const int DiagnosticBreakerRatioFactor = 20;
+    public const int DiagnosticBreakerMaxAnomalous = 50;
+    public const long DiagnosticBreakerMaxOwnedBytes = 100L * 1024L * 1024L;
     public const string QuarantineFolderName = "Quarantine";
     public const string ManifestFileName = "ohlc_quarantine.json";
     private const string NonMonotonicReasonCode = "NonMonotonicTimestamp";
@@ -117,13 +144,17 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
     private readonly IDataStorageState? _dataStorageState;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<OhlcQuarantineStore> _logger;
+    private readonly StorageBrokerOptions? _brokerOptions;
+    private readonly StorageAuthorityDetector? _authorityDetector;
 
     public OhlcQuarantineStore(
         DuckDBConnectionManager dbManager,
         IOptions<MarketDataSettings> settings,
         IDataStorageState? dataStorageState = null,
         ILogger<OhlcQuarantineStore>? logger = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IOptions<StorageBrokerOptions>? brokerOptions = null,
+        StorageAuthorityDetector? authorityDetector = null)
     {
         _dbManager = dbManager ?? throw new ArgumentNullException(nameof(dbManager));
         MarketDataSettings resolvedSettings = settings?.Value ?? new MarketDataSettings();
@@ -132,6 +163,21 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
         _dataStorageState = dataStorageState;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<OhlcQuarantineStore>.Instance;
+        _brokerOptions = brokerOptions?.Value;
+        _authorityDetector = authorityDetector;
+    }
+
+    private bool IsManagedReadOnlyMode()
+    {
+        if (_brokerOptions is null && _authorityDetector is null)
+        {
+            return false;
+        }
+
+        string fullDaily = Path.GetFullPath(_dailyDirectory);
+        string dataRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fullDaily)) ?? fullDaily;
+        StorageAuthorityDetector detector = _authorityDetector ?? new StorageAuthorityDetector();
+        return detector.Detect(dataRoot, _brokerOptions ?? new StorageBrokerOptions(), _dataStorageState).Mode != StorageAuthorityMode.Unmigrated;
     }
 
     public string ManifestPath => _manifestPath;
@@ -187,15 +233,17 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
             return new OhlcQuarantineStatus(false, null, false);
         }
 
+        bool allowReadSideHeal = DataStorageGuard.IsWritable(_dataStorageState) && !IsManagedReadOnlyMode();
+
         string? dailyPath = ResolveDailyPath(canonical);
         if (dailyPath is null || !File.Exists(dailyPath))
         {
-            if (DataStorageGuard.IsWritable(_dataStorageState))
+            if (allowReadSideHeal)
             {
                 await ClearQuarantineAsync(canonical, cancellationToken).ConfigureAwait(false);
             }
 
-            return new OhlcQuarantineStatus(false, null, WasSelfHealed: true);
+            return new OhlcQuarantineStatus(false, null, WasSelfHealed: allowReadSideHeal);
         }
 
         var fileInfo = new FileInfo(dailyPath);
@@ -208,15 +256,15 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
         OhlcQuarantineEntry? refreshed = await InspectDailyFileAsync(canonical, dailyPath, cancellationToken).ConfigureAwait(false);
         if (refreshed is null)
         {
-            if (DataStorageGuard.IsWritable(_dataStorageState))
+            if (allowReadSideHeal)
             {
                 await ClearQuarantineAsync(canonical, cancellationToken).ConfigureAwait(false);
             }
 
-            return new OhlcQuarantineStatus(false, null, WasSelfHealed: true);
+            return new OhlcQuarantineStatus(false, null, WasSelfHealed: allowReadSideHeal);
         }
 
-        if (DataStorageGuard.IsWritable(_dataStorageState))
+        if (allowReadSideHeal)
         {
             await RecordQuarantineAsync(refreshed, cancellationToken).ConfigureAwait(false);
         }
@@ -241,7 +289,7 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
             throw new ArgumentException($"Invalid quarantine symbol '{entry.Symbol}'.", nameof(entry));
         }
 
-        if (!DataStorageGuard.IsWritable(_dataStorageState))
+        if (!DataStorageGuard.IsWritable(_dataStorageState) || IsManagedReadOnlyMode())
         {
             return;
         }
@@ -265,7 +313,7 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
             return;
         }
 
-        if (!DataStorageGuard.IsWritable(_dataStorageState))
+        if (!DataStorageGuard.IsWritable(_dataStorageState) || IsManagedReadOnlyMode())
         {
             return;
         }
@@ -362,6 +410,160 @@ public sealed class OhlcQuarantineStore : IOhlcQuarantineStore
         }
 
         return quarantined.Values.OrderBy(e => e.Symbol, StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>
+    /// Evaluates the M06 diagnostic dry-run breaker predicate using checked 64-bit arithmetic without performing any filesystem I/O.
+    /// Null <paramref name="projectedOwnedBytes"/> means the capacity projection is unknown (never coerced to 0).
+    /// </summary>
+    public static OhlcDiagnosticDryRunReport EvaluateDiagnosticBreaker(
+        int totalSymbols,
+        int anomalousSymbols,
+        long? projectedOwnedBytes = null,
+        bool incomplete = false,
+        IReadOnlyList<string>? incompleteReasons = null,
+        IReadOnlyList<OhlcQuarantineEntry>? entries = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(totalSymbols);
+        ArgumentOutOfRangeException.ThrowIfNegative(anomalousSymbols);
+        if (anomalousSymbols > totalSymbols)
+        {
+            throw new ArgumentOutOfRangeException(nameof(anomalousSymbols), "Anomalous symbols cannot exceed total canonical symbols.");
+        }
+        if (projectedOwnedBytes.HasValue)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(projectedOwnedBytes.Value);
+        }
+
+        IReadOnlyList<string> reasons = incompleteReasons ?? Array.Empty<string>();
+        IReadOnlyList<OhlcQuarantineEntry> entryList = entries ?? Array.Empty<OhlcQuarantineEntry>();
+
+        if (incomplete)
+        {
+            return new OhlcDiagnosticDryRunReport(
+                IsIncomplete: true,
+                IncompleteReasons: reasons,
+                CanonicalSymbolCount: totalSymbols,
+                AnomalousSymbolCount: anomalousSymbols,
+                ProjectedOwnedBytes: projectedOwnedBytes,
+                OwnedBytesThreshold: DiagnosticBreakerMaxOwnedBytes,
+                BreakerState: OhlcDiagnosticBreakerState.Incomplete,
+                IsTripped: false,
+                Entries: entryList);
+        }
+
+        if (totalSymbols == 0)
+        {
+            return new OhlcDiagnosticDryRunReport(
+                IsIncomplete: false,
+                IncompleteReasons: Array.Empty<string>(),
+                CanonicalSymbolCount: 0,
+                AnomalousSymbolCount: 0,
+                ProjectedOwnedBytes: projectedOwnedBytes,
+                OwnedBytesThreshold: DiagnosticBreakerMaxOwnedBytes,
+                BreakerState: OhlcDiagnosticBreakerState.Skipped,
+                IsTripped: false,
+                Entries: entryList);
+        }
+
+        bool countTripped = anomalousSymbols > DiagnosticBreakerMaxAnomalous;
+        bool ratioTripped = totalSymbols >= DiagnosticBreakerMinSymbols
+            && checked((long)DiagnosticBreakerRatioFactor * anomalousSymbols) > totalSymbols;
+        bool capacityTripped = projectedOwnedBytes.HasValue && projectedOwnedBytes.Value >= DiagnosticBreakerMaxOwnedBytes;
+        bool tripped = countTripped || ratioTripped || capacityTripped;
+
+        return new OhlcDiagnosticDryRunReport(
+            IsIncomplete: false,
+            IncompleteReasons: Array.Empty<string>(),
+            CanonicalSymbolCount: totalSymbols,
+            AnomalousSymbolCount: anomalousSymbols,
+            ProjectedOwnedBytes: projectedOwnedBytes,
+            OwnedBytesThreshold: DiagnosticBreakerMaxOwnedBytes,
+            BreakerState: tripped ? OhlcDiagnosticBreakerState.Trip : OhlcDiagnosticBreakerState.Clear,
+            IsTripped: tripped,
+            Entries: entryList);
+    }
+
+    /// <summary>
+    /// Strictly read-only diagnostic dry-run across <c>Data/Daily</c>: detects conflicting canonical duplicates, invalid stems,
+    /// and symlinks as <see cref="OhlcDiagnosticBreakerState.Incomplete"/> without writing, repairing, or expiring manifests.
+    /// </summary>
+    public async Task<OhlcDiagnosticDryRunReport> AuditDiagnosticDryRunAsync(
+        long? projectedOwnedBytes = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Directory.Exists(_dailyDirectory))
+        {
+            return EvaluateDiagnosticBreaker(
+                0,
+                0,
+                projectedOwnedBytes,
+                incomplete: true,
+                incompleteReasons: new[] { "missing_daily_directory" });
+        }
+
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(_dailyDirectory, "*.parquet");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return EvaluateDiagnosticBreaker(
+                0,
+                0,
+                projectedOwnedBytes,
+                incomplete: true,
+                incompleteReasons: new[] { "enumeration_failed" });
+        }
+
+        Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var quarantined = new Dictionary<string, OhlcQuarantineEntry>(StringComparer.Ordinal);
+        var incompleteReasons = new List<string>();
+        bool incomplete = false;
+
+        foreach (string file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var info = new FileInfo(file);
+            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                incomplete = true;
+                incompleteReasons.Add($"non_ordinary_entry:{info.Name}");
+                continue;
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(file);
+            if (!TryCanonicalizeSymbol(stem, out string canonical))
+            {
+                incomplete = true;
+                incompleteReasons.Add($"invalid_stem:{stem}");
+                continue;
+            }
+
+            if (!seen.Add(canonical))
+            {
+                incomplete = true;
+                incompleteReasons.Add($"conflicting_duplicate:{canonical}");
+                continue;
+            }
+
+            OhlcQuarantineEntry? entry = await InspectDailyFileAsync(canonical, file, cancellationToken).ConfigureAwait(false);
+            if (entry is not null)
+            {
+                quarantined[canonical] = entry;
+            }
+        }
+
+        OhlcQuarantineEntry[] ordered = quarantined.Values.OrderBy(e => e.Symbol, StringComparer.Ordinal).ToArray();
+        return EvaluateDiagnosticBreaker(
+            seen.Count,
+            ordered.Length,
+            projectedOwnedBytes,
+            incomplete,
+            incompleteReasons,
+            ordered);
     }
 
     private string? ResolveDailyPath(string canonical)

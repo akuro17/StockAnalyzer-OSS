@@ -64,9 +64,16 @@ public partial class LayoutStateStore : ObservableObject
         ArgumentNullException.ThrowIfNull(issue);
 
         bool wasLocked;
+        bool issueChanged;
         lock (_autoSaveGate)
         {
             wasLocked = _autoSaveLock != AutoSaveLock.None;
+            issueChanged = !IssuesEqual(_restoreIssue, issue);
+            if (wasLocked && !issueChanged)
+            {
+                return;
+            }
+
             _restoreIssue = issue;
             if (_autoSaveLock != AutoSaveLock.StorageReadOnly)
             {
@@ -79,11 +86,24 @@ public partial class LayoutStateStore : ObservableObject
             _logger.LogWarning("Automatic workspace saving is locked: {Kind}. The original file is not overwritten until the user saves or loads explicitly.", issue.Kind);
         }
 
-        OnPropertyChanged(nameof(RestoreIssue));
+        if (issueChanged)
+        {
+            OnPropertyChanged(nameof(RestoreIssue));
+        }
+
         if (!wasLocked)
         {
             OnPropertyChanged(nameof(AutoSaveLock));
         }
+    }
+
+    private static bool IssuesEqual(WorkspaceRestoreIssue? left, WorkspaceRestoreIssue? right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left is null || right is null) return false;
+        return left.Kind == right.Kind
+            && string.Equals(left.PreservedCopyPath, right.PreservedCopyPath, StringComparison.Ordinal)
+            && left.Warnings.SequenceEqual(right.Warnings);
     }
 
     /// <summary>

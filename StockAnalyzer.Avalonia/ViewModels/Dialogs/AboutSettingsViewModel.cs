@@ -6,6 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Common;
@@ -72,6 +74,8 @@ public class AboutSettingsViewModel : ViewModelBase, ISettingsPageViewModel
 
     public string EnvironmentStatusText => string.Join(Environment.NewLine, EnvironmentStatusLines);
 
+    public int MaxGapBars { get; }
+
     public string DisclaimerText => LocalizationManager.Instance["Disclaimer_Message"];
 
     /// <summary>
@@ -84,8 +88,13 @@ public class AboutSettingsViewModel : ViewModelBase, ISettingsPageViewModel
     public void RevertChanges() { }
     public void ResetToDefault() { }
 
-    public AboutSettingsViewModel(IPythonEnvironmentInspector inspector)
+    public AboutSettingsViewModel(IPythonEnvironmentInspector inspector) : this(inspector, null)
     {
+    }
+
+    public AboutSettingsViewModel(IPythonEnvironmentInspector inspector, IOptions<CrossTickerAlignmentSettings>? crossTickerAlignment)
+    {
+        MaxGapBars = CrossTickerAlignmentSettings.Resolve(crossTickerAlignment);
         _inspector = inspector ?? new NullPythonEnvironmentInspector();
 
         // Populate the skeleton synchronously so the view (and unit tests) always see a complete,

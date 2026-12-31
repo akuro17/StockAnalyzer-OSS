@@ -303,4 +303,30 @@ This section summarizes the end-to-end GUI flow from a fresh installation (with 
    - **Tickers tab**: Click any symbol row in the left-side **Tickers** panel to switch the chart to that symbol immediately.
    - **Chart controls**: Use the chart-type dropdown (**Candlestick**, etc.), timeframe buttons (**D**, **W**, **M**), and period presets (**3M**–**ALL**) in the top bar to change the displayed view.
 5. **If you downloaded data via CLI scripts (section 3) while the app was closed**:
-   - Launch `StockAnalyzer.Avalonia` (or select the symbol in **Search by symbol...** / **Tickers**, or click **Load**) to render the stored bars. Note that standalone `update_daily.py` writes only `Data/Daily/`; run a GUI sync or restart/switch timeframes inside the app when weekly/monthly Parquet regeneration is needed.
+   - Launch `StockAnalyzer.Avalonia` (or select the symbol in **Search by symbol...** / **Tickers**, or click **Load**) to render the stored bars. Note that standalone `update_daily.py` writes only `Data/Daily/`; run a GUI sync or use **Regenerate** in the Ticker Dashboard **History** tab when weekly/monthly Parquet regeneration is needed.
+
+---
+
+## 10. Manual History Editing and Optional `StockAnalyzer.StorageBroker`
+
+In addition to automated sync, you can inspect, edit, insert, save, restore, and regenerate stored Daily (`D1`) bars directly from the GUI (**Ticker Dashboard > History** tab; see the GUI workflow documentation in `add-ticker-and-sync.md`).
+
+### Standard Local Desktop Mode (Default)
+
+When `StorageBroker:Enabled` is `false` and no `Data/Config/storage_authority.json` managed-authority marker exists:
+- **Save** stages edited/inserted Daily bars via DuckDB temp tables and swaps `Data/Daily/{symbol}.parquet` atomically (`AtomicReplaceWithRetry`), updates `Data/Weekly/` and `Data/Monthly/` on a best-effort basis, reconciles `Data/Quarantine/ohlc_quarantine.json`, and updates `Data/Config/user_series_registry.json` metadata when the symbol is a registered user series.
+- Before replacing live files, StockAnalyzer writes reversible per-symbol backup files (`.sa_undo` and `.sa_undo.json`). Clicking **Restore** discards unsaved edits if any are pending, or restores the saved pre-edit `D1`/`W1`/`MN1` snapshot when the grid is clean.
+
+### Optional Managed Broker Mode (`StockAnalyzer.StorageBroker`, Windows)
+
+For environments that keep `Data/` read-only to ordinary user sessions and centralize writes behind a dedicated Windows service:
+- **Host executable**: `StockAnalyzer.StorageBroker` runs interactively (`--run`) or as a Windows Service (`--service`), reading `broker_settings.json` (or `--config <path>`) and supporting overrides `--endpoint <name>`, `--managed-root <path>`, `--broker-root <path>`, and `--logical-root-id <id>`.
+- **Isolation & consent**: Exposes a local-only named pipe (`PIPE_REJECT_REMOTE_CLIENTS`). Manual history edits require an elevated (`High-IL`) UAC confirmation prompt (`--confirm-history-transaction`), whereas authorized batch ingestion (`update_pipeline.py` / `update_daily.py --candidate-output-dir <dir>`) writes candidate Parquet files to an isolated staging directory for Class B broker publication while preserving `UserSeriesGuard` protection.
+- **Operator recovery**: If a commit is interrupted during target publication and the broker enters recovery-fenced state, run recovery from an elevated Administrator session:
+
+```bash
+StockAnalyzer.StorageBroker --recover --transaction-id <id> --action <rollback|complete>
+```
+
+> [!NOTE]
+> The MCP server (`StockAnalyzer.McpServer`) never embeds or accesses `StockAnalyzer.StorageBroker`, never invokes UAC consent, and never modifies historical OHLCV Parquet files.

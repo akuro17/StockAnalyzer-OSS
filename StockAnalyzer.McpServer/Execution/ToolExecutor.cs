@@ -442,7 +442,8 @@ internal sealed class ToolExecutor : IDisposable
             : (fallbackToArgumentsRoot ? "arguments" : null);
         return path == error.Parameter
             ? error
-            : new ToolException(error.Code, error.Message, path, error.Hint, portfolioFailure: error.PortfolioFailure);
+            : new ToolException(error.Code, error.Message, path, error.Hint, portfolioFailure: error.PortfolioFailure)
+                { ChartBatchEvidence = error.ChartBatchEvidence };
     }
 
     /// <summary>
@@ -1010,6 +1011,17 @@ internal sealed class ToolExecutor : IDisposable
 
         string result = CallResult(output.StructuredJson, isError: false, output.Png, responseFormat);
         int resultBytes = Encoding.UTF8.GetByteCount(result);
+        if (tool is ExportChartImagesTool && !FitsResponseLimits(resultBytes, maxResponseTokens))
+        {
+            string json = output.StructuredJson;
+            while (!FitsResponseLimits(resultBytes, maxResponseTokens)
+                   && ExportChartImagesTool.TryOmitOutstanding(json, out string compact))
+            {
+                json = compact;
+                result = CallResult(json, isError: false, output.Png, responseFormat);
+                resultBytes = Encoding.UTF8.GetByteCount(result);
+            }
+        }
         if (resultBytes > _limits.MaxResponseBytes)
         {
             return Fail(outcome, new ToolException(ToolErrorCodes.LimitExceeded, $"The result is larger than {_limits.MaxResponseBytes} bytes.", hint: hint), responseFormat, maxResponseTokens);
@@ -1074,11 +1086,39 @@ internal sealed class ToolExecutor : IDisposable
     private static long EstimateTokens(long utf8Bytes)
         => (utf8Bytes + (BytesPerEstimatedToken - 1L)) / BytesPerEstimatedToken;
 
+    internal static long GetResponseByteBudget(int maxResponseBytes, int maxResponseTokens)
+        => Math.Min(maxResponseBytes, BytesPerEstimatedToken * maxResponseTokens);
+
     private bool FitsResponseLimits(long utf8Bytes, int maxResponseTokens)
         => utf8Bytes <= _limits.MaxResponseBytes && EstimateTokens(utf8Bytes) <= maxResponseTokens;
 
     private string ErrorResult(ToolException error, McpResponseFormat responseFormat, int maxResponseTokens, CallOutcome outcome)
     {
+        if (error.ChartBatchEvidence is { } chartEvidence)
+        {
+            string Build(bool truncate, string text) => BuildErrorEnvelope(error.Code, text,
+                error.Parameter is null ? null : _sanitizer.Sanitize(error.Parameter),
+                error.Hint is null ? null : _sanitizer.Sanitize(error.Hint), responseFormat,
+                chartEvidence: chartEvidence, truncateChartEvidence: truncate);
+            string safeText = _sanitizer.Sanitize(error.Message);
+            long limit = GetResponseByteBudget(_limits.MaxResponseBytes, maxResponseTokens);
+            if (ExportChartImagesTool.CanFitRows(chartEvidence, limit, errors: true))
+            {
+                string full = Build(false, safeText);
+                if (FitsResponseLimits(Encoding.UTF8.GetByteCount(full), maxResponseTokens))
+                {
+                    outcome.Value = error.Code;
+                    return full;
+                }
+            }
+            string counts = Build(true, safeText);
+            if (FitsResponseLimits(Encoding.UTF8.GetByteCount(counts), maxResponseTokens))
+            {
+                outcome.Value = error.Code;
+                return counts;
+            }
+            // An extremely small budget cannot promise delivery of replay data; keep the existing bounded error.
+        }
         if (error.PortfolioFailure is { } failure)
         {
             string candidate = BuildErrorEnvelope(error.Code, _sanitizer.Sanitize(error.Message),
@@ -1232,7 +1272,8 @@ internal sealed class ToolExecutor : IDisposable
         return text[..keep] + TruncatedSuffix;
     }
 
-    private string BuildErrorEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat, PortfolioFailureDetail? failure = null)
+    private string BuildErrorEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat,
+        PortfolioFailureDetail? failure = null, ChartExportBatchResult? chartEvidence = null, bool truncateChartEvidence = false)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -1249,6 +1290,8 @@ internal sealed class ToolExecutor : IDisposable
             {
                 writer.WriteString("hint", hint);
             }
+
+            if (chartEvidence is not null) ExportChartImagesTool.WriteErrorEvidence(writer, chartEvidence, truncateChartEvidence);
 
             if (failure is { } detail)
             {

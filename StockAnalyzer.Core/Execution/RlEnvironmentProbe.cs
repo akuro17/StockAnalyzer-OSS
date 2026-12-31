@@ -44,6 +44,7 @@ internal sealed class RlEnvironmentProbe
     private readonly Func<(string Python, string WorkingDirectory)> _locate;
     private readonly RlProbeProcessRunner _run;
     private readonly TimeSpan _timeout;
+    private readonly IExecutionAdmissionGate? _admissionGate;
     private readonly object _gate = new();
     private Task<RlEnvironmentStatus>? _inFlight;
     private volatile bool _verified;
@@ -51,11 +52,17 @@ internal sealed class RlEnvironmentProbe
     /// <param name="locate">The interpreter and the folder to start it in; may throw <see cref="FileNotFoundException"/> or <see cref="DirectoryNotFoundException"/> when the Python sources themselves are missing.</param>
     /// <param name="run">Null runs a real process.</param>
     /// <param name="timeout">Null is <see cref="ExecutionLimits.RlEnvironmentProbeSeconds"/>.</param>
-    public RlEnvironmentProbe(Func<(string Python, string WorkingDirectory)> locate, RlProbeProcessRunner? run = null, TimeSpan? timeout = null)
+    /// <param name="admissionGate">Optional M03 execution admission gate; when set, every probe launch requires admission and durable audit before starting.</param>
+    public RlEnvironmentProbe(
+        Func<(string Python, string WorkingDirectory)> locate,
+        RlProbeProcessRunner? run = null,
+        TimeSpan? timeout = null,
+        IExecutionAdmissionGate? admissionGate = null)
     {
         _locate = locate;
         _run = run ?? RunProcessAsync;
         _timeout = timeout ?? TimeSpan.FromSeconds(ExecutionLimits.RlEnvironmentProbeSeconds);
+        _admissionGate = admissionGate;
     }
 
     /// <summary>Waiting is cancellable; the probe itself is not (it is shared and has its own time limit).</summary>
@@ -94,9 +101,24 @@ internal sealed class RlEnvironmentProbe
 
     private async Task<RlEnvironmentStatus> ProbeAsync(string python, string workingDirectory)
     {
+        string? probeWorkDir = null;
         try
         {
-            RlProbeRun run = await _run(CreateStartInfo(python, workingDirectory), _timeout, CancellationToken.None).ConfigureAwait(false);
+            using ExecutionAdmissionLease? lease = _admissionGate?.AdmitSubprocess(ExecutionOperationKind.RlEnvironmentProbe, "rl-env-probe");
+            ProcessStartInfo start = CreateStartInfo(python, workingDirectory);
+            if (lease is not null)
+            {
+                probeWorkDir = Path.Combine(lease.WorkRoot, "probe-" + Guid.NewGuid().ToString("N")[..12]);
+                Directory.CreateDirectory(probeWorkDir);
+                ChildEnvironmentAllowlist.Apply(start, probeWorkDir, ExecutionOperationKind.RlEnvironmentProbe, python);
+            }
+
+            TimeSpan effectiveTimeout = lease is not null
+                ? TimeSpan.FromSeconds(Math.Min(_timeout.TotalSeconds, lease.Cap.WallClockSeconds))
+                : _timeout;
+            RlProbeRun run = lease?.JobObject is { } enforcedJob && _run == RunProcessAsync
+                ? await RunProcessWithEnforcedJobAsync(start, effectiveTimeout, enforcedJob, CancellationToken.None).ConfigureAwait(false)
+                : await _run(start, effectiveTimeout, CancellationToken.None).ConfigureAwait(false);
             if (!run.TimedOut && run.ExitCode == 0)
             {
                 _verified = true;
@@ -105,12 +127,21 @@ internal sealed class RlEnvironmentProbe
 
             return RlEnvironmentStatus.Unusable(run.TimedOut ? null : MissingModuleOf(run.StandardError));
         }
+        catch (ExecutionAdmissionDeniedException)
+        {
+            throw;
+        }
         catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException)
         {
             return RlEnvironmentStatus.Unusable(); // the interpreter cannot be started
         }
         finally
         {
+            if (probeWorkDir is not null)
+            {
+                try { Directory.Delete(probeWorkDir, recursive: true); } catch { }
+            }
+
             lock (_gate)
             {
                 _inFlight = null;
@@ -152,11 +183,29 @@ internal sealed class RlEnvironmentProbe
     }
 
     /// <summary>Starts the process, discards its output, keeps a bounded part of its error text, and kills it (with its children) when it outlives <paramref name="timeout"/>.</summary>
-    internal static async Task<RlProbeRun> RunProcessAsync(ProcessStartInfo start, TimeSpan timeout, CancellationToken cancellationToken)
+    internal static Task<RlProbeRun> RunProcessAsync(ProcessStartInfo start, TimeSpan timeout, CancellationToken cancellationToken)
+        => RunProcessCoreAsync(start, timeout, enforcedJob: null, cancellationToken);
+
+    private static Task<RlProbeRun> RunProcessWithEnforcedJobAsync(
+        ProcessStartInfo start,
+        TimeSpan timeout,
+        ExecutionJobObjectHandle enforcedJob,
+        CancellationToken cancellationToken)
+        => RunProcessCoreAsync(start, timeout, enforcedJob, cancellationToken);
+
+    private static async Task<RlProbeRun> RunProcessCoreAsync(
+        ProcessStartInfo start,
+        TimeSpan timeout,
+        ExecutionJobObjectHandle? enforcedJob,
+        CancellationToken cancellationToken)
     {
         using var process = new Process { StartInfo = start };
         process.Start();
-        using var jobObject = WindowsJobObject.TryAssign(process); // best effort: the probe dies with this process even when it is killed before it can clean up
+        using var bestEffortJob = enforcedJob is null ? WindowsJobObject.TryAssign(process) : null;
+        if (enforcedJob is not null)
+        {
+            ExecutionJobObjectEnforcer.AssignOrTerminateTree(enforcedJob, process);
+        }
         process.StandardInput.Close();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(timeout);

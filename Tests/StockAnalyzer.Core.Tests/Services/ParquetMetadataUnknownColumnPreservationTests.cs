@@ -644,4 +644,25 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
         Assert.Equal(1250m, metaA.ReturnOnEquity);
         Assert.Equal(3450m, metaB.ReturnOnEquity);
     }
+
+    [Fact]
+    public async Task SaveMetadataAsync_UnknownMetadataVersion_BlocksWriteAndPreservesExistingBytes()
+    {
+        string path = Path.Combine(_metadataDir, "UNKNOWNV.meta.parquet");
+        ExecuteDuckDbCopy(
+            path,
+            @"
+                SELECT
+                    'Original'::VARCHAR AS short_name,
+                    3::BIGINT AS metadata_version,
+                    0.09::DOUBLE AS return_on_equity
+            ");
+        byte[] beforeBytes = await File.ReadAllBytesAsync(path);
+
+        var provider = CreateProvider();
+        await provider.SaveMetadataAsync("UNKNOWNV", new TickerMetadata("Overwritten", "Overwritten Corp", "US", "Tech", "Software", "USD"));
+
+        Assert.Equal(beforeBytes, await File.ReadAllBytesAsync(path));
+        Assert.Empty(Directory.GetFiles(_metadataDir, "*.tmp"));
+    }
 }

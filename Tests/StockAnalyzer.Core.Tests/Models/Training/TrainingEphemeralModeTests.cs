@@ -192,6 +192,7 @@ public sealed class TrainingEphemeralModeTests
 
         Assert.Equal(PathDiscovery.TempFolderName, PythonString(script, "EPHEMERAL_TEMP_FOLDER"));
         Assert.Equal(EphemeralSandbox.FolderName, PythonString(script, "EPHEMERAL_SANDBOX_FOLDER"));
+        Assert.Equal(EphemeralSandbox.RootEnvironmentVariable, PythonString(script, "EPHEMERAL_SANDBOX_ROOT_ENV"));
     }
 
     // ---- AT-2.3 the Python self-check (it includes the ephemeral cases) -------------------------------------------------

@@ -149,8 +149,10 @@ public sealed class ChartBatchExportService
         rawSymbols = ValidateAndDeduplicateSymbols(request, isComparisonMode, rawSymbols, batchSnapshot);
 
         (bool includeMainChart, int requestedCount) = EnforceBatchLimitsAndComputeCount(
-            request, limits, ext, rawSymbols.Count, firstTfIndicators.Count);
-        ValidatePlannedFileNameCollisions(rawSymbols, request, ext, firstTfIndicators, requestedCount);
+            request, limits, ext, rawSymbols.Count, indicatorsByTimeFrame);
+        var workItems = BuildWorkItems(rawSymbols, request.TimeFrames);
+        PlannedSlot[][] slots = BuildSlotPlan(workItems, request, ext, indicatorsByTimeFrame, requestedCount,
+            includeMainChart, comparisonNorm, batchSnapshot);
 
         // 3. Load appearance snapshot ONCE before spawning workers.
         var warnings = new List<string>();
@@ -163,9 +165,8 @@ public sealed class ChartBatchExportService
             : null;
 
         // 4. Build deterministic work queue and Phase-A resource estimate, then execute worker pool.
-        List<(int UnitIndex, string RawSymbol, TimeFrame TimeFrame)> workItems = BuildWorkItems(rawSymbols, request.TimeFrames);
         BatchWorkerAggregate aggregate = await RunWorkerPoolAsync(
-            workItems, requestedCount, request, ext, isComparisonMode, comparisonNorm,
+            workItems, slots, requestedCount, request, ext, isComparisonMode, comparisonNorm,
             effectiveBackground, effectiveBackgroundSpec, effectiveRequestedBarCount, includeMainChart,
             indicatorsByTimeFrame, appearanceSnapshot, limits, existingManifestEntries,
             styleName, parallelism, warnings, progress, cancellationToken).ConfigureAwait(false);
@@ -400,13 +401,29 @@ public sealed class ChartBatchExportService
         ChartBatchExportLimits limits,
         ChartBatchExtensionOptions ext,
         int symbolCount,
-        int firstTfIndicatorsCount)
+        IReadOnlyDictionary<TimeFrame, IReadOnlyList<ChartBatchIndicatorInput>> indicatorsByTimeFrame)
     {
+        int firstTfIndicatorsCount = indicatorsByTimeFrame[request.TimeFrames[0]].Count;
         bool includeMainChart = !request.ExportIndicatorsSeparately || ext.SeriesType != AiChartPrimarySeriesType.None;
         int imagesPerSymbolTimeFrame = request.ExportIndicatorsSeparately
             ? (ext.SeriesType == AiChartPrimarySeriesType.None ? firstTfIndicatorsCount : 1 + firstTfIndicatorsCount)
             : 1;
-        long imageCountLong = (long)symbolCount * request.TimeFrames.Count * imagesPerSymbolTimeFrame;
+        long legacyCount = (long)symbolCount * request.TimeFrames.Count * imagesPerSymbolTimeFrame;
+        long imageCountLong = 0;
+        try
+        {
+            foreach (TimeFrame tf in request.TimeFrames)
+            {
+                long perUnit = request.ExportIndicatorsSeparately ? (includeMainChart ? 1L : 0L) + indicatorsByTimeFrame[tf].Count : 1L;
+                imageCountLong = checked(imageCountLong + checked(symbolCount * perUnit));
+            }
+        }
+        catch (OverflowException)
+        {
+            throw new ChartBatchExportException(ChartBatchErrorCode.LimitExceeded, "Expanded image count exceeds the supported range.", "timeFrames");
+        }
+        // Keep all previously enforced bounds; also reject an actual expansion greater than those bounds.
+        long admissionCount = Math.Max(legacyCount, imageCountLong);
 
         if (request.EnforceBatchLimits)
         {
@@ -422,18 +439,18 @@ public sealed class ChartBatchExportService
             }
 
             int maxImages = request.IsCompact ? limits.MaxCompactChartExportImages : limits.MaxChartExportImages;
-            if (imageCountLong > maxImages)
+            if (admissionCount > maxImages)
             {
                 throw new ChartBatchExportException(
                     ChartBatchErrorCode.LimitExceeded,
-                    $"Requested image count ({imageCountLong.ToString(CultureInfo.InvariantCulture)}) exceeds limit ({maxImages}).",
+                    $"Requested image count ({admissionCount.ToString(CultureInfo.InvariantCulture)}) exceeds limit ({maxImages}).",
                     "timeFrames");
             }
 
             long totalPixels;
             try
             {
-                totalPixels = checked(imageCountLong * request.Width * request.Height);
+                totalPixels = checked(admissionCount * request.Width * request.Height);
             }
             catch (OverflowException)
             {
@@ -594,11 +611,13 @@ public sealed class ChartBatchExportService
         int Skipped,
         int Failed,
         int CancelledCount,
+        IReadOnlyList<ChartExportExceptionTarget> Exceptions,
         bool IsAborted,
         string? AbortReason);
 
     private async Task<BatchWorkerAggregate> RunWorkerPoolAsync(
         List<(int UnitIndex, string RawSymbol, TimeFrame TimeFrame)> workItems,
+        PlannedSlot[][] slots,
         int requestedCount,
         ChartBatchExportRequest request,
         ChartBatchExtensionOptions ext,
@@ -633,12 +652,14 @@ public sealed class ChartBatchExportService
         int skipped = 0;
         int failed = 0;
         int completedUnits = 0;
-        int abortedFlag = 0;
         string? abortReason = null;
+        using var batchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // Cancellation callbacks execute LIFO. Record the external cause before propagation to workers.
+        using var cancellationRegistration = cancellationToken.Register(() =>
+            Interlocked.CompareExchange(ref abortReason, "Batch export was cancelled.", null));
 
         var queue = new ConcurrentQueue<(int UnitIndex, string RawSymbol, TimeFrame TimeFrame)>(workItems);
         int workerCount = Math.Min(parallelism, workItems.Count);
-        using var batchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         Task[] workers = new Task[workerCount];
         for (int w = 0; w < workerCount; w++)
@@ -659,6 +680,24 @@ public sealed class ChartBatchExportService
                     while (!batchCts.IsCancellationRequested && queue.TryDequeue(out var item))
                     {
                         var partialOutcomes = new List<WorkItemOutcome>();
+                        int activeTarget = -1;
+                        void PreservePartial()
+                        {
+                            if (partialOutcomes.Count > 0)
+                                RecordUnitOutcomes(partialOutcomes, item.UnitIndex, item.RawSymbol, item.TimeFrame);
+                        }
+                        void FailOutstanding(string code, string message, ChartBatchErrorCode error,
+                            ChartDerivedFromEvidence? derived = null, string? missingReason = null)
+                        {
+                            if (partialOutcomes.Count == 0)
+                                RecordUnitException(item.UnitIndex, item.RawSymbol, item.TimeFrame, code, message, error, derived, missingReason);
+                            else
+                            {
+                                PreservePartial();
+                                RecordOutstandingFailures(item.UnitIndex, item.RawSymbol, item.TimeFrame, code, message,
+                                    error, derived, missingReason, null);
+                            }
+                        }
                         try
                         {
                             List<WorkItemOutcome> outcomes = isComparisonMode
@@ -672,50 +711,44 @@ public sealed class ChartBatchExportService
                                     effectiveBackgroundSpec, effectiveRequestedBarCount, includeMainChart,
                                     indicatorsByTimeFrame[item.TimeFrame], appearanceSnapshot, workerProfile!,
                                     batchEstimate, limits, existingManifestEntries, styleName,
-                                    typedReplyBudget, partialOutcomes, batchCts.Token).ConfigureAwait(false);
+                                    typedReplyBudget, partialOutcomes, value => activeTarget = value, batchCts.Token).ConfigureAwait(false);
 
                             RecordUnitOutcomes(outcomes, item.UnitIndex, item.RawSymbol, item.TimeFrame);
                         }
                         catch (OperationCanceledException)
                         {
-                            if (partialOutcomes.Count > 0)
-                            {
-                                RecordUnitOutcomes(partialOutcomes, item.UnitIndex, item.RawSymbol, item.TimeFrame);
-                            }
-
-                            if (Interlocked.CompareExchange(ref abortedFlag, 1, 0) == 0)
-                            {
-                                abortReason = cancellationToken.IsCancellationRequested
-                                    ? "Batch export was cancelled."
-                                    : "Batch export was aborted.";
-                            }
-
+                            PreservePartial();
+                            Interlocked.CompareExchange(ref abortReason, cancellationToken.IsCancellationRequested
+                                ? "Batch export was cancelled." : "Batch export was aborted.", null);
                             batchCts.Cancel();
                             break;
                         }
+                        catch (OhlcQuarantinedSymbolException ex)
+                        {
+                            FailOutstanding(OhlcQuarantinedSymbolException.ReasonCode, _sanitize(ex.Message), ChartBatchErrorCode.DataUnavailable);
+                        }
                         catch (AiChartRenderException ex)
                         {
-                            RecordUnitException(item.UnitIndex, item.RawSymbol, item.TimeFrame,
-                                ex.ErrorCode, _sanitize(ex.Message), MapRenderErrorCode(ex.ErrorCode),
-                                derivedFrom: null, missingReason: null);
+                            FailOutstanding(ex.ErrorCode, _sanitize(ex.Message), MapRenderErrorCode(ex.ErrorCode));
                         }
                         catch (ChartBatchExportException ex)
                         {
-                            RecordUnitException(item.UnitIndex, item.RawSymbol, item.TimeFrame,
-                                ex.ExternalCode ?? ex.ErrorCode.ToString(), _sanitize(ex.Message), ex.ErrorCode,
+                            FailOutstanding(ex.ExternalCode ?? ex.ErrorCode.ToString(), _sanitize(ex.Message), ex.ErrorCode,
                                 ex.DerivedFrom, ex.MissingReason);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                         {
                             string safeMessage = _sanitize(ex.Message);
-                            if (Interlocked.CompareExchange(ref abortedFlag, 1, 0) == 0)
-                            {
-                                abortReason = safeMessage;
-                            }
-
-                            RecordUnitException(item.UnitIndex, item.RawSymbol, item.TimeFrame,
-                                nameof(ChartBatchErrorCode.DataUnavailable), safeMessage, ChartBatchErrorCode.DataUnavailable,
-                                derivedFrom: null, missingReason: null);
+                            Interlocked.CompareExchange(ref abortReason, cancellationToken.IsCancellationRequested
+                                ? "Batch export was cancelled." : safeMessage, null);
+                            PreservePartial();
+                            // Only a specific attempted target has evidence of this fatal failure. A
+                            // shared read cannot establish failure for each yet-unattempted variant.
+                            int ordinal = activeTarget >= 0 ? activeTarget : slots[item.UnitIndex].Length == 1 ? 0 : -1;
+                            if (ordinal >= 0)
+                                RecordOutstandingFailures(item.UnitIndex, item.RawSymbol, item.TimeFrame,
+                                    nameof(ChartBatchErrorCode.DataUnavailable), safeMessage, ChartBatchErrorCode.DataUnavailable,
+                                    null, null, ordinal);
                             batchCts.Cancel();
                             break;
                         }
@@ -734,12 +767,21 @@ public sealed class ChartBatchExportService
                 void RecordUnitException(
                     int uIdx, string sym, TimeFrame tf, string reasonCode, string safeMessage,
                     ChartBatchErrorCode errCode, ChartDerivedFromEvidence? derivedFrom, string? missingReason)
+                    => RecordOutstandingFailures(uIdx, sym, tf, reasonCode, safeMessage, errCode, derivedFrom, missingReason, null);
+
+                void RecordOutstandingFailures(int uIdx, string sym, TimeFrame tf, string reasonCode, string safeMessage,
+                    ChartBatchErrorCode errCode, ChartDerivedFromEvidence? derivedFrom, string? missingReason, int? onlyOrdinal)
                 {
-                    List<ChartExportManifestEntry> unitEntries = BuildUnitFailureEntries(
-                        sym, tf, request, ext, indicatorsByTimeFrame[tf], styleName, reasonCode, derivedFrom, missingReason);
-                    entriesByUnit[uIdx] = unitEntries;
-                    for (int f = 0; f < unitEntries.Count; f++)
+                    var candidates = BuildUnitFailureEntries(sym, tf, request, ext, indicatorsByTimeFrame[tf],
+                        styleName, reasonCode, derivedFrom, missingReason);
+                    var retained = entriesByUnit[uIdx] ??= new List<ChartExportManifestEntry>(candidates.Count);
+                    for (int f = 0; f < candidates.Count; f++)
                     {
+                        PlannedSlot slot = slots[uIdx][f];
+                        if (slot.Terminal.HasValue || (onlyOrdinal is int ordinal && f != ordinal)) continue;
+                        slot.Terminal = ChartExportWriteStatus.Failed;
+                        slot.ReasonCode = reasonCode;
+                        retained.Add(candidates[f] with { RelativeKey = slot.Key, Symbol = slot.Symbol });
                         Interlocked.Increment(ref failed);
                         RecordFailure(failures, failuresLock, ref totalFailures,
                             new ChartBatchFailureSample(sym, tf.ToString(), reasonCode, safeMessage, errCode));
@@ -753,6 +795,12 @@ public sealed class ChartBatchExportService
                     for (int o = 0; o < outcomes.Count; o++)
                     {
                         WorkItemOutcome outcome = outcomes[o];
+                        PlannedSlot? slot = Array.Find(slots[uIdx], s => string.Equals(s.Key, outcome.ManifestEntry.RelativeKey, StringComparison.Ordinal));
+                        if (slot is null || slot.Terminal.HasValue)
+                            throw new ArithmeticException("An output is absent from its plan or was finalized more than once.");
+                        slot.Terminal = outcome.Status;
+                        slot.ReasonCode = outcome.Status == ChartExportWriteStatus.Failed
+                            ? outcome.Failure?.Code ?? outcome.ManifestEntry.Reason ?? nameof(ChartBatchErrorCode.InternalError) : null;
                         unitEntries.Add(outcome.ManifestEntry);
                         if (outcome.TypedRow is { } typedRow) typedRows!.Add(typedRow);
 
@@ -800,14 +848,37 @@ public sealed class ChartBatchExportService
 
         await Task.WhenAll(workers).ConfigureAwait(false);
 
-        int cancelledCount = Math.Max(0, requestedCount - succeeded - skipped - failed);
+        var exceptions = new List<ChartExportExceptionTarget>();
+        int cancelledCount = 0;
+        long successfulSlots = 0, skippedSlots = 0, failedSlots = 0;
+        foreach (var unit in workItems)
+        {
+            var unitSlots = slots[unit.UnitIndex];
+            for (int ordinal = 0; ordinal < unitSlots.Length; ordinal++)
+            {
+                PlannedSlot slot = unitSlots[ordinal];
+                switch (slot.Terminal)
+                {
+                    case ChartExportWriteStatus.Succeeded: successfulSlots++; continue;
+                    case ChartExportWriteStatus.Skipped: skippedSlots++; continue;
+                    case ChartExportWriteStatus.Failed: failedSlots++; break;
+                    case null: cancelledCount = checked(cancelledCount + 1); break;
+                    default: throw new ChartBatchExportException(ChartBatchErrorCode.InternalError, "Invalid output status.");
+                }
+                exceptions.Add(new(slot.Key, slot.Symbol, unit.TimeFrame.ToString(), slot.Indicator, ordinal, unit.UnitIndex,
+                    slot.Terminal.HasValue ? FileChartExportWriteGateway.StatusFailed : ChartExportExceptionTarget.Unprocessed, slot.ReasonCode));
+            }
+        }
+        bool isAborted = abortReason is not null || cancellationToken.IsCancellationRequested;
+        if (successfulSlots != succeeded || skippedSlots != skipped || failedSlots != failed ||
+            checked(successfulSlots + skippedSlots + failedSlots + cancelledCount) != requestedCount || (cancelledCount > 0 && !isAborted))
+            throw new ChartBatchExportException(ChartBatchErrorCode.InternalError, "Batch output accounting did not reconcile.");
         progress?.Report(new ChartBatchProgress(
             completedUnits, unitCount, succeeded, skipped, failed, cancelledCount, CurrentSymbol: null, CurrentTimeFrame: null));
 
-        bool isAborted = abortedFlag != 0 || cancellationToken.IsCancellationRequested;
         return new BatchWorkerAggregate(
             entriesByUnit, typedRowsByUnit, failures, totalFailures,
-            succeeded, skipped, failed, cancelledCount, isAborted, abortReason);
+            succeeded, skipped, failed, cancelledCount, exceptions.AsReadOnly(), isAborted, abortReason);
     }
 
     private async Task<ChartBatchExportResult> FinalizeBatchManifestAsync(
@@ -857,6 +928,7 @@ public sealed class ChartBatchExportService
             Subdir = request.ExportSubdir,
             Mode = effectiveManifestMode,
             Entries = manifestEntries,
+            LastRunExceptions = aggregate.Exceptions,
             Aborted = false,
             AbortReason = null,
             GeneratedAtUtc = DateTimeOffset.UtcNow,
@@ -880,11 +952,11 @@ public sealed class ChartBatchExportService
             throw new ChartBatchExportException(
                 ChartBatchErrorCode.DataUnavailable,
                 _sanitize(ex.Message),
-                hint: "Use manifestMode 'Unique' or repair the existing manifest file.");
+                hint: "Use manifestMode 'Unique' or repair the existing manifest file.") { BatchEvidence = BuildResult(null) };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            throw new ChartBatchExportException(ChartBatchErrorCode.DataUnavailable, _sanitize(ex.Message));
+            throw new ChartBatchExportException(ChartBatchErrorCode.DataUnavailable, _sanitize(ex.Message)) { BatchEvidence = BuildResult(null) };
         }
 
         if (manifestResult.CorruptManifestRebuilt && !string.IsNullOrWhiteSpace(manifestResult.WarningCode))
@@ -892,15 +964,17 @@ public sealed class ChartBatchExportService
             AddUniqueWarnings(warnings, new[] { manifestResult.WarningCode }, _sanitize);
         }
 
-        return new ChartBatchExportResult(
-            ManifestRelativeKey: manifestResult.ManifestWritten ? manifestResult.RelativeKey : null,
+        return BuildResult(manifestResult);
+
+        ChartBatchExportResult BuildResult(ChartExportManifestWriteResult? committed) => new(
+            ManifestRelativeKey: committed is { ManifestWritten: true } ? committed.RelativeKey : null,
             Requested: requestedCount,
             Succeeded: aggregate.Succeeded,
             Skipped: aggregate.Skipped,
             Failed: aggregate.Failed,
             Cancelled: aggregate.CancelledCount,
-            Aborted: false,
-            ManifestWritten: manifestResult.ManifestWritten,
+            Aborted: committed is null,
+            ManifestWritten: committed?.ManifestWritten ?? false,
             Style: styleName,
             StyleHash: batchStyleHash,
             ResolvedFontFamily: resolvedFontFamily,
@@ -908,7 +982,7 @@ public sealed class ChartBatchExportService
             Failures: aggregate.Failures,
             FailuresTruncated: aggregate.TotalFailures > ChartBatchExportLimits.MaxFailureSamples,
             Warnings: warnings,
-            TypedImages: typedImages);
+            TypedImages: typedImages) { ExceptionTargets = aggregate.Exceptions };
     }
 
     private async Task<ChartBatchExportResult> WriteAbortedManifestResultAsync(
@@ -931,6 +1005,7 @@ public sealed class ChartBatchExportService
             Subdir = request.ExportSubdir,
             Mode = effectiveManifestMode,
             Entries = manifestEntries,
+            LastRunExceptions = aggregate.Exceptions,
             Aborted = true,
             AbortReason = abortReason,
             GeneratedAtUtc = DateTimeOffset.UtcNow,
@@ -957,7 +1032,7 @@ public sealed class ChartBatchExportService
             Failures: aggregate.Failures,
             FailuresTruncated: aggregate.TotalFailures > ChartBatchExportLimits.MaxFailureSamples,
             Warnings: warnings,
-            TypedImages: typedImages);
+            TypedImages: typedImages) { ExceptionTargets = aggregate.Exceptions };
     }
 
     private async Task<List<string>> ResolveTargetSymbolsAsync(
@@ -1474,6 +1549,7 @@ public sealed class ChartBatchExportService
         string styleName,
         TypedReplyBudget? typedReplyBudget,
         List<WorkItemOutcome> partialOutcomes,
+        Action<int> setActiveTarget,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1495,7 +1571,8 @@ public sealed class ChartBatchExportService
             await TryPrecheckTargetsAsync(
                 symbol, timeFrame, request, ext, targets, effectiveRequestedBarCount,
                 effectiveBackground, appearanceSnapshot, workerProfile, limits,
-                existingManifestEntries, styleName, baseWarnings, overwrite, skipUnchanged, cancellationToken).ConfigureAwait(false);
+                existingManifestEntries, styleName, baseWarnings, overwrite, skipUnchanged, partialOutcomes, setActiveTarget, cancellationToken).ConfigureAwait(false);
+        setActiveTarget(-1);
 
         if (!anyNeedRender)
         {
@@ -1541,6 +1618,7 @@ public sealed class ChartBatchExportService
         var outcomes = new List<WorkItemOutcome>(targets.Count);
         for (int t = 0; t < targets.Count; t++)
         {
+            setActiveTarget(t);
             WorkItemOutcome outcome = preSkippedOutcomes.TryGetValue(t, out WorkItemOutcome? skippedOutcome)
                 ? skippedOutcome
                 : await ExportSingleTargetAsync(
@@ -1551,7 +1629,7 @@ public sealed class ChartBatchExportService
                     baseWarnings, overwrite, skipUnchanged, latestDailyStr, cancellationToken).ConfigureAwait(false);
 
             outcomes.Add(outcome);
-            partialOutcomes.Add(outcome);
+            if (skippedOutcome is null) partialOutcomes.Add(outcome);
         }
 
         return outcomes;
@@ -1573,6 +1651,8 @@ public sealed class ChartBatchExportService
         List<string> baseWarnings,
         bool overwrite,
         bool skipUnchanged,
+        List<WorkItemOutcome> partialOutcomes,
+        Action<int> setActiveTarget,
         CancellationToken cancellationToken)
     {
         DateOnly? latestDailyDate = null;
@@ -1591,6 +1671,7 @@ public sealed class ChartBatchExportService
         for (int t = 0; t < targets.Count; t++)
         {
             PlannedOutputTarget target = targets[t];
+            setActiveTarget(t);
             if (!overwrite && !skipUnchanged)
             {
                 if (_writeGateway.TryPrecheckExistingImage(request.ExportSubdir, target.FileName, out string existingKey))
@@ -1612,6 +1693,7 @@ public sealed class ChartBatchExportService
                         StyleHash: null,
                         Failure: null,
                         Warnings: new List<string>(baseWarnings));
+                    partialOutcomes.Add(preSkippedOutcomes[t]);
                     continue;
                 }
             }
@@ -1664,6 +1746,7 @@ public sealed class ChartBatchExportService
                             StyleHash: prev.StyleHash,
                             Failure: null,
                             Warnings: new List<string>(baseWarnings));
+                        partialOutcomes.Add(preSkippedOutcomes[t]);
                         continue;
                     }
                 }
@@ -2671,68 +2754,58 @@ public sealed class ChartBatchExportService
             items.Select(m => (m.Color, m.Visible)));
     }
 
-    private static void ValidatePlannedFileNameCollisions(
-        IReadOnlyList<string> rawSymbols,
-        ChartBatchExportRequest request,
-        ChartBatchExtensionOptions ext,
-        IReadOnlyList<ChartBatchIndicatorInput> indicatorRequests,
-        int expectedCapacity)
+    private sealed class PlannedSlot(string symbol, string key, string? indicator)
     {
-        bool includeMainChart = !request.ExportIndicatorsSeparately || ext.SeriesType != AiChartPrimarySeriesType.None;
-        if (request.ComparisonSeries is { Count: > 0 })
+        public string Symbol { get; } = symbol;
+        public string Key { get; } = key;
+        public string? Indicator { get; } = indicator;
+        public ChartExportWriteStatus? Terminal { get; set; }
+        public string? ReasonCode { get; set; }
+    }
+
+    private static PlannedSlot[][] BuildSlotPlan(
+        IReadOnlyList<(int UnitIndex, string RawSymbol, TimeFrame TimeFrame)> work,
+        ChartBatchExportRequest request, ChartBatchExtensionOptions ext,
+        IReadOnlyDictionary<TimeFrame, IReadOnlyList<ChartBatchIndicatorInput>> indicators,
+        int requestedCount, bool includeMain, ChartNormalizationMode comparisonNorm, IChartBatchSymbolSnapshot snapshot)
+    {
+        var slots = new PlannedSlot[work.Count][];
+        var names = new List<string>(requestedCount);
+        string? comparisonHash = null;
+        if (request.ComparisonSeries is { Count: > 0 } members)
         {
-            string primary = request.ComparisonSeries[0].RawSymbol;
-            const string mockHash8 = "00000000";
-            var comparisonNames = new List<string>(request.TimeFrames.Count);
-            for (int t = 0; t < request.TimeFrames.Count; t++)
-            {
-                comparisonNames.Add(ChartExportPathValidator.BuildComparisonChartPngFileName(
-                    primary,
-                    mockHash8,
-                    request.TimeFrames[t].ToString(),
-                    request.EndDate,
-                    request.FileNameSuffix));
-            }
-
-            try
-            {
-                ChartExportPathValidator.ValidateNoFileNameCollisions(comparisonNames);
-            }
-            catch (ArgumentException ex)
-            {
-                throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, ex.Message, "fileNameSuffix");
-            }
-
-            return;
+            var pairs = members.Select(m => (snapshot.Classify(m.RawSymbol).CanonicalSymbol, m.ChartType)).ToArray();
+            string styleKey = ComparisonMemberProjection.StyleKey(ChartStyleHashBuilder.BuildComparisonSeriesStyleKey(pairs, comparisonNorm),
+                members.Select(m => (m.Color, m.Visible)));
+            comparisonHash = ContentHash.OfText(ComparisonMemberProjection.WithDrawingTarget(styleKey, request.SavedDrawingsTargetSymbol))[..8];
         }
-
-        var plannedNames = new List<string>(Math.Max(0, expectedCapacity));
-        for (int s = 0; s < rawSymbols.Count; s++)
+        foreach (var unit in work)
         {
-            for (int t = 0; t < request.TimeFrames.Count; t++)
+            string symbol = snapshot.Classify(unit.RawSymbol).CanonicalSymbol;
+            if (comparisonHash is not null)
             {
-                List<PlannedOutputTarget> targets = BuildPlannedTargets(
-                    rawSymbols[s],
-                    request.TimeFrames[t],
-                    request,
-                    ext,
-                    indicatorRequests,
-                    includeMainChart);
-                for (int k = 0; k < targets.Count; k++)
+                string file = ChartExportPathValidator.BuildComparisonChartPngFileName(
+                    symbol, comparisonHash, unit.TimeFrame.ToString(), request.EndDate, request.FileNameSuffix);
+                slots[unit.UnitIndex] = [new(symbol, BuildRelativeKey(request.ExportSubdir, file), null)];
+                names.Add(file);
+            }
+            else
+            {
+                var plan = BuildPlannedTargets(symbol, unit.TimeFrame, request, ext, indicators[unit.TimeFrame], includeMain);
+                var unitSlots = new PlannedSlot[plan.Count];
+                for (int i = 0; i < plan.Count; i++)
                 {
-                    plannedNames.Add(targets[k].FileName);
+                    unitSlots[i] = new(symbol, BuildRelativeKey(request.ExportSubdir, plan[i].FileName), plan[i].StandaloneIndicatorId);
+                    names.Add(plan[i].FileName);
                 }
+                slots[unit.UnitIndex] = unitSlots;
             }
         }
-
-        try
-        {
-            ChartExportPathValidator.ValidateNoFileNameCollisions(plannedNames);
-        }
-        catch (ArgumentException ex)
-        {
-            throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, ex.Message, "fileNameSuffix");
-        }
+        if (names.Count != requestedCount)
+            throw new ChartBatchExportException(ChartBatchErrorCode.InternalError, "Expanded output count does not match its validated size.");
+        try { ChartExportPathValidator.ValidateNoFileNameCollisions(names); }
+        catch (ArgumentException ex) { throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, ex.Message, "fileNameSuffix"); }
+        return slots;
     }
 
     private static List<PlannedOutputTarget> BuildPlannedTargets(

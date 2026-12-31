@@ -287,4 +287,53 @@ public class LayoutStateStoreTests
 
         Assert.Equal(0, store.MaxTabReorderDistance);
     }
+
+    // ---- M02 (SM-01, SM-02): physical irreversibility, duplicate suppression, cause changes ----
+
+    [Fact]
+    public void EngageStorageReadOnlyLock_IsIrreversibleAcrossRestoreIssueTransitions()
+    {
+        var store = new LayoutStateStore();
+        store.EngageStorageReadOnlyLock();
+        var issue = new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.RestoreFailed, null, new[] { new WorkspaceLoadWarning(WorkspaceWarningSeverity.Lossy, "X", "err") });
+
+        store.EngageAutoSaveLock(issue);
+        Assert.Equal(AutoSaveLock.StorageReadOnly, store.AutoSaveLock);
+        Assert.Equal(issue, store.RestoreIssue);
+
+        store.ReleaseAutoSaveLock();
+        Assert.Equal(AutoSaveLock.StorageReadOnly, store.AutoSaveLock);
+        Assert.Null(store.RestoreIssue);
+    }
+
+    [Fact]
+    public void EngageAutoSaveLock_IdenticalIssueProducesNoNotification_WhileCauseChangeStillNotifies()
+    {
+        var store = new LayoutStateStore();
+        var fired = new List<string>();
+        store.PropertyChanged += (_, e) => { if (e.PropertyName != null) fired.Add(e.PropertyName); };
+
+        var first = new WorkspaceRestoreIssue(
+            WorkspaceRestoreIssueKind.RestoreFailed,
+            null,
+            new[] { new WorkspaceLoadWarning(WorkspaceWarningSeverity.Lossy, "A", "msg") });
+        var identical = new WorkspaceRestoreIssue(
+            WorkspaceRestoreIssueKind.RestoreFailed,
+            null,
+            new[] { new WorkspaceLoadWarning(WorkspaceWarningSeverity.Lossy, "A", "msg") });
+        var withCopy = new WorkspaceRestoreIssue(
+            WorkspaceRestoreIssueKind.RestoreFailed,
+            "C:\\copy.corrupt",
+            new[] { new WorkspaceLoadWarning(WorkspaceWarningSeverity.Lossy, "A", "msg") });
+
+        store.EngageAutoSaveLock(first);
+        Assert.Equal(new[] { nameof(LayoutStateStore.RestoreIssue), nameof(LayoutStateStore.AutoSaveLock) }, fired);
+
+        fired.Clear();
+        store.EngageAutoSaveLock(identical);
+        Assert.Empty(fired);
+
+        store.EngageAutoSaveLock(withCopy);
+        Assert.Equal(new[] { nameof(LayoutStateStore.RestoreIssue) }, fired);
+    }
 }

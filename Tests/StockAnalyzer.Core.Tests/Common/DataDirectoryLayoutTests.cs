@@ -44,6 +44,26 @@ public sealed class DataDirectoryLayoutTests : IDisposable
             .ToArray();
 
         Assert.Equal(DataDirectoryLayout.RequiredRelativeDirectories, msbuildDirs);
+        Assert.Equal(40, DataDirectoryLayout.RequiredRelativeDirectories.Count);
+        Assert.Equal(40, msbuildDirs.Length);
+        Assert.Equal(40, DataDirectoryLayout.RequiredRelativeDirectories.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(40, msbuildDirs.Distinct(StringComparer.Ordinal).Count());
+        Assert.Empty(msbuildDirs.Except(DataDirectoryLayout.RequiredRelativeDirectories, StringComparer.Ordinal));
+        Assert.Empty(DataDirectoryLayout.RequiredRelativeDirectories.Except(msbuildDirs, StringComparer.Ordinal));
+        Assert.DoesNotContain(DataDirectoryLayout.RequiredRelativeDirectories, d =>
+            string.Equals(d, "Audit", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(d, "Quarantine", StringComparison.OrdinalIgnoreCase));
+
+        // Probe exact parity guard behavior on same-count name substitution and duplicate entry
+        var substituted = (string[])msbuildDirs.Clone();
+        substituted[0] = substituted[0] + "_Other";
+        Assert.NotEqual(DataDirectoryLayout.RequiredRelativeDirectories, substituted);
+        Assert.NotEmpty(substituted.Except(DataDirectoryLayout.RequiredRelativeDirectories, StringComparer.Ordinal));
+
+        var duplicated = (string[])msbuildDirs.Clone();
+        duplicated[1] = duplicated[0];
+        Assert.NotEqual(40, duplicated.Distinct(StringComparer.Ordinal).Count());
+
         Assert.Contains("Daily", DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains("Weekly", DataDirectoryLayout.RequiredRelativeDirectories);
         Assert.Contains("Monthly", DataDirectoryLayout.RequiredRelativeDirectories);
@@ -93,5 +113,18 @@ public sealed class DataDirectoryLayoutTests : IDisposable
         Assert.False(TickerListDefaults.DefaultSymbols is string[]);
         Assert.Throws<NotSupportedException>(() => ((System.Collections.Generic.IList<string>)TickerListDefaults.DefaultSymbols)[0] = "MSFT");
         Assert.Equal(new[] { "^GSPC" }, TickerListDefaults.CreateDefaultList());
+    }
+
+    [Fact]
+    public void Io02_ResolveDataPathWithoutCreating_CreatesNoDirectoriesSidecarsOrTempEntries()
+    {
+        string isolatedBase = Path.Combine(_root, "noncreating_base");
+        Directory.CreateDirectory(isolatedBase);
+        string[] before = Directory.GetFileSystemEntries(_root, "*", SearchOption.AllDirectories);
+
+        string resolved = PathDiscovery.ResolveDataPathWithoutCreating(null, "Data/Quarantine", baseDirectory: isolatedBase);
+
+        Assert.False(Directory.Exists(resolved));
+        Assert.Equal(before, Directory.GetFileSystemEntries(_root, "*", SearchOption.AllDirectories));
     }
 }

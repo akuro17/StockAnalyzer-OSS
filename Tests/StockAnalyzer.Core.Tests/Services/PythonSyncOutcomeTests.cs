@@ -90,7 +90,8 @@ public sealed class PythonSyncOutcomeTests
             service.CompleteUpdateOutcomeAsync(Read(Document()), "AAA,BAD,OLD,BBB", null, CancellationToken.None));
         Assert.Equal(new[] { "AAA", "BBB" }, generator.Symbols);
         Assert.Single(error.GenerationFailures);
-        Assert.Contains("AAA", error.GenerationFailures[0]);
+        Assert.Equal("Weekly and monthly file generation failed for 1 ticker(s) (AAA). The daily data were updated.",
+            error.GenerationFailures[0]);
     }
 
     [Fact]

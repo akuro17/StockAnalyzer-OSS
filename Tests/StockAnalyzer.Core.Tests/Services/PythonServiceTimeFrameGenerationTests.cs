@@ -219,6 +219,202 @@ public sealed class PythonServiceTimeFrameGenerationTests
     private static PythonSyncReport Terminal(params (string Symbol, string Status)[] outcomes)
         => new(Array.ConvertAll(outcomes, outcome => new PythonSyncEntry(outcome.Symbol, outcome.Status, 0, Array.Empty<string>())));
 
+    private const string IncidentSymbol = "9531-T";
+    private const string IncidentFailure = "Weekly and monthly file generation failed for 1 ticker(s) (9531-T). The daily data were updated.";
+    private static readonly CandleData IncidentBar = new(new DateTime(2022, 5, 17), 2622, 2643, 2601, 2599, 1354000);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishedQuarantine_ReportsDecisionAndPreservesFilesUntilCleanPublication(bool independentTrim)
+    {
+        using var files = new IsolatedParquet();
+        var store = new OhlcQuarantineStore(files.Db, files.Settings);
+        var generator = new TimeFrameParquetGenerator(files.Db, files.Settings, quarantineStore: store);
+        await using var service = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: generator, quarantineStore: store);
+        await files.WriteDailyAsync(IncidentSymbol, [IncidentBar]);
+        string daily = files.PathFor("Daily", IncidentSymbol);
+        string hash = IsolatedParquet.Hash(daily);
+        string[] derived = [files.PathFor("Weekly", IncidentSymbol), files.PathFor("Monthly", IncidentSymbol)];
+        if (independentTrim)
+        {
+            await store.ReconcileSymbolAsync(IncidentSymbol);
+            foreach (var path in derived) File.WriteAllText(path, "sentinel");
+        }
+        var report = Terminal((IncidentSymbol, independentTrim ? "NothingToDo" : "Published"))
+            with { Version = PythonSyncOutcome.ReceiptVersion };
+        var error = await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+            service.CompleteUpdateOutcomeAsync(report, IncidentSymbol, null, default, independentTrim ? 1 : 0));
+        Assert.Equal(PythonSyncGenerationState.Failed, error.Receipt!.DerivedTimeFrames);
+        var entry = (await store.GetEntriesAsync())[IncidentSymbol];
+        Assert.Equal(1, entry.InvalidBarCount);
+        Assert.Equal(0, entry.NonMonotonicBarCount);
+        Assert.Equal("2022-05-17", entry.FirstInvalidDate);
+        Assert.Equal("LowAboveClose", Assert.Single(entry.ReasonCodes));
+        var actualEntry = Assert.IsType<OhlcQuarantineEntry>(error.QuarantinedEntry);
+        Assert.Equal(entry.Symbol, actualEntry.Symbol);
+        Assert.Equal(entry.DailyFileSizeBytes, actualEntry.DailyFileSizeBytes);
+        Assert.Equal(entry.DailyLastWriteTimeUtcTicks, actualEntry.DailyLastWriteTimeUtcTicks);
+        Assert.Equal(entry.InvalidBarCount, actualEntry.InvalidBarCount);
+        Assert.Equal(entry.NonMonotonicBarCount, actualEntry.NonMonotonicBarCount);
+        Assert.Equal(entry.FirstInvalidDate, actualEntry.FirstInvalidDate);
+        Assert.Equal(entry.ReasonCodes, actualEntry.ReasonCodes);
+        Assert.Equal(entry.DetectedAtUtc, actualEntry.DetectedAtUtc);
+        Assert.Equal(IncidentFailure + " " + new OhlcQuarantinedSymbolException(entry).Message, error.Message);
+        Assert.Contains("QuarantinedInvalidOhlc", error.Message);
+        Assert.Contains("invalid=1, nonMonotonic=0, first=2022-05-17, reasons=[LowAboveClose]", error.Message);
+        Assert.Equal(IncidentFailure, await service.GenerateTimeFramesAsync(IncidentSymbol, null, default));
+        foreach (string status in new[] { "NoUpdate", "MetadataOnly" })
+        {
+            var unchanged = await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+                service.CompleteUpdateOutcomeAsync(Terminal((IncidentSymbol, status)), IncidentSymbol, null, default));
+            Assert.Equal(IncidentFailure, unchanged.Message);
+        }
+        Assert.Equal(hash, IsolatedParquet.Hash(daily));
+        foreach (string path in derived)
+        {
+            if (independentTrim) Assert.Equal("sentinel", File.ReadAllText(path));
+            else Assert.False(File.Exists(path));
+        }
+        Assert.Empty(Directory.GetFiles(files.Root, "*.tmp", SearchOption.AllDirectories));
+
+        var boundary = IsolatedParquet.Bars[0] with { Close = 9, Volume = 0 };
+        File.Delete(daily);
+        await files.WriteDailyAsync(IncidentSymbol, [boundary]);
+        var clean = Terminal((IncidentSymbol, "Published")) with { Version = PythonSyncOutcome.ReceiptVersion };
+        var receipt = await service.CompleteUpdateOutcomeAsync(clean, IncidentSymbol, null, default);
+        Assert.Equal(PythonSyncGenerationState.Completed, receipt!.DerivedTimeFrames);
+        Assert.Empty(await store.GetEntriesAsync());
+        await files.AssertExactFilesAndReaderAsync(IncidentSymbol, boundary);
+    }
+
+    [Fact]
+    public async Task MixedRejection_OverlappingPublishedSymbolsKeepIndependentQuarantineDecisions()
+    {
+        const string other = "4307-T";
+        using var files = new IsolatedParquet();
+        var store = new OhlcQuarantineStore(files.Db, files.Settings);
+        await files.WriteDailyAsync(IncidentSymbol, [IncidentBar]);
+        // Four stored violations in chronological order, rounded to six decimal places for this fixture.
+        await files.WriteDailyAsync(other, [
+            new(new DateTime(2009, 7, 31), 636.363647m, 643.250671m, 630.854004m, 646.005493m, 1176846),
+            new(new DateTime(2009, 12, 30), 511.845734m, 513.774109m, 504.958679m, 504.407715m, 1422960),
+            new(new DateTime(2010, 2, 17), 544.903564m, 547.933899m, 537.190063m, 548.209351m, 1131834),
+            new(new DateTime(2011, 9, 13), 468.044067m, 468.870514m, 461.432495m, 469.421478m, 1030194)
+        ]);
+        string hash = IsolatedParquet.Hash(files.PathFor("Daily", other));
+        string invocation = Guid.NewGuid().ToString("N");
+        string path = Path.Combine(files.Root, "mixed.json");
+        string[] targets = [IncidentSymbol, "BAD"];
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new
+        {
+            schema = "stockanalyzer.daily-sync", version = PythonSyncOutcome.ReceiptVersion, invocation, complete = true, targets,
+            results = new[]
+            {
+                new { symbol = IncidentSymbol, status = "Published", invalidCount = 0, reasons = Array.Empty<string>(), rateLimit = (object?)null },
+                new { symbol = "BAD", status = PythonSyncOutcome.Rejected, invalidCount = 1, reasons = new[] { "HighBelowOpen" }, rateLimit = (object?)null }
+            }
+        }));
+        var report = PythonSyncOutcome.Read(path, invocation, targets, 1, true, PythonSyncOutcome.ReceiptVersion);
+
+        // Pause after the real store has released its locks. The second decision must finish before the first returns.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gated = new Mock<IOhlcQuarantineStore>(MockBehavior.Strict);
+        gated.Setup(s => s.EvaluateSymbolAsync(IncidentSymbol, deadline.Token)).Returns(async () =>
+        {
+            var decision = await store.EvaluateSymbolAsync(IncidentSymbol, deadline.Token);
+            ready.SetResult();
+            await release.Task.WaitAsync(deadline.Token);
+            return decision;
+        });
+        gated.Setup(s => s.EvaluateSymbolAsync(other, deadline.Token))
+            .Returns(() => store.EvaluateSymbolAsync(other, deadline.Token));
+        var generator = new TimeFrameParquetGenerator(files.Db, files.Settings, quarantineStore: gated.Object);
+        await using var service = new PythonService(new PythonIpcTestSettingsBase(), timeframeGenerator: generator, quarantineStore: store);
+        var mixed = Assert.ThrowsAsync<PythonSyncRejectedException>(() =>
+            service.CompleteUpdateOutcomeAsync(report, string.Join(",", targets), null, deadline.Token));
+        try
+        {
+            await ready.Task.WaitAsync(deadline.Token);
+            var second = await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+                service.CompleteUpdateOutcomeAsync(Terminal((other, "Published")), other, null, deadline.Token));
+            Assert.False(mixed.IsCompleted);
+            var secondEntry = Assert.IsType<OhlcQuarantineEntry>(second.QuarantinedEntry);
+        Assert.Equal(other, secondEntry.Symbol);
+        Assert.Equal(4, secondEntry.InvalidBarCount);
+        Assert.Equal("2009-07-31", secondEntry.FirstInvalidDate);
+        Assert.Equal(new[] { "HighBelowClose", "LowAboveClose" }, secondEntry.ReasonCodes);
+        Assert.Contains("Symbol '4307-T'", second.Message);
+            Assert.Contains("invalid=4, nonMonotonic=0, first=2009-07-31, reasons=[HighBelowClose, LowAboveClose]", second.Message);
+            Assert.DoesNotContain(IncidentSymbol, second.Message);
+            Assert.Equal(hash, IsolatedParquet.Hash(files.PathFor("Daily", other)));
+            Assert.False(File.Exists(files.PathFor("Weekly", other)));
+            Assert.False(File.Exists(files.PathFor("Monthly", other)));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await mixed.WaitAsync(deadline.Token);
+        }
+        var error = await mixed;
+        Assert.Equal("BAD", Assert.Single(error.RejectedSymbols));
+        Assert.Equal(PythonSyncGenerationState.Failed, error.Receipt!.DerivedTimeFrames);
+        var rejected = Assert.Single(error.Receipt.Symbols, r => r.Symbol == "BAD");
+        Assert.Equal(1, rejected.InvalidCount);
+        Assert.Equal("HighBelowOpen", Assert.Single(rejected.RejectionReasons));
+        string failure = Assert.Single(error.GenerationFailures);
+        Assert.Contains("Symbol '9531-T'", failure);
+        Assert.Contains("first=2022-05-17, reasons=[LowAboveClose]", failure);
+        Assert.DoesNotContain(other, failure);
+        var missing = await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+            service.CompleteUpdateOutcomeAsync(Terminal(("AAA", "Published")), "AAA", null, deadline.Token));
+        Assert.Equal(IncidentFailure.Replace(IncidentSymbol, "AAA"), missing.Message);
+        gated.Verify(s => s.EvaluateSymbolAsync(IncidentSymbol, deadline.Token), Times.Once);
+        gated.Verify(s => s.EvaluateSymbolAsync(other, deadline.Token), Times.Once);
+        gated.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("different-entry")]
+    [InlineData("different-publication")]
+    [InlineData("cancel-after-decision")]
+    [InlineData("unknown-date")]
+    public async Task PublishedFailure_DetailsRequireMatchingLiveDecision(string scenario)
+    {
+        using var files = new IsolatedParquet();
+        await files.WriteDailyAsync(IncidentSymbol, [IncidentBar]);
+        using var cancellation = new CancellationTokenSource();
+        var store = new Mock<IOhlcQuarantineStore>(MockBehavior.Strict);
+        var entry = new OhlcQuarantineEntry(scenario == "different-entry" ? "AAA" : IncidentSymbol,
+            1, 1, 1, 0, null, [nameof(CandleViolationCode.LowAboveClose)], DateTimeOffset.UnixEpoch);
+        store.Setup(s => s.EvaluateSymbolAsync(IncidentSymbol, cancellation.Token)).Returns(() =>
+        {
+            var decision = new OhlcQuarantineStatus(true, entry, false);
+            if (scenario == "cancel-after-decision") cancellation.Cancel();
+            return Task.FromResult(decision);
+        });
+        var generator = new TimeFrameParquetGenerator(files.Db, files.Settings, quarantineStore: store.Object);
+        await using var service = CreateService(generator);
+        string published = scenario == "different-publication" ? "AAA" : IncidentSymbol;
+        var error = await Assert.ThrowsAsync<PythonSyncOutcomeException>(() =>
+            service.CompleteUpdateOutcomeAsync(Terminal((published, "Published")), IncidentSymbol, null, cancellation.Token));
+        if (scenario == "unknown-date")
+        {
+            Assert.Contains("first=unknown date, reasons=[LowAboveClose]", error.Message);
+            Assert.NotNull(error.QuarantinedEntry);
+            Assert.Null(error.QuarantinedEntry!.FirstInvalidDate);
+        }
+        else
+        {
+            Assert.Equal(IncidentFailure, error.Message);
+            Assert.Null(error.QuarantinedEntry);
+        }
+        store.Verify(s => s.EvaluateSymbolAsync(IncidentSymbol, cancellation.Token), Times.Once);
+        store.VerifyNoOtherCalls();
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

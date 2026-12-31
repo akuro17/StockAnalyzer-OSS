@@ -161,6 +161,8 @@ def main():
     parser.add_argument("--force-period", action="store_true", help="Force download anew within lookback period range without incremental sync.")
     parser.add_argument("--timeout", type=float, default=None, help="Optional per-step timeout in seconds.")
     parser.add_argument("--trim-latest-bars", type=int, default=0)
+    parser.add_argument("--candidate-output-dir", type=str, default=None,
+                        help="Isolated directory for staged daily candidate Parquet output in broker-managed mode.")
     add_report_arguments(parser)
     args = parser.parse_args()
     version = args.result_version
@@ -214,6 +216,8 @@ def main():
                 daily_args.extend(["--delay", str(args.delay)])
             if args.stage_reservation:
                 daily_args.extend(["--stage-reservation", args.stage_reservation])
+            if args.candidate_output_dir:
+                daily_args.extend(["--candidate-output-dir", args.candidate_output_dir])
             # Config stays an unbounded file snapshot. Only an explicit request is passed as ticker text.
             child_ticker = ",".join(kept) if args.ticker is not None else None
             ownership = {} if args.stage_reservation is None else {

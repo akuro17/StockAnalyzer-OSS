@@ -100,7 +100,8 @@ internal static class McpServerComposition
     public static IConfiguration LoadConfiguration(
         string baseDirectory,
         string? userSettingsPathOverride = null,
-        string? dataDirOverride = null)
+        string? dataDirOverride = null,
+        LogSink? log = null)
     {
         var builder = new ConfigurationBuilder()
             .SetBasePath(baseDirectory)
@@ -112,9 +113,26 @@ internal static class McpServerComposition
         {
             IConfigurationRoot userConfig = BuildSettings(new ConfigurationBuilder().Add(MarketRateJsonSource(userSettingsPath)));
 
-            var allowedEntries = userConfig.AsEnumerable()
-                .Where(entry => entry.Value is not null && IsAllowedUserMcpSettingKey(entry.Key))
-                .ToList();
+            var allowedEntries = new List<KeyValuePair<string, string?>>();
+            var ignoredKeys = log is null ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (KeyValuePair<string, string?> entry in userConfig.AsEnumerable())
+            {
+                if (entry.Value is null)
+                {
+                    continue;
+                }
+
+                if (IsAllowedUserMcpSettingKey(entry.Key))
+                {
+                    allowedEntries.Add(entry);
+                }
+                else if (ignoredKeys is not null && ignoredKeys.Add(entry.Key))
+                {
+                    // Redacted warning per distinct ignored administrator-only key per load; never log values or paths.
+                    log!.Warning($"Ignored administrator-only setting key '{entry.Key}' in user configuration.");
+                }
+            }
 
             if (allowedEntries.Count > 0)
             {
@@ -272,10 +290,12 @@ internal static class McpServerComposition
 
         if (key.StartsWith($"{Limits.McpLimits.SectionName}:", StringComparison.OrdinalIgnoreCase))
         {
-            // HostMemoryShareRatio (PRF-09) is reserved for admin-level appsettings.json only.
+            // HostMemoryShareRatio (PRF-09) and AiIntegration:Execution (M03) are reserved for admin-level appsettings.json only.
             const string hostMemoryShareKey = $"{Limits.McpLimits.SectionName}:{Core.Models.Settings.DynamicResourceBoundsCalculator.HostMemoryShareConfigKey}";
             if (key.Equals(hostMemoryShareKey, StringComparison.OrdinalIgnoreCase)
-                || key.StartsWith($"{hostMemoryShareKey}:", StringComparison.OrdinalIgnoreCase))
+                || key.StartsWith($"{hostMemoryShareKey}:", StringComparison.OrdinalIgnoreCase)
+                || key.Equals(SandboxedExecutionSettings.SectionName, StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith($"{SandboxedExecutionSettings.SectionName}:", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -470,7 +490,12 @@ internal static class McpServerComposition
         string? aiDrawingsDirectory = null,
         bool enableWatchlistWrite = false,
         WatchlistWorkspaceStore? watchlistStore = null,
-        bool? enforceCompleteDataDirectories = null)
+        bool? enforceCompleteDataDirectories = null,
+        bool allowUnisolatedExecution = false,
+        INetworkIsolationProbe? networkIsolationProbe = null,
+        IExecutionAdmissionAuditLog? executionAuditLog = null,
+        IExecutionPrincipalProvider? executionPrincipalProvider = null,
+        IExecutionAdmissionGate? executionAdmissionGate = null)
     {
         McpLimits limits = configuration.GetSection(McpLimits.SectionName).Get<McpLimits>() ?? new McpLimits();
         McpLimitsSnapshot limitSnapshot = McpLimitsSnapshot.Create(limits, configuration);
@@ -492,7 +517,30 @@ internal static class McpServerComposition
                 collection.AddSingleton(trainingLimitSource);
             }
 
-            collection.AddStockAnalyzerSandboxedExecution(configuration);
+            if (networkIsolationProbe is not null)
+            {
+                collection.AddSingleton(networkIsolationProbe);
+            }
+
+            if (executionAuditLog is not null)
+            {
+                collection.AddSingleton(executionAuditLog);
+            }
+
+            if (executionPrincipalProvider is not null)
+            {
+                collection.AddSingleton(executionPrincipalProvider);
+            }
+
+            if (executionAdmissionGate is not null)
+            {
+                collection.AddSingleton(executionAdmissionGate);
+            }
+
+            collection.AddStockAnalyzerSandboxedExecution(
+                configuration,
+                enableExecution: true,
+                allowUnisolatedExecution: allowUnisolatedExecution);
         }
 
         if (enableDiscussion)
@@ -695,12 +743,13 @@ internal static class McpServerComposition
                 DiscussionSettingsValidator.ValidateAgainstHost(discussionSettings, limits.MaxResponseBytes, limits.ToolTimeoutSeconds);
             }
 
+            var crossTickerAlignment = services.GetService<IOptions<CrossTickerAlignmentSettings>>();
             var capabilitiesTool = new GetCapabilitiesTool(catalog, screenerCatalog, executionSettings, compactDefaults, limitSnapshot,
                 () => new McpExecutionContractSnapshot(limits,
                     () => services.GetRequiredService<IPerformanceProfileService>(),
                     () => services.GetRequiredService<IResourceBudgetCoordinator>(),
                     () => McpExecutionContractSnapshot.ObserveHost(
-                        services.GetService<IPerformanceProfileService>(), services.GetService<IResourceBudgetCoordinator>())));
+                        services.GetService<IPerformanceProfileService>(), services.GetService<IResourceBudgetCoordinator>())), crossTickerAlignment);
             var dataIdentity = new InstanceDataIdentity(gateway, marketData.DailyDataPath);
             var settingsTool = new GetSettingsTool(settings, dataIdentity);
             var modelRegistry = services.GetService<IRlModelGenerationRegistry>() as ReadOnlyModelGenerationRegistry ?? new ReadOnlyModelGenerationRegistry();
@@ -755,12 +804,12 @@ internal static class McpServerComposition
                 activeWorkspaceTool,
                 new RunScreenerTool(
                     gateway, groupResolver, screenerBinder, ScreenerValueExtractor.Default, templateAdvisor, settings, limits, resultHandles,
-                    services.GetService<IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>>()),
+                    crossTickerAlignment),
                 new ListTemplatesTool(gateway, templateAdvisor, backtestBinder),
                 new RunBacktestTool(gateway, symbols, backtestBinder, limits, compactDefaults),
                 new ExtractSignalEventsTool(
                     gateway, symbols, backtestBinder, factory, limits, compactDefaults,
-                    services.GetService<IOptions<StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings>>()),
+                    crossTickerAlignment),
                 new DetectDivergencesTool(gateway, symbols, catalog, indicatorBinder, factory, limits),
                 new OptimizeBacktestTool(gateway, symbols, backtestBinder, limits, compactDefaults),
                 new RunWalkForwardTool(gateway, symbols, backtestBinder, limits, compactDefaults),

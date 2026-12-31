@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StockAnalyzer.Avalonia.Drawing.Serialization;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Drawing;
@@ -24,7 +25,6 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
 {
     private readonly ChartDrawingRepository _legacyRepository;
     private readonly ILogger<DrawingDocumentRepository> _logger;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _fileLocks = new();
     private readonly ConcurrentDictionary<DrawingDocumentKey, long> _latestCommittedRevisions = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object,GroupBase> _readBases=new();
     private sealed record GroupBase(GroupAdoptionFileTransaction.Image Image);
@@ -36,8 +36,6 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
         _legacyRepository = legacyRepository ?? new ChartDrawingRepository();
         _logger = logger ?? NullLogger<DrawingDocumentRepository>.Instance;
     }
-
-    private SemaphoreSlim GetLock(string path) => _fileLocks.GetOrAdd(path, static _ => new SemaphoreSlim(1, 1));
 
     public async Task<DrawingLoadResult> LoadDocumentAsync(DrawingDocumentKey key, CancellationToken ct = default)
     {
@@ -57,18 +55,10 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
             return await guard.GuardAsync(async ()=>
             {
                 guard.EnsureOrdinary(true);
-            var fileLock = GetLock(path);
             try
             {
-                await fileLock.WaitAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return DrawingLoadResult.CancelledResult();
-            }
-
-            try
-            {
+                return await SerializedPathGate.ExecuteAsync(path, async () =>
+                {
                 if (!File.Exists(path))
                 {
                     return DrawingLoadResult.NotFoundResult();
@@ -138,10 +128,11 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
                     }
                     return DrawingLoadResult.InvalidDataResult($"Corrupted JSON: {jEx.Message}");
                 }
+                }, ct).ConfigureAwait(false);
             }
-            finally
+            catch (OperationCanceledException)
             {
-                fileLock.Release();
+                return DrawingLoadResult.CancelledResult();
             }
             },ct).ConfigureAwait(false);
         }
@@ -175,18 +166,10 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
             return await guard.GuardAsync(async ()=>
             {
                 guard.EnsureOrdinary(true);
-            var fileLock = GetLock(path);
             try
             {
-                await fileLock.WaitAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return DrawingSaveResult.CancelledResult();
-            }
-
-            try
-            {
+                return await SerializedPathGate.ExecuteAsync(path, async () =>
+                {
                 // Re-verify revision INSIDE file lock (R03 Double-Checked Locking resolution)
                 if (_latestCommittedRevisions.TryGetValue(key, out var committedRev) && document.Revision < committedRev)
                 {
@@ -207,10 +190,11 @@ public class DrawingDocumentRepository : IDrawingDocumentRepository
                 var outcome=await SaveDrawingDocumentAtomicAsync(path, document, ct).ConfigureAwait(false);
                 if(outcome.IsSuccess && document.Contexts.Any(c=>c.TransformedGroups is not null)) { _readBases.Remove(document.Contexts); _readBases.Add(document.Contexts,new(GroupAdoptionFileTransaction.Observe(path))); }
                 return outcome;
+                }, ct).ConfigureAwait(false);
             }
-            finally
+            catch (OperationCanceledException)
             {
-                fileLock.Release();
+                return DrawingSaveResult.CancelledResult();
             }
             },ct).ConfigureAwait(false);
         }

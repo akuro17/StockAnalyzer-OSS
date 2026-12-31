@@ -46,21 +46,24 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
     private readonly RlLocalSourceFolders? _folders;
     private readonly RlEnvironmentProbe _environment;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    private readonly IExecutionAdmissionGate? _admissionGate;
 
     /// <param name="folders">The market-data folders the panel is read from; null keeps the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</param>
     /// <param name="resolveInterpreter">Locates the trainer script and its interpreter; only a test replaces <see cref="RlWorkerProcess.ResolveInterpreter"/>.</param>
     public EphemeralPortfolioRlRunner(RlPortfolioSettings? settings = null, RlLocalSourceFolders? folders = null,
         Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IExecutionAdmissionGate? admissionGate = null)
     {
         _settings = settings ?? new RlPortfolioSettings();
         _folders = folders;
         _quarantineStore = quarantineStore;
+        _admissionGate = admissionGate;
         _environment = new RlEnvironmentProbe(() =>
         {
             var (_, pythonRoot, python) = (resolveInterpreter ?? RlWorkerProcess.ResolveInterpreter)(RlPortfolioTrainingRunner.TrainerScript);
             return (python, pythonRoot);
-        });
+        }, admissionGate: admissionGate);
     }
 
     public RlPortfolioSettings Settings => _settings;
@@ -101,7 +104,10 @@ internal sealed class EphemeralPortfolioRlRunner : IEphemeralPortfolioRlRunner
             new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)),
             dataRoot: jobDirectory,
             sourceFolders: _folders,
-            quarantineStore: _quarantineStore);
+            quarantineStore: _quarantineStore)
+        {
+            ExecutionAdmissionGate = _admissionGate,
+        };
         return await service.RunAsync(request, progress, cancellationToken).ConfigureAwait(false);
     }
 }

@@ -589,6 +589,108 @@ class VerifyDataCliTests(unittest.TestCase):
             self.assertEqual(payload["invalid_ticker_count"], 1)
             self.assertEqual(payload["entries"][0]["symbol"], "BAD")
 
+    def test_qr01_profiles_enforce_futures_only_exemption_and_empty_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+
+            empty = audit.audit_all_daily(daily_dir, diagnostic_dry_run=True)
+            self.assertEqual(empty["status"], "ok")
+            self.assertEqual(empty["canonical_symbol_count"], 0)
+            self.assertEqual(empty["anomalous_symbol_count"], 0)
+            self.assertEqual(empty["breaker_state"], "skipped")
+            self.assertIsNone(empty["anomalous_ratio"])
+            self.assertEqual(empty["projected_owned_bytes"], "unknown")
+            self.assertFalse(empty["tripped"])
+
+            frame([(day(0), -5.0, -1.0, -6.0, -2.0, 100)]).write_parquet(daily_dir / "CL=F.parquet")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "USDJPY=X.parquet")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "^GSPC.parquet")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "7203-T.parquet")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "CUSTOM.parquet")
+
+            res = audit.audit_all_daily(daily_dir, diagnostic_dry_run=True)
+            self.assertFalse(res["incomplete"])
+            self.assertEqual(res["canonical_symbol_count"], 5)
+            self.assertEqual(res["anomalous_symbol_count"], 4)
+            self.assertEqual([e["symbol"] for e in res["entries"]], ["7203-T", "CUSTOM", "USDJPY=X", "^GSPC"])
+
+    def test_qr02_diagnostic_breaker_exact_thresholds_unknown_projection_and_incomplete_enumeration(self):
+        cases = [
+            (19, 1, "clear", False),
+            (20, 1, "clear", False),
+            (20, 2, "trip", True),
+            (1000, 50, "clear", False),
+            (1020, 51, "trip", True),
+            (0, 0, "skipped", False),
+        ]
+        for n, a, expected_state, expected_tripped in cases:
+            with self.subTest(n=n, a=a):
+                rep = audit.evaluate_diagnostic_breaker(n, a)
+                self.assertEqual(rep["breaker_state"], expected_state)
+                self.assertEqual(rep["tripped"], expected_tripped)
+                self.assertEqual(rep["projected_owned_bytes"], "unknown")
+
+        cap = 100 * 1024 * 1024
+        self.assertEqual(audit.evaluate_diagnostic_breaker(1, 0, projected_owned_bytes=cap - 1)["breaker_state"], "clear")
+        self.assertEqual(audit.evaluate_diagnostic_breaker(1, 0, projected_owned_bytes=cap)["breaker_state"], "trip")
+
+        with self.assertRaises(ValueError):
+            audit.evaluate_diagnostic_breaker(2, 3)
+        with self.assertRaises(ValueError):
+            audit.evaluate_diagnostic_breaker(-1, 0)
+        with self.assertRaises(ValueError):
+            audit.evaluate_diagnostic_breaker(1, 0, projected_owned_bytes=-5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+            frame(daily_rows([10.0, 11.0])).write_parquet(daily_dir / "7203-T.parquet")
+            frame(daily_rows([10.0, 11.0])).write_parquet(daily_dir / "7203.T.parquet")
+            frame(daily_rows([10.0, 11.0])).write_parquet(daily_dir / "CON.parquet")
+
+            rep = audit.audit_all_daily(daily_dir, diagnostic_dry_run=True)
+            self.assertTrue(rep["incomplete"])
+            self.assertEqual(rep["breaker_state"], "incomplete")
+            self.assertIn("conflicting_duplicate:7203-T", rep["incomplete_reasons"])
+            self.assertIn("invalid_stem:CON", rep["incomplete_reasons"])
+
+    def test_qr03_diagnostic_dry_run_preserves_bytes_names_timestamps_and_rejects_sync(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daily_dir = Path(tmp) / "Daily"
+            daily_dir.mkdir(parents=True)
+            (daily_dir / "AAA.parquet").write_bytes(b"corrupt_bytes_never_touched")
+            frame([(day(0), 10.0, 11.0, 9.0, -1.0, 100)]).write_parquet(daily_dir / "BAD.parquet")
+
+            with self.assertRaises(ValueError):
+                audit.audit_all_daily(daily_dir, sync_quarantine=True, diagnostic_dry_run=True)
+
+            before = {
+                p.relative_to(tmp): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in sorted(Path(tmp).rglob("*"))
+                if p.is_file()
+            }
+
+            rep = audit.audit_all_daily(daily_dir, diagnostic_dry_run=True)
+            self.assertFalse(rep["quarantine_synced"])
+            self.assertEqual(rep["invalid_ticker_count"], 2)
+
+            cli_bad_combo = subprocess.run(
+                [sys.executable, str(PYTHON_DIR / "verify_data.py"), "--audit-all", "--diagnostic-dry-run", "--sync-quarantine", "--data-dir", tmp],
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertNotEqual(cli_bad_combo.returncode, 0)
+
+            after = {
+                p.relative_to(tmp): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in sorted(Path(tmp).rglob("*"))
+                if p.is_file()
+            }
+            self.assertEqual(before, after)
+            self.assertFalse((Path(tmp) / "Quarantine").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

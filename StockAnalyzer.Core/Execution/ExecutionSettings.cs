@@ -27,6 +27,9 @@ public sealed class SandboxedExecutionSettings
 
     /// <summary>How many consecutive bars one ONNX prediction call may cover; the upper bound is the host's candle limit (the host checks it).</summary>
     public int MaxPredictionBars { get; set; } = 64;
+
+    /// <summary>Optional administrator-only override path for the MCP execution durable audit log (rejected from user overlays; cannot point into Data/ or OS temp).</summary>
+    public string? AuditLogPath { get; set; }
 }
 
 /// <summary>The safety contract of the execution settings: hard bands for the tunable values and the fixed values of the gateway.</summary>

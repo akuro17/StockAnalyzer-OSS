@@ -50,6 +50,134 @@ public sealed class ChartExportCliBatchTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellationAfterFourthWriteAndOneFailure_ReplaysSameFortyFiveSlotsFromJsonAndManifest()
+    {
+        var names = Enumerable.Range(0, 50).Select(i => FormattableString.Invariant($"S{i:D4}")).ToArray();
+        using var fixtures = ReadOnlyDataTreeFixture.Create(StoredDays, names);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(fixtures)).Build();
+        var parsed = McpCommandLine.Parse(["--export-charts", "--symbols", string.Join(",", names), "--timeframes", "D1",
+            "--style", "AiRecognitionV1", "--bar-count", "30", "--width", "640", "--height", "420", "--max-parallelism", "1", "--overwrite"]);
+        var cmd = Assert.IsType<McpCommand.ExportCharts>(parsed.Command);
+        using var cts = new CancellationTokenSource();
+        var actual = new FileChartExportWriteGateway(_exportRoot);
+        var writer = new FifthWriteFailure(actual, cts);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        int exit = await ChartExportCliRunner.RunWithConfigurationAsync(cmd.Options, configuration, stdout, stderr,
+            writeGatewayOverride: writer, cancellationToken: cts.Token);
+        Assert.Equal(McpCommandLine.ExitInitializationFailed, exit);
+        using var response = JsonDocument.Parse(stdout.ToString());
+        var json = response.RootElement;
+        Assert.Equal((50, 4, 0, 1, 45, true), (json.GetProperty("requested").GetInt32(), json.GetProperty("succeeded").GetInt32(),
+            json.GetProperty("skipped").GetInt32(), json.GetProperty("failed").GetInt32(), json.GetProperty("unprocessedCount").GetInt32(),
+            json.GetProperty("aborted").GetBoolean()));
+        var file = Path.Combine(_exportRoot, json.GetProperty("manifestRelativeKey").GetString()!);
+        using var manifest = JsonDocument.Parse(await File.ReadAllBytesAsync(file));
+        var exceptions = manifest.RootElement.GetProperty("lastRunExceptions").EnumerateArray().ToArray();
+        Assert.Equal(46, exceptions.Length); Assert.Equal("failed", exceptions[0].GetProperty("status").GetString());
+        var inline = json.GetProperty("unprocessedTargets").EnumerateArray().ToArray();
+        Assert.Equal(45, inline.Length);
+        for (int i = 0; i < inline.Length; i++)
+        {
+            var row = exceptions[i+1];
+            Assert.Equal("unprocessed", row.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("reasonCode").ValueKind);
+            Assert.Equal(names[i+5], inline[i].GetProperty("symbol").GetString());
+            Assert.Equal(i+5, inline[i].GetProperty("unitIndex").GetInt32());
+            foreach (var field in new[] { "relativeKey", "symbol", "timeFrame", "indicatorId", "unitIndex", "targetOrdinal" })
+                Assert.Equal(row.GetProperty(field).GetRawText(), inline[i].GetProperty(field).GetRawText());
+        }
+        Assert.Equal(4, Directory.GetFiles(_exportRoot, "*.png").Length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry1_UnsavedCancellationRetainsFailedAndOutstandingEvidence(bool limited)
+    {
+        var stored = Enumerable.Range(0, 21).Select(i => $"F{i:D3}").ToArray();
+        using var fixtures = ReadOnlyDataTreeFixture.Create(StoredDays, stored);
+        string[] names = stored.Concat(Enumerable.Range(0, 700).Select(i => $"M{i:D3}")).ToArray();
+        var cfg = McpTestSupport.DataTreeConfiguration(fixtures);
+        cfg["AiIntegration:MaxResponseBytes"] = limited ? "65536" : "4194304";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(cfg).Build();
+        var cmd = Assert.IsType<McpCommand.ExportCharts>(McpCommandLine.Parse(["--export-charts", "--symbols", string.Join(",", names),
+            "--timeframes", "D1", "--style", "AiRecognitionV1", "--bar-count", "30", "--width", "640", "--height", "420",
+            "--max-parallelism", "1", "--overwrite", "--allow-unregistered"]).Command);
+        using var cts = new CancellationTokenSource();
+        var gateway = new FifthWriteFailure(new FileChartExportWriteGateway(_exportRoot, maxManifestBytes: 200), cts, allFailures: true);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        int exit = await ChartExportCliRunner.RunWithConfigurationAsync(cmd.Options, config, stdout, stderr,
+            writeGatewayOverride: gateway, cancellationToken: cts.Token);
+        Assert.Equal(McpCommandLine.ExitInitializationFailed, exit);
+        using var response = JsonDocument.Parse(stdout.ToString());
+        var j = response.RootElement;
+        Assert.True(j.GetProperty("aborted").GetBoolean());
+        Assert.Equal(21, j.GetProperty("failed").GetInt32());
+        Assert.Equal(700, j.GetProperty("unprocessedCount").GetInt32());
+        Assert.Equal(20, j.GetProperty("failures").GetArrayLength());
+        Assert.False(j.TryGetProperty("manifestRelativeKey", out _));
+        var e = j.GetProperty("batchEvidence");
+        Assert.True(e.GetProperty("manifestEvidenceMissing").GetBoolean());
+        if (limited)
+        {
+            Assert.True(e.GetProperty("lastRunExceptionsTruncated").GetBoolean());
+            Assert.False(e.TryGetProperty("lastRunExceptions", out _));
+            Assert.True(j.GetProperty("unprocessedTargetsTruncated").GetBoolean());
+        }
+        else
+        {
+            var rows = e.GetProperty("lastRunExceptions").EnumerateArray().ToArray();
+            Assert.Equal(names, rows.Select(r => r.GetProperty("symbol").GetString()));
+            Assert.Equal(Enumerable.Range(0, names.Length), rows.Select(r => r.GetProperty("unitIndex").GetInt32()));
+            Assert.All(rows.Take(21), r => Assert.Equal("failed", r.GetProperty("status").GetString()));
+            Assert.All(rows.Skip(21), r => Assert.Equal("unprocessed", r.GetProperty("status").GetString()));
+        }
+        Assert.Empty(Directory.GetFiles(_exportRoot, "*.json"));
+    }
+
+    private sealed class FifthWriteFailure(IChartExportWriteGateway inner, CancellationTokenSource cts, bool allFailures = false) : IChartExportWriteGateway
+    {
+        private int _attempted;
+        public string ExportRootDirectory => inner.ExportRootDirectory;
+        public bool TryPrecheckExistingImage(string? subdir, string name, out string key) => inner.TryPrecheckExistingImage(subdir, name, out key);
+        public Task<ChartExportManifestWriteResult> WriteManifestAsync(ChartExportManifestWriteRequest request, CancellationToken ct = default)
+            => inner.WriteManifestAsync(request, ct);
+        public Task<ChartExportManifestWriteResult> TryWriteAbortedManifestAsync(ChartExportManifestWriteRequest request,
+            IEnumerable<string>? temporary = null, CancellationToken ct = default) => inner.TryWriteAbortedManifestAsync(request, temporary, ct);
+        public Task<ChartExportImageWriteResult> WriteImageAsync(ChartExportImageWriteRequest request, CancellationToken ct = default)
+        {
+            int attempt = Interlocked.Increment(ref _attempted);
+            if (!allFailures && attempt != 5) return inner.WriteImageAsync(request, ct);
+            if (attempt == (allFailures ? 21 : 5)) cts.Cancel();
+            return Task.FromResult(new ChartExportImageWriteResult { RelativeKey = request.FileName,
+                Status = ChartExportWriteStatus.Failed, Reason = "FixtureWriteFailure" });
+        }
+    }
+
+    [Fact]
+    public async Task ManifestFailure_PreservesNonzeroExitAndEmitsCurrentWorkerEvidence()
+    {
+        var parsed = McpCommandLine.Parse(["--export-charts", "--symbols", "MSFT", "--timeframes", "D1",
+            "--style", "AiRecognitionV1", "--bar-count", "30", "--width", "640", "--height", "420"]);
+        var cmd = Assert.IsType<McpCommand.ExportCharts>(parsed.Command);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var gateway = new FileChartExportWriteGateway(_exportRoot, maxManifestBytes: 200);
+        int exit = await ChartExportCliRunner.RunWithConfigurationAsync(cmd.Options, BuildConfig(), stdout, stderr,
+            writeGatewayOverride: gateway);
+        Assert.Equal(McpCommandLine.ExitInitializationFailed, exit);
+        Assert.Contains("Export failed", stderr.ToString());
+        using var json = JsonDocument.Parse(stdout.ToString());
+        JsonElement evidence = json.RootElement.GetProperty("batchEvidence");
+        Assert.Equal(1, evidence.GetProperty("succeeded").GetInt32());
+        Assert.False(evidence.GetProperty("manifestWritten").GetBoolean());
+        Assert.Empty(evidence.GetProperty("lastRunExceptions").EnumerateArray());
+        Assert.False(evidence.TryGetProperty("manifestRelativeKey", out _));
+    }
+
+    [Fact]
     public async Task CliRunner_ExportsChartsWithCliSingleManifestAndCleanSummaryJson()
     {
         McpCommandLineResult parsed = McpCommandLine.Parse(new[]

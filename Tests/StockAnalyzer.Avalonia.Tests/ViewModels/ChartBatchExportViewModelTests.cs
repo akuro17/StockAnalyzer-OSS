@@ -4,6 +4,10 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
 using Moq;
 using StockAnalyzer.Avalonia.ViewModels.Dialogs;
 using StockAnalyzer.Core.Models;
@@ -21,8 +25,10 @@ public sealed class ChartBatchExportViewModelTests : IDisposable
 {
     private readonly string _tempRoot;
 
-    public ChartBatchExportViewModelTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public ChartBatchExportViewModelTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _tempRoot = Path.Combine(Path.GetTempPath(), $"sa_av_batch_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempRoot);
     }
@@ -40,6 +46,46 @@ public sealed class ChartBatchExportViewModelTests : IDisposable
         {
             // Best-effort cleanup.
         }
+    }
+
+    [AvaloniaFact]
+    public void CompletedRows_UseBoundedVirtualizedListWithBothEndsReachable()
+    {
+        using var vm = new ChartBatchExportViewModel(initialSaveDirectory: _tempRoot);
+        var rows = Enumerable.Range(0, 3171).Select(i => new ChartExportExceptionTarget(
+            $"S{i}_D1.png", $"S{i}", "D1", null, 0, i, ChartExportExceptionTarget.Unprocessed, null)).ToArray();
+        int snapshots = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.ExceptionRows)) snapshots++; };
+        vm.PublishExceptionRows(rows);
+        Assert.Equal(1, snapshots);
+        var window = new StockAnalyzer.Avalonia.Views.Dialogs.ExportChartImageView();
+        window.Show();
+        try
+        {
+            var tabs = window.GetLogicalDescendants().OfType<TabControl>().Single();
+            tabs.SelectedIndex = 1;
+            var tab = (TabItem)tabs.Items[1]!;
+            var layout = Assert.IsType<Grid>(tab.Content);
+            layout.DataContext = vm;
+            void Render() { global::Avalonia.Threading.Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
+            Render();
+            var list = window.FindControl<ListBox>("BatchExceptionList")!;
+            Assert.NotNull(list);
+            Assert.Same(vm.ExceptionRows, list.ItemsSource);
+            Assert.Equal(3171, list.ItemCount);
+            Assert.NotNull(list.ContainerFromIndex(0));
+            int firstCount = list.GetVisualDescendants().OfType<ListBoxItem>().Count();
+            Assert.InRange(firstCount, 1, 3170);
+            list.ScrollIntoView(3170);
+            Render();
+            Assert.NotNull(list.ContainerFromIndex(3170));
+            int lastCount = list.GetVisualDescendants().OfType<ListBoxItem>().Count();
+            Assert.InRange(lastCount, 1, 3170);
+            _output.WriteLine($"rows={list.ItemCount} firstRealized={firstCount} lastRealized={lastCount} width={list.Bounds.Width} height={list.Bounds.Height} notifications={snapshots}");
+            Assert.Equal(3171, vm.ExceptionRows.Count);
+            Assert.Equal(1, snapshots);
+        }
+        finally { window.Close(); }
     }
 
     [Fact]

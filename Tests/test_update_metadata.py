@@ -403,3 +403,21 @@ def test_normalize_metadata_last_updated_never_reinterprets_a_stored_value():
     assert update_metadata.normalize_metadata_last_updated(numeric)[_LAST_UPDATED][0] == 5
     assert update_metadata.normalize_metadata_last_updated(absent).columns == ["short_name"]
     assert update_metadata.normalize_metadata_last_updated(already).schema[_LAST_UPDATED] == pl.Datetime("us")
+
+
+def test_unknown_metadata_version_blocks_write_and_preserves_bytes(tmp_path, monkeypatch):
+    meta_dir = tmp_path / "Metadata"
+    meta_dir.mkdir()
+    target = meta_dir / "7203-T.meta.parquet"
+    pl.DataFrame({
+        "short_name": ["Future Schema"],
+        "metadata_version": [3],
+        "tag": ["keep"],
+    }).write_parquet(target)
+    before_bytes = target.read_bytes()
+
+    monkeypatch.setattr(update_metadata, "StockDataProvider", lambda: _FakeMetadataProvider())
+    ok = update_metadata.update_ticker_metadata("7203-T", metadata_root=str(meta_dir))
+    assert ok is False
+    assert target.read_bytes() == before_bytes
+    assert not (meta_dir / "7203-T.meta.parquet.tmp").exists()

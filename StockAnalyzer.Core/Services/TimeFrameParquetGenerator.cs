@@ -9,8 +9,11 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.HistoryCorrection;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Services.HistoryCorrection;
 
 namespace StockAnalyzer.Core.Services;
 
@@ -24,17 +27,28 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
     private readonly MarketDataSettings _settings;
     private readonly ILogger<TimeFrameParquetGenerator> _logger;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    private readonly StorageBrokerOptions? _brokerOptions;
+    private readonly StorageAuthorityDetector? _authorityDetector;
+    private readonly IStorageBrokerClient? _storageBrokerClient;
+
+    internal Func<Task>? BeforeMonthlyReplaceForTest { get; set; }
 
     public TimeFrameParquetGenerator(
         DuckDBConnectionManager dbManager,
         IOptions<MarketDataSettings> settings,
         ILogger<TimeFrameParquetGenerator>? logger = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IOptions<StorageBrokerOptions>? brokerOptions = null,
+        StorageAuthorityDetector? authorityDetector = null,
+        IStorageBrokerClient? storageBrokerClient = null)
     {
         _dbManager = dbManager ?? throw new ArgumentNullException(nameof(dbManager));
         _settings = settings?.Value ?? new MarketDataSettings();
         _logger = logger ?? NullLogger<TimeFrameParquetGenerator>.Instance;
         _quarantineStore = quarantineStore;
+        _brokerOptions = brokerOptions?.Value;
+        _authorityDetector = authorityDetector;
+        _storageBrokerClient = storageBrokerClient;
     }
 
     /// <inheritdoc/>
@@ -42,8 +56,22 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         => GenerateAsync(symbol, shouldSkip: null, cancellationToken);
 
     // The vendor caller guards only the omnibus sweep. Public and independent import paths stay unfiltered.
-    internal async Task<int> GenerateAsync(string? symbol, Func<string, CancellationToken, Task<bool>>? shouldSkip,
+    internal Task<int> GenerateAsync(string? symbol, Func<string, CancellationToken, Task<bool>>? shouldSkip,
         CancellationToken cancellationToken)
+        => GenerateCoreAsync(symbol, shouldSkip, cancellationToken);
+
+    // Capture only the decision that blocked this invocation. Re-reading the manifest could observe a later update.
+    internal async Task<(int Failed, OhlcQuarantineEntry? Blocked)> GenerateSingleWithDiagnosticsAsync(
+        string symbol, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
+        OhlcQuarantineEntry? blocked = null;
+        int failed = await GenerateCoreAsync(symbol, null, cancellationToken, entry => blocked = entry).ConfigureAwait(false);
+        return (failed, blocked);
+    }
+
+    private async Task<int> GenerateCoreAsync(string? symbol, Func<string, CancellationToken, Task<bool>>? shouldSkip,
+        CancellationToken cancellationToken, Action<OhlcQuarantineEntry>? onBlocked = null)
     {
         var dailyFolder = ResolveBasePath(TimeFrame.D1);
         if (!Directory.Exists(dailyFolder))
@@ -54,7 +82,37 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
 
         if (!string.IsNullOrWhiteSpace(symbol))
         {
-            bool ok = await GenerateSymbolFromDailyFileAsync(symbol, cancellationToken).ConfigureAwait(false);
+            if (_brokerOptions is not null || _authorityDetector is not null || _storageBrokerClient is not null)
+            {
+                string dataRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dailyFolder))) ?? dailyFolder;
+                StorageAuthorityDetection authority = (_authorityDetector ?? new StorageAuthorityDetector())
+                    .Detect(dataRoot, _brokerOptions ?? new StorageBrokerOptions());
+                if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+                {
+                    _logger.LogError("AuthorityUnavailable: managed storage broker is unavailable for {Symbol}.", symbol);
+                    return 1;
+                }
+
+                if (authority.Mode == StorageAuthorityMode.ManagedAvailable)
+                {
+                    if (_storageBrokerClient is null)
+                    {
+                        _logger.LogError("AuthorityUnavailable: storage broker client is not configured.");
+                        return 1;
+                    }
+
+                    StorageBrokerTransactionResult brokerRes = await _storageBrokerClient.ExecuteClassBOperationAsync(
+                        new StorageBrokerClassBRequest(
+                            StorageBrokerOperationKind.RegenerateTimeFrames,
+                            authority.LogicalRootId ?? _brokerOptions?.LogicalRootId ?? "default",
+                            symbol,
+                            Guid.NewGuid().ToString("N")),
+                        cancellationToken).ConfigureAwait(false);
+                    return brokerRes.Success ? 0 : 1;
+                }
+            }
+
+            bool ok = await GenerateSymbolFromDailyFileAsync(symbol, cancellationToken, onBlocked).ConfigureAwait(false);
             return ok ? 0 : 1;
         }
 
@@ -97,7 +155,8 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         return failedCount;
     }
 
-    private async Task<bool> GenerateSymbolFromDailyFileAsync(string symbol, CancellationToken cancellationToken)
+    private async Task<bool> GenerateSymbolFromDailyFileAsync(string symbol, CancellationToken cancellationToken,
+        Action<OhlcQuarantineEntry>? onBlocked = null)
     {
         if (!AttestedFileNames.IsPlain(symbol))
         {
@@ -120,6 +179,7 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
                 OhlcQuarantineStatus status = await _quarantineStore.EvaluateSymbolAsync(symbol, cancellationToken).ConfigureAwait(false);
                 if (status.IsQuarantined)
                 {
+                    if (status.Entry is { } entry) onBlocked?.Invoke(entry);
                     _logger.LogError("{Symbol}: QuarantinedInvalidOhlc — weekly and monthly generation aborted without modifying existing files.", symbol);
                     return false;
                 }
@@ -262,6 +322,11 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
                     throw new InvalidOperationException("Connection must be a DbConnection to support async operations.");
                 }
 
+                if (BeforeMonthlyReplaceForTest is not null)
+                {
+                    await BeforeMonthlyReplaceForTest().ConfigureAwait(false);
+                }
+
                 await WriteTimeFrameParquetAsync(dbConn, weeklyBars, TimeFrame.W1, weeklyTmp, cancellationToken).ConfigureAwait(false);
                 await WriteTimeFrameParquetAsync(dbConn, monthlyBars, TimeFrame.MN1, monthlyTmp, cancellationToken).ConfigureAwait(false);
 
@@ -280,7 +345,7 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
                 }
             }
 
-            ReplaceBothAtomically(weeklyTmp, weeklyPath, monthlyTmp, monthlyPath);
+            ReplaceBothAtomically(weeklyTmp, weeklyPath, monthlyTmp, monthlyPath, BeforeMonthlyReplaceForTest);
 
             _logger.LogInformation("{Symbol}: Generated Weekly ({WeeklyCount}) and Monthly ({MonthlyCount}) Parquet files (verified against daily bars).",
                 symbol, weeklyBars.Count, monthlyBars.Count);
@@ -395,12 +460,13 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
         return diff <= tol;
     }
 
-    private static void ReplaceBothAtomically(string weeklyTmp, string weeklyPath, string monthlyTmp, string monthlyPath)
+    private static void ReplaceBothAtomically(string weeklyTmp, string weeklyPath, string monthlyTmp, string monthlyPath, Func<Task>? beforeMonthlyReplace = null)
     {
+        bool weeklyExisted = File.Exists(weeklyPath);
         string? weeklyBak = null;
         try
         {
-            if (File.Exists(weeklyPath))
+            if (weeklyExisted)
             {
                 weeklyBak = weeklyPath + ".bak." + Guid.NewGuid().ToString("N");
                 File.Copy(weeklyPath, weeklyBak, overwrite: true);
@@ -410,16 +476,28 @@ public sealed class TimeFrameParquetGenerator : ITimeFrameParquetGenerator
 
             try
             {
+                beforeMonthlyReplace?.Invoke().GetAwaiter().GetResult();
                 AtomicReplaceWithRetry(monthlyTmp, monthlyPath);
             }
             catch
             {
-                if (weeklyBak != null && File.Exists(weeklyBak))
+                if (weeklyExisted && weeklyBak != null && File.Exists(weeklyBak))
                 {
                     try
                     {
                         AtomicReplaceWithRetry(weeklyBak, weeklyPath);
                         weeklyBak = null;
+                    }
+                    catch
+                    {
+                        // Best effort rollback
+                    }
+                }
+                else if (!weeklyExisted && File.Exists(weeklyPath))
+                {
+                    try
+                    {
+                        File.Delete(weeklyPath);
                     }
                     catch
                     {

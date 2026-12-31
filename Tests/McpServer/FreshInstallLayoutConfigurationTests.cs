@@ -63,6 +63,21 @@ public sealed class FreshInstallLayoutConfigurationTests : IDisposable
     }
 
     [Fact]
+    public void DefaultDrawingAssetCopies_WriteToBuildAndPublishOutputsOnly()
+    {
+        var project = XDocument.Load(Path.Combine(RepoRoot.Value, "StockAnalyzer.Avalonia", "StockAnalyzer.Avalonia.csproj"));
+        foreach (var (targetName, destination) in new[] {
+            ("CopyDefaultDrawingAssets", @"$(TargetDir)Data\Drawings\%(RecursiveDir)"),
+            ("CopyDefaultDrawingAssetsToPublish", @"$(PublishDir)Data\Drawings\%(RecursiveDir)") })
+        {
+            XElement target = Assert.Single(project.Root!.Elements("Target"), e => (string?)e.Attribute("Name") == targetName);
+            XElement copy = Assert.Single(target.Elements("Copy"));
+            Assert.Equal(destination, (string?)copy.Attribute("DestinationFolder"));
+            Assert.Null(copy.Attribute("DestinationFiles"));
+        }
+    }
+
+    [Fact]
     public void RepoSeedTarget_OnlyCopiesMissingSourceAppSettings()
     {
         XElement seed = FindTarget("EnsureFreshInstallRepoSeedFiles");

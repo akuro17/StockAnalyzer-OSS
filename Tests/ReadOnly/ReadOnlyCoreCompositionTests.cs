@@ -13,6 +13,7 @@ using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Backtest.Engine;
 using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.TestSupport;
 
@@ -211,5 +212,53 @@ public sealed class ReadOnlyCoreCompositionTests : IDisposable
 
             Assert.True(guiJson == readOnlyJson, $"{optionType.Name} binds differently in the two roots.");
         }
+    }
+
+    [Fact]
+    public async Task Mem01AndMem02_ReadOnlyCoreHostBypassesUnverifiedCachesWithoutAlteringBudgetsOrMetadataReader()
+    {
+        SeedPreviousYearDividends("MSFT");
+
+        using var provider = BuildProvider();
+        var verifier = provider.GetRequiredService<IDatasetGenerationVerifier>();
+        Assert.Same(UnverifiedDatasetGenerationVerifier.Instance, verifier);
+
+        // Preserve ReadOnlyPerformanceProfileService & DynamicResourceBoundsCalculator budget contract.
+        var profile = Assert.IsType<ReadOnlyPerformanceProfileService>(provider.GetRequiredService<IPerformanceProfileService>());
+        Assert.Equal(DynamicResourceBoundsCalculator.DefaultReadOnlyHostMemoryShareRatio, profile.HostMemoryShareRatio);
+        Assert.True(profile.ResolveEffectiveResources().MaxWorkingMemoryBudgetBytes.Value >= DynamicResourceBoundsCalculator.MinWorkingMemoryHardBytes);
+
+        // Metadata reader remains uncached (ReadOnlyMetadataMarketDataProvider).
+        var metadataProvider = new ReadOnlyMetadataMarketDataProvider(provider.GetRequiredService<IReadOnlyMarketDataSource>());
+        var meta1 = await metadataProvider.GetMetadataAsync("MSFT");
+        var meta2 = await metadataProvider.GetMetadataAsync("MSFT");
+        Assert.Equal(meta1, meta2);
+
+        // TimeFrameManager resolves cleanly with zero cache retention when generation is unverified.
+        var tfm = Assert.IsType<TimeFrameManager>(provider.GetRequiredService<ITimeFrameManager>());
+        tfm.SeedEntryForTest("MSFT", TimeFrame.D1, Array.Empty<CandleData>(), requestedCount: 0, complete: true,
+            datasetIdentity: "MSFT:D1", generationId: "stale-gen");
+        Assert.Equal(1, tfm.CacheEntryCount);
+        var loaded = await tfm.GetCandlesAsync("MSFT", TimeFrame.D1, 20);
+        Assert.Equal(20, loaded.Count); // Pre-seeded stale empty entry bypassed!
+        var loadedWeekly = await tfm.GetCandlesAsync("7203-T", TimeFrame.W1, 4);
+        Assert.NotEmpty(loadedWeekly);
+        Assert.Equal(1, tfm.CacheEntryCount); // Neither MSFT nor 7203-T inserted without verified generation
+
+        // ParquetSplitDividendSource & ParquetFundamentalsSource bypass pre-seeded stale file-timestamp entries when unverified.
+        var splitSource = Assert.IsType<ParquetSplitDividendSource>(provider.GetRequiredService<ISplitDividendSource>());
+        string msftParquet = Path.Combine(_fixture.DailyDirectory, "MSFT.parquet");
+        var fi = new FileInfo(msftParquet);
+        splitSource.SeedEntryForTest(msftParquet, fi.Length, fi.LastWriteTimeUtc.Ticks, Array.Empty<StockAnalyzer.Core.Models.Fundamentals.SplitDividendRow>(), generationId: null);
+        int preSplitCacheCount = splitSource.CacheCount;
+        var history = await splitSource.LoadHistoryAsync("MSFT");
+        Assert.True(history.Exists && history.IsReadable);
+        Assert.NotEmpty(history.Rows); // Authoritative Parquet read returned actual rows rather than stale empty seed!
+        Assert.Equal(preSplitCacheCount, splitSource.CacheCount);
+
+        // Unreadable authoritative file surfaces failure without stale fallback.
+        await File.WriteAllBytesAsync(msftParquet, new byte[] { 0x00, 0x01, 0x02 });
+        var corrupted = await splitSource.LoadHistoryAsync("MSFT");
+        Assert.False(corrupted.IsReadable);
     }
 }

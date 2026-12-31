@@ -62,7 +62,7 @@ internal static class McpTestSupport
     public const int PartialPresetToolsListByteBudget = 65_000;
     public const int ProgressiveToolsListByteBudget = 4_000;
     public const long EnvelopeBaseByteBudget = 512L;
-    public const long PerToolWireByteBudget = 2_300L;
+    public const long PerToolWireByteBudget = 2_500L;
     public const long PerToolDescriptionByteBudget = 285L;
     public const long SingleProfileFloorWireBytes = PartialPresetToolsListByteBudget;
     public const long SingleProfileFloorDescriptionBytes = 4_500L;

@@ -6,10 +6,12 @@ using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.HistoryCorrection;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.UserSeries;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Analysis;
+using StockAnalyzer.Core.Services.HistoryCorrection;
 
 namespace StockAnalyzer.Core.Services.UserSeries;
 
@@ -43,6 +45,9 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
     private readonly TimeProvider _time;
     private readonly ILogger<UserSeriesImportService> _logger;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    private readonly StorageBrokerOptions? _brokerOptions;
+    private readonly StorageAuthorityDetector? _authorityDetector;
+    private readonly IStorageBrokerClient? _storageBrokerClient;
 
     public UserSeriesImportService(
         IMarketDataProvider provider,
@@ -57,7 +62,10 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
         IDataStorageState? dataStorageState = null,
         TimeProvider? timeProvider = null,
         ILogger<UserSeriesImportService>? logger = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IOptions<StorageBrokerOptions>? brokerOptions = null,
+        StorageAuthorityDetector? authorityDetector = null,
+        IStorageBrokerClient? storageBrokerClient = null)
     {
         // The import writes the Parquet files and reads stored metadata through members only the Parquet provider has; the dependency is checked here, where it is used.
         _provider = (provider ?? throw new ArgumentNullException(nameof(provider))) as ParquetMarketDataProvider
@@ -74,6 +82,22 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
         _time = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<UserSeriesImportService>.Instance;
         _quarantineStore = quarantineStore;
+        _brokerOptions = brokerOptions?.Value;
+        _authorityDetector = authorityDetector;
+        _storageBrokerClient = storageBrokerClient;
+    }
+
+    private StorageAuthorityDetection DetectAuthority()
+    {
+        if (_brokerOptions is null && _authorityDetector is null && _storageBrokerClient is null)
+        {
+            return new StorageAuthorityDetection(StorageAuthorityMode.Unmigrated, false, null, null);
+        }
+
+        string dailyDir = PathDiscovery.ResolveDataPathWithoutCreating(_settings.DailyDataPath, MarketDataSettings.DefaultDailyDataPath);
+        string fullDaily = Path.GetFullPath(dailyDir);
+        string dataRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fullDaily)) ?? fullDaily;
+        return (_authorityDetector ?? new StorageAuthorityDetector()).Detect(dataRoot, _brokerOptions ?? new StorageBrokerOptions(), _storage);
     }
 
     // ---- preview ------------------------------------------------------------------------------------------------------------------------
@@ -99,8 +123,22 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
     public async Task<UserSeriesImportResult> ImportAsync(UserSeriesImportRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        DataStorageGuard.ThrowIfReadOnly(_storage, ReadOnlyOperation);
+        StorageAuthorityDetection authority = DetectAuthority();
+        if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+        {
+            return ToResult(Refused(string.Empty, UserSeriesErrorCode.RegistryUnreadable, "AuthorityUnavailable: managed storage broker is unavailable."));
+        }
+
+        if (authority.Mode == StorageAuthorityMode.Unmigrated)
+        {
+            DataStorageGuard.ThrowIfReadOnly(_storage, ReadOnlyOperation);
+        }
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (authority.Mode == StorageAuthorityMode.ManagedAvailable)
+        {
+            return await ImportManagedAsync(request, authority, cancellationToken).ConfigureAwait(false);
+        }
 
         using (await SerializedPathGate.AcquireAsync(_registry.FilePath, cancellationToken).ConfigureAwait(false))
         {
@@ -263,6 +301,92 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
         }
     }
 
+    private async Task<UserSeriesImportResult> ImportManagedAsync(
+        UserSeriesImportRequest request,
+        StorageAuthorityDetection authority,
+        CancellationToken cancellationToken)
+    {
+        if (_storageBrokerClient is null)
+        {
+            return ToResult(Refused(string.Empty, UserSeriesErrorCode.RegistryUnreadable, "AuthorityUnavailable: storage broker client is not configured."));
+        }
+
+        IReadOnlyList<UserSeriesRegistryEntry> entries;
+        try
+        {
+            entries = await _registry.GetEntriesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (UserSeriesRegistryUnreadableException ex)
+        {
+            return ToResult(Refused(string.Empty, UserSeriesErrorCode.RegistryUnreadable, ex.Message));
+        }
+
+        if (!UserSeriesSymbolPolicy.TryNormalize(request.SymbolInput, out string symbol))
+        {
+            return ToResult(Refused(string.Empty, UserSeriesErrorCode.SymbolInvalid, SymbolDetail(request.SymbolInput)));
+        }
+
+        PlanCore plan = await BuildPlanAsync(request, entries, cancellationToken).ConfigureAwait(false);
+        if (!plan.CanApply)
+        {
+            return ToResult(plan);
+        }
+
+        if (request.ExpectedFingerprint is not null && request.ExpectedFingerprint != plan.Fingerprint)
+        {
+            return ToResult(Refused(
+                symbol,
+                UserSeriesErrorCode.ExistingSeriesChanged,
+                "The stored series changed after the preview was made; preview it again.",
+                plan.Fingerprint));
+        }
+
+        string tempStageDir = Path.Combine(Path.GetTempPath(), "sa_us_broker_stage_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempStageDir);
+        string incomingPath = Path.Combine(tempStageDir, $"{symbol}.{IncomingSuffix}");
+        string resultPath = Path.Combine(tempStageDir, $"{symbol}.{ResultSuffix}");
+        try
+        {
+            string builtPath = await BuildResultFileAsync(request, plan, incomingPath, resultPath, cancellationToken).ConfigureAwait(false);
+            if (!await VerifyResultFileAsync(builtPath, plan.Merge!.Bars, cancellationToken).ConfigureAwait(false))
+            {
+                return ToResult(Refused(symbol, UserSeriesErrorCode.WriteVerifyFailed, "The staged daily file failed verification.", plan.Fingerprint, plan.Merge.Preview));
+            }
+
+            string payloadJson = System.Text.Encoding.UTF8.GetString(
+                StorageBrokerWireCodec.Serialize(new UserSeriesBrokerPayload(request.ProvisionalDates, request.Metadata)));
+
+            StorageBrokerTransactionResult tx = await _storageBrokerClient.ExecuteClassBOperationAsync(
+                new StorageBrokerClassBRequest(
+                    StorageBrokerOperationKind.UserSeriesImport,
+                    authority.LogicalRootId ?? _brokerOptions?.LogicalRootId ?? "default",
+                    symbol,
+                    Guid.NewGuid().ToString("N"),
+                    StagedCandidatePath: builtPath,
+                    MetadataJson: payloadJson),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!tx.Success)
+            {
+                UserSeriesErrorCode errCode = tx.ErrorCode is StorageBrokerErrorCode.Busy or StorageBrokerErrorCode.SourceChanged
+                    ? UserSeriesErrorCode.ExistingSeriesChanged
+                    : UserSeriesErrorCode.RegistryUnreadable;
+                string detail = tx.ErrorCode == StorageBrokerErrorCode.AuthorityUnavailable
+                    ? $"AuthorityUnavailable: {tx.Message ?? tx.ErrorCode.ToString()}"
+                    : tx.Message ?? tx.ErrorCode.ToString();
+                return ToResult(Refused(symbol, errCode, detail, plan.Fingerprint, plan.Merge.Preview));
+            }
+
+            InvalidateCaches(symbol);
+            return ToResult(new PlanCore(symbol, plan.D1Path, plan.Existing, plan.Fingerprint, plan.Merge,
+                Array.Empty<UserSeriesErrorCode>(), Array.Empty<UserSeriesRowError>()), UserSeriesImportStatus.Succeeded);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempStageDir)) Directory.Delete(tempStageDir, recursive: true); } catch { }
+        }
+    }
+
     /// <summary>Writes the incoming bars and, for an existing series, the spliced result. Returns the path of the file that holds the whole new series.</summary>
     private async Task<string> BuildResultFileAsync(UserSeriesImportRequest request, PlanCore plan, string incomingPath, string resultPath, CancellationToken cancellationToken)
     {
@@ -385,12 +509,51 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
 
     public async Task<UserSeriesDeleteResult> DeleteSeriesAsync(string symbolInput, CancellationToken cancellationToken = default)
     {
-        DataStorageGuard.ThrowIfReadOnly(_storage, DeleteOperation);
+        StorageAuthorityDetection authority = DetectAuthority();
+        if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+        {
+            return DeleteRefused(string.Empty, UserSeriesErrorCode.RegistryUnreadable, "AuthorityUnavailable: managed storage broker is unavailable.");
+        }
+
+        if (authority.Mode == StorageAuthorityMode.Unmigrated)
+        {
+            DataStorageGuard.ThrowIfReadOnly(_storage, DeleteOperation);
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!UserSeriesSymbolPolicy.TryNormalize(symbolInput, out string symbol))
         {
             return DeleteRefused(string.Empty, UserSeriesErrorCode.SymbolInvalid, SymbolDetail(symbolInput));
+        }
+
+        if (authority.Mode == StorageAuthorityMode.ManagedAvailable)
+        {
+            if (_storageBrokerClient is null)
+            {
+                return DeleteRefused(symbol, UserSeriesErrorCode.RegistryUnreadable, "AuthorityUnavailable: storage broker client is not configured.");
+            }
+
+            StorageBrokerTransactionResult tx = await _storageBrokerClient.ExecuteClassBOperationAsync(
+                new StorageBrokerClassBRequest(
+                    StorageBrokerOperationKind.UserSeriesDelete,
+                    authority.LogicalRootId ?? _brokerOptions?.LogicalRootId ?? "default",
+                    symbol,
+                    Guid.NewGuid().ToString("N")),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!tx.Success)
+            {
+                UserSeriesErrorCode code = tx.ErrorCode == StorageBrokerErrorCode.ValidationFailed
+                    ? UserSeriesErrorCode.NotUserOwnedSeries
+                    : UserSeriesErrorCode.RegistryUnreadable;
+                string detail = tx.ErrorCode == StorageBrokerErrorCode.AuthorityUnavailable
+                    ? $"AuthorityUnavailable: {tx.Message ?? tx.ErrorCode.ToString()}"
+                    : tx.Message ?? tx.ErrorCode.ToString();
+                return DeleteRefused(symbol, code, detail);
+            }
+
+            InvalidateCaches(symbol);
+            return new UserSeriesDeleteResult(symbol, UserSeriesDeleteStatus.Deleted, null, string.Empty, Array.Empty<string>());
         }
 
         // Same two gates and the same order as an import: the registry file, then the daily file.
@@ -472,7 +635,16 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
     public async Task<UserSeriesMetadataSaveResult> SaveMetadataAsync(string symbolInput, UserSeriesMetadataInput metadata, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        DataStorageGuard.ThrowIfReadOnly(_storage, ReadOnlyOperation);
+        StorageAuthorityDetection authority = DetectAuthority();
+        if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+        {
+            return new UserSeriesMetadataSaveResult(false, UserSeriesErrorCode.MetadataWriteFailed, "AuthorityUnavailable: managed storage broker is unavailable.");
+        }
+
+        if (authority.Mode == StorageAuthorityMode.Unmigrated)
+        {
+            DataStorageGuard.ThrowIfReadOnly(_storage, ReadOnlyOperation);
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!UserSeriesSymbolPolicy.TryNormalize(symbolInput, out string symbol))
@@ -484,6 +656,38 @@ public sealed class UserSeriesImportService : IUserSeriesImportService
         if (fieldErrors.Count > 0)
         {
             return new UserSeriesMetadataSaveResult(false, UserSeriesErrorCode.MetadataFieldInvalid, $"{fieldErrors[0].Field}: {fieldErrors[0].Detail}");
+        }
+
+        if (authority.Mode == StorageAuthorityMode.ManagedAvailable)
+        {
+            if (_storageBrokerClient is null)
+            {
+                return new UserSeriesMetadataSaveResult(false, UserSeriesErrorCode.MetadataWriteFailed, "AuthorityUnavailable: storage broker client is not configured.");
+            }
+
+            string payloadJson = System.Text.Encoding.UTF8.GetString(StorageBrokerWireCodec.Serialize(metadata));
+            StorageBrokerTransactionResult tx = await _storageBrokerClient.ExecuteClassBOperationAsync(
+                new StorageBrokerClassBRequest(
+                    StorageBrokerOperationKind.UserMetadata,
+                    authority.LogicalRootId ?? _brokerOptions?.LogicalRootId ?? "default",
+                    symbol,
+                    Guid.NewGuid().ToString("N"),
+                    MetadataJson: payloadJson),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!tx.Success)
+            {
+                UserSeriesErrorCode code = tx.ErrorCode == StorageBrokerErrorCode.ValidationFailed
+                    ? UserSeriesErrorCode.NotUserOwnedSeries
+                    : UserSeriesErrorCode.MetadataWriteFailed;
+                string detail = tx.ErrorCode == StorageBrokerErrorCode.AuthorityUnavailable
+                    ? $"AuthorityUnavailable: {tx.Message ?? tx.ErrorCode.ToString()}"
+                    : tx.Message ?? tx.ErrorCode.ToString();
+                return new UserSeriesMetadataSaveResult(false, code, detail);
+            }
+
+            _provider.InvalidateMetadataCache(symbol);
+            return new UserSeriesMetadataSaveResult(true, null, string.Empty);
         }
 
         try

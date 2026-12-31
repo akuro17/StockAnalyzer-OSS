@@ -993,6 +993,11 @@ public partial class ChartBaseControl : Control, ICustomHitTest
     private void SafeInvalidateVisual()
     {
         if (_isRendering) return;
+        if (!global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(InvalidateImmediate, DispatcherPriority.Render);
+            return;
+        }
         InvalidateImmediate();
     }
 

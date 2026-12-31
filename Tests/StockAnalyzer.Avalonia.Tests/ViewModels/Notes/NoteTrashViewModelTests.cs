@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.Logging;
@@ -491,6 +493,261 @@ public class NoteTrashViewModelTests
             Assert.NotNull(await noteRepository.GetByIdAsync(active.Id));
             Assert.Null(await noteRepository.GetByIdAsync(deleted1.Id));
             Assert.Null(await noteRepository.GetByIdAsync(deleted2.Id));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    /// <summary>
+    /// Deterministic queued UI dispatcher using explicit task barriers rather than sleeps.
+    /// Each <see cref="PostAsync{TState}"/> enqueues work that completes only when <see cref="FlushNextAsync"/> runs it.
+    /// </summary>
+    private sealed class QueuedDispatcherService : IDispatcherService
+    {
+        private sealed record QueuedWork(Func<Task> ExecuteAsync, TaskCompletionSource Completion);
+
+        private readonly ConcurrentQueue<QueuedWork> _queue = new();
+        private readonly object _waiterLock = new();
+        private Queue<TaskCompletionSource>? _waiters = new();
+
+        public int QueuedCount => _queue.Count;
+
+        public Task WaitForEnqueuedAsync(CancellationToken ct = default)
+        {
+            if (!_queue.IsEmpty)
+            {
+                return Task.CompletedTask;
+            }
+
+            TaskCompletionSource tcs;
+            lock (_waiterLock)
+            {
+                if (!_queue.IsEmpty)
+                {
+                    return Task.CompletedTask;
+                }
+
+                tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters ??= new Queue<TaskCompletionSource>();
+                _waiters.Enqueue(tcs);
+            }
+
+            return ct.CanBeCanceled ? tcs.Task.WaitAsync(ct) : tcs.Task;
+        }
+
+        public async Task FlushNextAsync()
+        {
+            if (!_queue.TryDequeue(out var work))
+            {
+                throw new InvalidOperationException("No queued dispatcher callback available to flush.");
+            }
+
+            try
+            {
+                await work.ExecuteAsync().ConfigureAwait(false);
+                work.Completion.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                work.Completion.TrySetException(ex);
+            }
+        }
+
+        private void SignalEnqueued()
+        {
+            lock (_waiterLock)
+            {
+                if (_waiters is { Count: > 0 })
+                {
+                    while (_waiters.TryDequeue(out var waiter))
+                    {
+                        waiter.TrySetResult();
+                    }
+                }
+            }
+        }
+
+        public void Post(Action action)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _queue.Enqueue(new QueuedWork(() => { action(); return Task.CompletedTask; }, completion));
+            SignalEnqueued();
+        }
+
+        public void Post<T>(Action<T> action, T state)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _queue.Enqueue(new QueuedWork(() => { action(state); return Task.CompletedTask; }, completion));
+            SignalEnqueued();
+        }
+
+        public Task PostAsync(Func<Task> action)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _queue.Enqueue(new QueuedWork(action, completion));
+            SignalEnqueued();
+            return completion.Task;
+        }
+
+        public Task PostAsync<TState>(Func<TState, Task> action, TState state)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _queue.Enqueue(new QueuedWork(() => action(state), completion));
+            SignalEnqueued();
+            return completion.Task;
+        }
+
+        public bool CheckAccess() => false;
+        public void VerifyAccess() => throw new InvalidOperationException("Not on UI thread.");
+    }
+
+    [Fact]
+    public async Task UI01_QueuedDispatcherCompletionAndStaleSuccessOrError_AndEmptyAndOverflowGuards()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var state = new NoteSchemaState();
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: tempDir, pooling: false, schemaState: state);
+            await new NoteSchemaInitializer(manager, schemaState: state).InitializeAsync();
+            var repository = new NoteRepository(manager);
+
+            var deletedNote = MakeNote("queued trash item", new DateTime(2026, 8, 12));
+            await repository.CreateAsync(deletedNote);
+            await repository.SoftDeleteAsync(deletedNote.Id);
+
+            var dispatcher = new QueuedDispatcherService();
+            using var vm = new NoteTrashViewModel(
+                repository,
+                new TickerMetadataNotesCacheSynchronizer(repository, new UserStrategyMetadataRepository()),
+                new OrphanedAttachmentScanResultHolder(),
+                new FakeNotesSettingsManager(),
+                dispatcher,
+                new WeakReferenceMessenger(),
+                schemaState: state);
+
+            // Drain initial constructor refresh through queued dispatcher barrier.
+            await dispatcher.WaitForEnqueuedAsync();
+            await dispatcher.FlushNextAsync();
+            var initialItem = Assert.Single(vm.DeletedNotes);
+
+            // 1. Queued completion barrier: RefreshAsync must NOT finish until queued UI callback executes.
+            var deletedNote2 = MakeNote("second deleted", new DateTime(2026, 8, 13));
+            await repository.CreateAsync(deletedNote2);
+            await repository.SoftDeleteAsync(deletedNote2.Id);
+
+            Task refresh1 = vm.RefreshAsync();
+            await dispatcher.WaitForEnqueuedAsync();
+            Assert.False(refresh1.IsCompleted);
+            Assert.Single(vm.DeletedNotes); // UI not updated yet!
+
+            // Supersede refresh1 while refresh1's UI callback is still queued -> increments generation to newer value.
+            Task refresh2 = vm.RefreshAsync();
+
+            // Flush stale refresh1 UI callback: superseded generation must NOT touch DeletedNotes!
+            await dispatcher.FlushNextAsync();
+            await refresh1;
+            Assert.Same(initialItem, Assert.Single(vm.DeletedNotes));
+
+            // Flush refresh2 UI callback: latest generation updates DeletedNotes on UI thread before refresh2 completes.
+            await dispatcher.WaitForEnqueuedAsync();
+            await dispatcher.FlushNextAsync();
+            await refresh2;
+            Assert.Equal(2, vm.DeletedNotes.Count);
+
+            // 2. Empty success clears list.
+            await repository.PermanentlyDeleteAsync(deletedNote.Id);
+            await repository.PermanentlyDeleteAsync(deletedNote2.Id);
+            Task clearTask = vm.RefreshAsync();
+            await dispatcher.WaitForEnqueuedAsync();
+            await dispatcher.FlushNextAsync();
+            await clearTask;
+            Assert.Empty(vm.DeletedNotes);
+
+            // 3. Re-seed one note, then simulate read error superseded by another call vs direct read error:
+            var deletedNote3 = MakeNote("retained during failure", new DateTime(2026, 8, 14));
+            await repository.CreateAsync(deletedNote3);
+            await repository.SoftDeleteAsync(deletedNote3.Id);
+            Task seedTask = vm.RefreshAsync();
+            await dispatcher.WaitForEnqueuedAsync();
+            await dispatcher.FlushNextAsync();
+            await seedTask;
+            var retainedCard = Assert.Single(vm.DeletedNotes);
+
+            state.MarkDegradedReadOnly("db error");
+            Task failedRefresh = vm.RefreshAsync();
+            await dispatcher.WaitForEnqueuedAsync();
+            Assert.False(failedRefresh.IsCompleted); // Waits for UI error state dispatch before throwing!
+            Assert.NotEqual(LocalizationManager.Instance["NoteTrash_LoadError"], vm.StorageStatusToolTip);
+            await dispatcher.FlushNextAsync();
+            await Assert.ThrowsAsync<NoteDatabaseDegradedReadOnlyException>(() => failedRefresh);
+            Assert.Same(retainedCard, Assert.Single(vm.DeletedNotes));
+            Assert.Equal(LocalizationManager.Instance["NoteTrash_LoadError"], vm.StorageStatusToolTip);
+
+            // 4. Generation exhaustion throws OverflowException before enqueueing.
+            vm.SetLatestRefreshGenerationForTest(long.MaxValue);
+            await Assert.ThrowsAsync<OverflowException>(() => vm.RefreshAsync());
+            Assert.Equal(0, dispatcher.QueuedCount);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task UI02_DisposalBeforeReadDuringDispatchAndAfterCompletion_CancelsWaitWithoutDisposingCallbackResources()
+    {
+        var tempDir = CreateIsolatedTempDirectory();
+        try
+        {
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: tempDir, pooling: false);
+            await new NoteSchemaInitializer(manager).InitializeAsync();
+            var repository = new NoteRepository(manager);
+
+            var deletedNote = MakeNote("trash item", new DateTime(2026, 8, 12));
+            await repository.CreateAsync(deletedNote);
+            await repository.SoftDeleteAsync(deletedNote.Id);
+
+            var dispatcher = new QueuedDispatcherService();
+            var settings = new FakeNotesSettingsManager();
+            var messenger = new WeakReferenceMessenger();
+            using var vm = new NoteTrashViewModel(
+                repository,
+                new TickerMetadataNotesCacheSynchronizer(repository, new UserStrategyMetadataRepository()),
+                new OrphanedAttachmentScanResultHolder(),
+                settings,
+                dispatcher,
+                messenger);
+
+            // 1. Complete initial constructor refresh, then test disposal DURING queued UI dispatch:
+            await dispatcher.WaitForEnqueuedAsync();
+            await dispatcher.FlushNextAsync();
+            var initialItem = Assert.Single(vm.DeletedNotes);
+
+            Task pendingDuringDispatch = vm.RefreshAsync();
+            await dispatcher.WaitForEnqueuedAsync();
+            Assert.False(pendingDuringDispatch.IsCompleted);
+
+            // Dispose cancels lifetime -> pending shutdown wait completes promptly via cancellation WITHOUT waiting for UI flush!
+            vm.Dispose();
+            vm.Dispose(); // Second Dispose is an idempotent no-op.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pendingDuringDispatch);
+
+            // Flushing queued UI callback AFTER Dispose executes safely as a no-op (no ObjectDisposedException, list unchanged).
+            await dispatcher.FlushNextAsync();
+            Assert.Same(initialItem, Assert.Single(vm.DeletedNotes));
+
+            // 2. RefreshAsync called AFTER Dispose returns Task.CompletedTask immediately without enqueueing or reading DB.
+            Task postDispose = vm.RefreshAsync();
+            Assert.True(postDispose.IsCompletedSuccessfully);
+            Assert.Equal(0, dispatcher.QueuedCount);
+
+            // 3. Subscriptions are detached so subsequent settings changes or messenger broadcasts do not notify or mutate.
+            settings.SetBodyFontSize(26.0);
+            Assert.NotEqual(26.0, vm.BodyFontSize);
         }
         finally
         {

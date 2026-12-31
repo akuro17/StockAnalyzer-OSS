@@ -43,22 +43,25 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
 
     private readonly ITrainingResourceSettings? _resourceSettings;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    private readonly IExecutionAdmissionGate? _admissionGate;
 
     /// <param name="resourceSettings">The user's training limits; only values below the legacy limits take effect. Null reads nothing.</param>
     /// <param name="resolveInterpreter">Locates the trainer script and its interpreter; only a test replaces <see cref="RlWorkerProcess.ResolveInterpreter"/>.</param>
     public EphemeralRlRunner(RlLocalSourceFolders folders, TimeProvider? clock = null, ITrainingResourceSettings? resourceSettings = null,
         Func<string, (string Script, string PythonRoot, string Python)>? resolveInterpreter = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IExecutionAdmissionGate? admissionGate = null)
     {
         _resourceSettings = resourceSettings;
         _folders = folders;
         _clock = clock ?? TimeProvider.System;
         _quarantineStore = quarantineStore;
+        _admissionGate = admissionGate;
         _environment = new RlEnvironmentProbe(() =>
         {
             var (_, pythonRoot, python) = (resolveInterpreter ?? RlWorkerProcess.ResolveInterpreter)(RlFiles.TrainerScript);
             return (python, pythonRoot);
-        });
+        }, admissionGate: admissionGate);
     }
 
     public Task<RlEnvironmentStatus> CheckEnvironmentAsync(CancellationToken cancellationToken) => _environment.CheckAsync(cancellationToken);
@@ -72,6 +75,7 @@ internal sealed class EphemeralRlRunner : IEphemeralRlRunner
         var service = new RlTrainingService(registry, new TrainingJobGate(Path.Combine(jobDirectory, LockFolder)), _resourceSettings, dataRoot: jobDirectory, quarantineStore: _quarantineStore)
         {
             LocalSourceFolders = _folders,
+            ExecutionAdmissionGate = _admissionGate,
         };
         return await service.RunAsync(job, progress, cancellationToken).ConfigureAwait(false);
     }

@@ -8,6 +8,7 @@ using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.ViewModels;
 using StockAnalyzer.Avalonia.Views.Dialogs;
+using StockAnalyzer.Core;
 using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia;
@@ -468,7 +469,9 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<Core.Services.DuckDBConnectionManager>(),
             sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Core.Models.MarketDataSettings>>(),
             sp.GetService<Core.Common.IDataStorageState>(),
-            sp.GetService<ILogger<Core.Services.OhlcQuarantineStore>>()));
+            sp.GetService<ILogger<Core.Services.OhlcQuarantineStore>>(),
+            brokerOptions: sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.HistoryCorrection.StorageBrokerOptions>>(),
+            authorityDetector: sp.GetService<Core.Services.HistoryCorrection.StorageAuthorityDetector>()));
         services.AddSingleton<Core.Services.IMarketDataProvider, Core.Services.ParquetMarketDataProvider>();
         services.AddSingleton<Core.Interfaces.ITickerImportService, Core.Services.TickerImportService>();
         services.AddSingleton<Core.Services.Search.Indexing.KnowledgeImportService>();
@@ -479,6 +482,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Core.Interfaces.IUserSeriesRegistry>(_ => Core.Services.UserSeries.UserSeriesRegistry.CreateDefault());
         services.AddSingleton<Core.Interfaces.IUserSeriesRegistryReader>(sp => sp.GetRequiredService<Core.Interfaces.IUserSeriesRegistry>());
         services.AddSingleton<Core.Interfaces.IUserSeriesGuard, Core.Services.UserSeries.UserSeriesGuard>();
+        services.Configure<Core.Models.HistoryCorrection.StorageBrokerOptions>(
+            configuration.GetSection(Core.Models.HistoryCorrection.StorageBrokerOptions.SectionName));
+        services.TryAddSingleton<Services.IHistoryConsentLauncher, Services.HistoryConsentHelperService>();
+        services.TryAddSingleton<Core.Services.HistoryCorrection.IHistoryCorrectionConsentGateway>(sp =>
+            (Services.HistoryConsentHelperService)sp.GetRequiredService<Services.IHistoryConsentLauncher>());
+        services.AddHistoryCorrectionServices();
         services.AddSingleton<Core.Interfaces.IUserSeriesImportService>(sp => new Core.Services.UserSeries.UserSeriesImportService(
             sp.GetRequiredService<Core.Services.IMarketDataProvider>(),
             sp.GetRequiredService<Core.Services.ITimeFrameParquetGenerator>(),
@@ -492,7 +501,10 @@ public static class ServiceCollectionExtensions
             sp.GetService<Core.Common.IDataStorageState>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<Core.Services.UserSeries.UserSeriesImportService>>(),
-            sp.GetService<Core.Services.IOhlcQuarantineStore>()));
+            sp.GetService<Core.Services.IOhlcQuarantineStore>(),
+            sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.HistoryCorrection.StorageBrokerOptions>>(),
+            sp.GetService<Core.Services.HistoryCorrection.StorageAuthorityDetector>(),
+            sp.GetService<Core.Services.HistoryCorrection.IStorageBrokerClient>()));
 
         // Ticker Notes (SQLite)
         services.TryAddSingleton<Core.Services.Notes.INoteSchemaState, Core.Services.Notes.NoteSchemaState>();

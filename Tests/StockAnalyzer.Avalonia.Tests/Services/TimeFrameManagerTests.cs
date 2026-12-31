@@ -350,4 +350,133 @@ public class TimeFrameManagerTests
         await manager.GetCandlesAsync("AAPL - MSFT", TimeFrame.D1, 10);
         Assert.Equal(4, spy.CallCount);
     }
+
+    private sealed class MutableGenerationVerifier : IDatasetGenerationVerifier
+    {
+        public Func<string, DatasetGenerationEvidence?>? Resolver { get; set; }
+        public DatasetGenerationEvidence? TryGetVerifiedGeneration(string datasetIdentity)
+            => Resolver?.Invoke(datasetIdentity);
+    }
+
+    [Fact]
+    public async Task Mem01_PreservesBudgetsPoolBalanceChronologicalOrderEmptySingletonAndCancellation()
+    {
+        // Existing budget rules and ReadOnlyPerformanceProfileService bounds remain untouched.
+        Assert.Equal(0.5, StockAnalyzer.Core.Models.Settings.DynamicResourceBoundsCalculator.DefaultReadOnlyHostMemoryShareRatio);
+        Assert.Equal(64L * 1024L * 1024L, StockAnalyzer.Core.Models.Settings.DynamicResourceBoundsCalculator.MinWorkingMemoryHardBytes);
+
+        // LargeBufferPool rent/return symmetry for small and large buffers.
+        int largeLen = StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.EffectiveThresholdElements + 1;
+        var beforePool = StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.GetSnapshot();
+        var smallBuf = StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.Rent(16);
+        var largeBuf = StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.Rent(largeLen);
+        StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.Return(smallBuf, clearArray: true);
+        StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.Return(largeBuf, clearArray: true);
+        var afterPool = StockAnalyzer.Core.MathUtils.LargeBufferPool<CandleData>.GetSnapshot();
+        Assert.Equal(beforePool.ActiveLargeLeases, afterPool.ActiveLargeLeases);
+        Assert.Equal(1, afterPool.SharedRents - beforePool.SharedRents);
+        Assert.Equal(1, afterPool.SharedReturns - beforePool.SharedReturns);
+        Assert.Equal(1, afterPool.LargeRents - beforePool.LargeRents);
+        Assert.Equal(1, afterPool.LargeReturns - beforePool.LargeReturns);
+
+        // Unverified mode still returns authoritative ordered results for empty, singleton, and multi-bar weekly aggregation.
+        var spy = new SpyDataService((sym, tf, cnt) => sym switch
+        {
+            "EMPTY" => Task.FromResult<IReadOnlyList<CandleData>>(Array.Empty<CandleData>()),
+            "SINGLE" => Task.FromResult(SpyDataService.GenerateCandles(1, tf)),
+            _ => Task.FromResult(SpyDataService.GenerateCandles(Math.Max(10, cnt), tf)),
+        });
+
+        var manager = new TimeFrameManager(spy, maxCacheEntries: 10, generationVerifier: UnverifiedDatasetGenerationVerifier.Instance);
+
+        var emptyResult = await manager.GetCandlesAsync("EMPTY", TimeFrame.D1, 50);
+        Assert.Empty(emptyResult);
+
+        var singletonResult = await manager.GetCandlesAsync("SINGLE", TimeFrame.D1, 1);
+        Assert.Single(singletonResult);
+
+        var weeklyResult = await manager.GetCandlesAsync("AAPL", TimeFrame.W1, 2);
+        Assert.NotEmpty(weeklyResult);
+        for (int i = 1; i < weeklyResult.Count; i++)
+        {
+            Assert.True(weeklyResult[i].Timestamp > weeklyResult[i - 1].Timestamp);
+        }
+        Assert.Equal(0, manager.CacheEntryCount);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => manager.GetCandlesAsync("AAPL", TimeFrame.D1, 10, cts.Token));
+    }
+
+    [Fact]
+    public async Task Mem02_BypassesStalePreSeededEntriesWithoutVerifiedGenerationOrOnIncompleteEvidence_AndSurfacesFailure()
+    {
+        var staleBars = new[]
+        {
+            new CandleData(new DateTime(2020, 1, 1), 1m, 2m, 0.5m, 1.5m, 10L),
+        };
+        var freshBars = new[]
+        {
+            new CandleData(new DateTime(2026, 12, 1), 200m, 210m, 195m, 205m, 5000L),
+            new CandleData(new DateTime(2026, 12, 2), 206m, 212m, 200m, 210m, 6000L),
+        };
+
+        bool failAuthoritativeRead = false;
+        int authCalls = 0;
+        var spy = new SpyDataService((sym, tf, cnt) =>
+        {
+            authCalls++;
+            if (failAuthoritativeRead)
+            {
+                throw new System.IO.IOException("Authoritative store read failed.");
+            }
+            return Task.FromResult<IReadOnlyList<CandleData>>(freshBars);
+        });
+
+        var verifier = new MutableGenerationVerifier();
+        var manager = new TimeFrameManager(spy, maxCacheEntries: 10, generationVerifier: verifier);
+
+        // Pre-seed stale entry tagged with "gen-1"
+        manager.SeedEntryForTest("AAPL", TimeFrame.D1, staleBars, requestedCount: 0, complete: true,
+            datasetIdentity: "AAPL:D1", generationId: "gen-1");
+        Assert.Equal(1, manager.CacheEntryCount);
+
+        // 1. Unknown/missing generation -> no hit on stale entry AND no insertion on fresh symbol.
+        verifier.Resolver = _ => null;
+        var unknownGen = await manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2);
+        Assert.Equal(freshBars, unknownGen);
+        await manager.GetCandlesAsync("MSFT", TimeFrame.D1, 2);
+        await manager.GetCandlesAsync("MSFT", TimeFrame.D1, 2);
+        Assert.Equal(3, authCalls);
+        Assert.Equal(1, manager.CacheEntryCount); // MSFT was never inserted
+
+        // 2. Incomplete writer coverage -> bypasses pre-seeded stale entry and skips insertion.
+        verifier.Resolver = id => new DatasetGenerationEvidence(id, "gen-1", CoversAllRelevantWriters: false);
+        Assert.Equal(freshBars, await manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2));
+        Assert.Equal(4, authCalls);
+
+        // 3. Quarantine-only manifest or timestamp evidence cannot establish freshness -> bypasses cache.
+        verifier.Resolver = id => new DatasetGenerationEvidence(id, "gen-1", CoversAllRelevantWriters: true, IsQuarantineOrTimestampOnly: true);
+        Assert.Equal(freshBars, await manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2));
+        Assert.Equal(5, authCalls);
+
+        // 4. Changed / mismatched dataset identity -> bypasses cache.
+        verifier.Resolver = _ => new DatasetGenerationEvidence("WRONG:D1", "gen-1", CoversAllRelevantWriters: true);
+        Assert.Equal(freshBars, await manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2));
+        Assert.Equal(6, authCalls);
+
+        // 5. Verified generation differs from pre-seeded ("gen-2" != "gen-1") -> loads fresh and caches under "gen-2",
+        // preserving existing cache hit and InvalidateCache rules once verified.
+        verifier.Resolver = id => new DatasetGenerationEvidence(id, "gen-2", CoversAllRelevantWriters: true);
+        Assert.Equal(freshBars, await manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2));
+        Assert.Equal(7, authCalls);
+        Assert.Equal(freshBars, await manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2));
+        Assert.Equal(7, authCalls); // Cache hit on matching verified generation
+
+        // 6. Changing back to unverified + authoritative read failure surfaces exception with ZERO stale fallback.
+        verifier.Resolver = _ => null;
+        failAuthoritativeRead = true;
+        await Assert.ThrowsAsync<System.IO.IOException>(() => manager.GetCandlesAsync("AAPL", TimeFrame.D1, 2));
+        Assert.Equal(8, authCalls);
+    }
 }

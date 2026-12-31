@@ -35,12 +35,15 @@ REGISTRY_FILE_NAME: str = str(_CONTRACT["registry_file_name"])
 
 
 def registry_path(daily_root: str | os.PathLike[str]) -> Path:
-    """Where the application writes the registry: ``<Data>/Config/...``, the Data folder being the parent of the daily folder ``daily_root``.
+    """Where the application writes the registry: ``<Data>/Config/...``, the Data folder being the parent of the logical daily folder ``daily_root``.
 
-    The caller passes the daily folder it already resolved (update_daily.py: ``DATA_ROOT``, which honors SA_DATA_ROOT; update_metadata.py: the sibling of its metadata folder),
-    so this module holds no second copy of the data-folder rule.
+    Resolves relative segments via ``os.path.abspath`` without dereferencing symlinks/junctions so a shared physical ``Daily`` target
+    never hides the logical root's own ``Config/user_series_registry.json``. Honors ``SA_DATA_ROOT_LOGICAL`` when set.
     """
-    return Path(daily_root).resolve().parent / REGISTRY_DIRECTORY / REGISTRY_FILE_NAME
+    logical_root = os.environ.get("SA_DATA_ROOT_LOGICAL")
+    if logical_root:
+        return Path(os.path.abspath(logical_root)) / REGISTRY_DIRECTORY / REGISTRY_FILE_NAME
+    return Path(os.path.abspath(os.fspath(daily_root))).parent / REGISTRY_DIRECTORY / REGISTRY_FILE_NAME
 
 
 def read_registry_symbols(daily_root: str | os.PathLike[str] | None) -> frozenset[str]:

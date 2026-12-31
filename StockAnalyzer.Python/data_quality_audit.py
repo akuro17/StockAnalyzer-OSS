@@ -28,6 +28,7 @@ cannot be computed from it are ``null`` (see above) and ``type_ok`` / ``schema_o
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -50,6 +51,12 @@ ERROR_INVALID_TICKER = "invalid_ticker"
 ERROR_READ_FAILED = "read_failed"
 EXIT_OK = 0
 EXIT_ERROR = 1
+
+DIAGNOSTIC_BREAKER_MIN_N = 20
+DIAGNOSTIC_BREAKER_RATIO_FACTOR = 20
+DIAGNOSTIC_BREAKER_MAX_ANOMALOUS = 50
+DIAGNOSTIC_BREAKER_MAX_OWNED_BYTES = 100 * 1024 * 1024
+PROJECTION_UNKNOWN = "unknown"
 _FLOAT_DTYPES = (pl.Float32, pl.Float64)
 # Explicit dtype classes decide which sections can be computed (no version-dependent Polars helper, no catch-all).
 _NUMERIC_DTYPES = _FLOAT_DTYPES + (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64)
@@ -257,17 +264,178 @@ def inspect_daily_file_for_quarantine(canonical_symbol: str, file_path: str | Pa
     return ohlc_quarantine.build_entry(canonical_symbol, path, invalid_count, non_monotonic, first_date, reasons)
 
 
-def audit_all_daily(data_root: str | Path, *, sync_quarantine: bool = False) -> dict:
-    """Read-only batch audit across all *.parquet files under *data_root*. Optionally syncs Data/Quarantine/ohlc_quarantine.json."""
+def evaluate_diagnostic_breaker(
+    total_symbols: int,
+    anomalous_symbols: int,
+    projected_owned_bytes: int | None = None,
+    *,
+    incomplete: bool = False,
+    incomplete_reasons: list[str] | None = None,
+) -> dict:
+    """Evaluate diagnostic dry-run candidate breaker thresholds without side effects or writes.
+
+    For ``total_symbols == 0`` division is skipped cleanly. For ``total_symbols > 0`` (and complete enumeration),
+    the breaker evaluates to ``"trip"`` iff ``A > 50`` or ``(N >= 20 and 20 * A > N)`` or
+    ``projected_owned_bytes >= 100 MiB``. Unknown projections are reported explicitly as ``"unknown"`` (never ``0``).
+    """
+    if isinstance(total_symbols, bool) or not isinstance(total_symbols, int) or total_symbols < 0:
+        raise ValueError(f"total_symbols must be a non-negative integer, got {total_symbols!r}.")
+    if isinstance(anomalous_symbols, bool) or not isinstance(anomalous_symbols, int) or anomalous_symbols < 0:
+        raise ValueError(f"anomalous_symbols must be a non-negative integer, got {anomalous_symbols!r}.")
+    if anomalous_symbols > total_symbols:
+        raise ValueError(f"anomalous_symbols ({anomalous_symbols}) cannot exceed total_symbols ({total_symbols}).")
+
+    if projected_owned_bytes is None:
+        projection_value: int | str = PROJECTION_UNKNOWN
+        capacity_tripped = False
+    else:
+        if isinstance(projected_owned_bytes, bool) or not isinstance(projected_owned_bytes, int) or projected_owned_bytes < 0:
+            raise ValueError(f"projected_owned_bytes must be a non-negative integer or None, got {projected_owned_bytes!r}.")
+        projection_value = int(projected_owned_bytes)
+        capacity_tripped = projection_value >= DIAGNOSTIC_BREAKER_MAX_OWNED_BYTES
+
+    reasons = list(incomplete_reasons or [])
+    if incomplete:
+        return {
+            "status": "incomplete",
+            "incomplete": True,
+            "incomplete_reasons": reasons,
+            "canonical_symbol_count": total_symbols,
+            "anomalous_symbol_count": anomalous_symbols,
+            "projected_owned_bytes": projection_value,
+            "owned_bytes_threshold": DIAGNOSTIC_BREAKER_MAX_OWNED_BYTES,
+            "breaker_state": "incomplete",
+            "tripped": False,
+        }
+
+    if total_symbols == 0:
+        return {
+            "status": "ok",
+            "incomplete": False,
+            "incomplete_reasons": [],
+            "canonical_symbol_count": 0,
+            "anomalous_symbol_count": 0,
+            "anomalous_ratio": None,
+            "projected_owned_bytes": projection_value,
+            "owned_bytes_threshold": DIAGNOSTIC_BREAKER_MAX_OWNED_BYTES,
+            "breaker_state": "skipped",
+            "tripped": False,
+        }
+
+    count_tripped = anomalous_symbols > DIAGNOSTIC_BREAKER_MAX_ANOMALOUS
+    ratio_tripped = (
+        total_symbols >= DIAGNOSTIC_BREAKER_MIN_N
+        and (DIAGNOSTIC_BREAKER_RATIO_FACTOR * anomalous_symbols) > total_symbols
+    )
+    tripped = bool(count_tripped or ratio_tripped or capacity_tripped)
+    return {
+        "status": "ok",
+        "incomplete": False,
+        "incomplete_reasons": [],
+        "canonical_symbol_count": total_symbols,
+        "anomalous_symbol_count": anomalous_symbols,
+        "anomalous_ratio": float(anomalous_symbols / total_symbols),
+        "projected_owned_bytes": projection_value,
+        "owned_bytes_threshold": DIAGNOSTIC_BREAKER_MAX_OWNED_BYTES,
+        "breaker_state": "trip" if tripped else "clear",
+        "tripped": tripped,
+    }
+
+
+def audit_all_daily(
+    data_root: str | Path,
+    *,
+    sync_quarantine: bool = False,
+    diagnostic_dry_run: bool = False,
+    projected_owned_bytes: int | None = None,
+) -> dict:
+    """Read-only batch audit across all *.parquet files under *data_root*.
+
+    When ``diagnostic_dry_run`` is true, manifest writes are forbidden, enumeration is non-mutating and checks for
+    conflicting duplicate canonical symbols, invalid stems, or non-ordinary entries before evaluating the breaker.
+    """
+    if diagnostic_dry_run and sync_quarantine:
+        raise ValueError("diagnostic_dry_run cannot be combined with sync_quarantine.")
+
     root = Path(data_root)
     if not root.is_dir():
         return {"schema_version": SCHEMA_VERSION, "error": ERROR_FILE_NOT_FOUND}
+
+    if diagnostic_dry_run:
+        seen_canonical: set[str] = set()
+        quarantined: dict[str, dict] = {}
+        incomplete = False
+        incomplete_reasons: list[str] = []
+
+        try:
+            dir_entries = sorted(os.scandir(root), key=lambda e: e.name.lower())
+        except Exception:
+            incomplete_reasons.append("enumeration_failed")
+            summary = evaluate_diagnostic_breaker(0, 0, projected_owned_bytes=projected_owned_bytes, incomplete=True, incomplete_reasons=incomplete_reasons)
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "dry_run": True,
+                "scanned_count": 0,
+                "invalid_ticker_count": 0,
+                "quarantine_synced": False,
+                **summary,
+                "entries": [],
+            }
+
+        for dir_entry in dir_entries:
+            name = dir_entry.name
+            if not name.lower().endswith(".parquet"):
+                continue
+            try:
+                is_link = dir_entry.is_symlink()
+                is_file = not is_link and dir_entry.is_file(follow_symlinks=False)
+            except OSError:
+                incomplete = True
+                incomplete_reasons.append(f"stat_failed:{name}")
+                continue
+            if not is_file:
+                incomplete = True
+                incomplete_reasons.append(f"non_ordinary_entry:{name}")
+                continue
+
+            stem = name[:-len(".parquet")]
+            canonical = ohlc_quarantine.validate_and_canonicalize_ticker(stem, auto_suffix_japanese_code=False)
+            if canonical is None:
+                incomplete = True
+                incomplete_reasons.append(f"invalid_stem:{stem}")
+                continue
+            if canonical in seen_canonical:
+                incomplete = True
+                incomplete_reasons.append(f"conflicting_duplicate:{canonical}")
+                continue
+
+            seen_canonical.add(canonical)
+            entry = inspect_daily_file_for_quarantine(canonical, dir_entry.path)
+            if entry is not None:
+                quarantined[canonical] = entry
+
+        summary = evaluate_diagnostic_breaker(
+            len(seen_canonical),
+            len(quarantined),
+            projected_owned_bytes=projected_owned_bytes,
+            incomplete=incomplete,
+            incomplete_reasons=incomplete_reasons,
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "dry_run": True,
+            "scanned_count": len(seen_canonical),
+            "invalid_ticker_count": len(quarantined),
+            "quarantine_synced": False,
+            **summary,
+            "entries": [quarantined[k] for k in sorted(quarantined)],
+        }
 
     m_path = ohlc_quarantine.manifest_path(root)
     existing_entries = ohlc_quarantine.load_manifest(m_path) if sync_quarantine else None
 
     files = sorted(root.glob("*.parquet"), key=lambda p: p.name.lower())
-    quarantined: dict[str, dict] = {}
+    quarantined = {}
     scanned = 0
     for file_path in files:
         canonical = ohlc_quarantine.validate_and_canonicalize_ticker(file_path.stem, auto_suffix_japanese_code=False)

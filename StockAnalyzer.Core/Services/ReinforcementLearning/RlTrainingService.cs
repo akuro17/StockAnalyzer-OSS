@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using StockAnalyzer.Core.Common;
+using StockAnalyzer.Core.Execution;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.ReinforcementLearning;
 using StockAnalyzer.Core.Models.Training;
@@ -27,6 +28,7 @@ public sealed class RlTrainingService : IRlResumableTrainingService
     private readonly string? _dataRoot;
     private readonly IOhlcQuarantineStore? _quarantineStore;
     internal Action<int>? OwnedWorkerStarted { get; init; }
+    internal IExecutionAdmissionGate? ExecutionAdmissionGate { get; init; }
     /// <summary>The folders the one symbol is copied from; null (every window of the application) means the fixed <c>Data/Daily</c> and <c>Data/Metadata</c>.</summary>
     public RlLocalSourceFolders? LocalSourceFolders { get; init; }
     public RlTrainingService(IRlModelGenerationRegistry registry, TrainingJobGate? gate = null,
@@ -67,11 +69,17 @@ public sealed class RlTrainingService : IRlResumableTrainingService
         }
         var limits = reviewed is null ? RlTrainingValidation.FreezeLimits(_resourceSettings?.Snapshot, job.FrozenDirectionModelId is not null)
             : RlCheckpointStore.Read<JsonElement>(Path.Combine(reviewed.RunDirectory, RlFiles.Job)).GetProperty("resource_limits").Deserialize<TrainingResourceLimits>(RlFiles.Json)!;
+        if (ExecutionAdmissionGate is not null)
+        {
+            ExecutionJobCaps.ValidateWithinCap(ExecutionOperationKind.RlTraining);
+            limits = limits with { MaxRunDurationSeconds = Math.Min(limits.MaxRunDurationSeconds, ExecutionJobCaps.RlTraining.WallClockSeconds) };
+        }
         var runId = reviewed?.RunId ?? Guid.NewGuid();
         string identity = ContentHash.OfText(JsonSerializer.Serialize(new { job, contract_hash = RlContract.ContractHash }, RlFiles.Json));
         using var lease = _gate.AcquireIdentity(identity);
         decimal previousSeconds = reviewed is null ? 0 : RlCheckpointStore.ReadBudget(reviewed.RunDirectory).ActiveSeconds;
-        double remainingSeconds = Math.Min(limits.MaxRunDurationSeconds, RlContract.JobDeadlineSeconds) - (double)previousSeconds;
+        double maxWallSeconds = Math.Min(limits.MaxRunDurationSeconds, RlContract.JobDeadlineSeconds);
+        double remainingSeconds = maxWallSeconds - (double)previousSeconds;
         if (remainingSeconds <= 0) throw new InvalidOperationException("Unavailable: cumulative active-time limit reached.");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(remainingSeconds));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
@@ -360,7 +368,9 @@ public sealed class RlTrainingService : IRlResumableTrainingService
         bool owned = host?.Checkpoints is not null;       // T16: strict identity verified before the start, the owned pid reported after it
         return RlWorkerProcess.RunAsync(relativeScript, configPath, directory, limits, host is null ? null : host.Handle, ct,
             owned ? () => RlExecutionIdentity.Verify(Path.Combine(directory, RlFiles.Dependencies), ct) : null,
-            owned ? pid => OwnedWorkerStarted?.Invoke(pid) : null);
+            owned ? pid => OwnedWorkerStarted?.Invoke(pid) : null,
+            ExecutionAdmissionGate,
+            ExecutionOperationKind.RlTraining);
     }
 
     private static Task WriteAsync<T>(string path, T value, CancellationToken ct)

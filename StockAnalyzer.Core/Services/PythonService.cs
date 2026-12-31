@@ -7,8 +7,11 @@ using Polly;
 using Polly.Retry;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Interfaces;
+using StockAnalyzer.Core.Models.HistoryCorrection;
+using StockAnalyzer.Core.Services.HistoryCorrection;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.UserSeries;
 
@@ -132,6 +135,9 @@ namespace StockAnalyzer.Core.Services
         private readonly Common.IDataStorageState? _dataStorageState;
         private readonly IPerformanceProfileService? _performanceProfileService;
         private readonly IUserSeriesGuard? _userSeriesGuard;
+        private readonly StorageBrokerOptions? _brokerOptions;
+        private readonly StorageAuthorityDetector? _authorityDetector;
+        private readonly IStorageBrokerClient? _storageBrokerClient;
 
         internal delegate bool TryResolveExecutableDelegate(out string executablePath);
         internal delegate Task<IReadOnlyDictionary<string, ModuleInstallState>> BatchModuleProbeDelegate(
@@ -152,7 +158,10 @@ namespace StockAnalyzer.Core.Services
             Common.IDataStorageState? dataStorageState = null,
             IPerformanceProfileService? performanceProfileService = null,
             IUserSeriesGuard? userSeriesGuard = null,
-            IOhlcQuarantineStore? quarantineStore = null)
+            IOhlcQuarantineStore? quarantineStore = null,
+            IOptions<StorageBrokerOptions>? brokerOptions = null,
+            StorageAuthorityDetector? authorityDetector = null,
+            IStorageBrokerClient? storageBrokerClient = null)
             : this(
                 settings,
                 logger,
@@ -164,7 +173,10 @@ namespace StockAnalyzer.Core.Services
                 fileExists: null,
                 tryResolveExecutable: null,
                 batchModuleProbe: null,
-                quarantineStore: quarantineStore)
+                quarantineStore: quarantineStore,
+                brokerOptions: brokerOptions,
+                authorityDetector: authorityDetector,
+                storageBrokerClient: storageBrokerClient)
         {
         }
 
@@ -179,7 +191,10 @@ namespace StockAnalyzer.Core.Services
             Func<string, bool>? fileExists,
             TryResolveExecutableDelegate? tryResolveExecutable,
             BatchModuleProbeDelegate? batchModuleProbe,
-            IOhlcQuarantineStore? quarantineStore = null)
+            IOhlcQuarantineStore? quarantineStore = null,
+            IOptions<StorageBrokerOptions>? brokerOptions = null,
+            StorageAuthorityDetector? authorityDetector = null,
+            IStorageBrokerClient? storageBrokerClient = null)
         {
             _userSeriesGuard = userSeriesGuard;
             _dataStorageState = dataStorageState;
@@ -189,6 +204,9 @@ namespace StockAnalyzer.Core.Services
             _logger = logger ?? NullLogger<PythonService>.Instance;
             _timeframeGenerator = timeframeGenerator;
             _quarantineStore = quarantineStore;
+            _brokerOptions = brokerOptions?.Value;
+            _authorityDetector = authorityDetector;
+            _storageBrokerClient = storageBrokerClient;
             _isWindows = isWindows ?? (() => System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows));
             _fileExists = fileExists ?? System.IO.File.Exists;
             _tryResolveExecutable = tryResolveExecutable ?? PythonInterpreterLocator.TryResolveExecutable;
@@ -634,12 +652,25 @@ namespace StockAnalyzer.Core.Services
         /// generation must reach the sync result). Returns null on success or when no generator is configured, otherwise the failure text.
         /// A cancellation is not a failure and propagates.
         /// </summary>
-        internal async Task<string?> GenerateTimeFramesAsync(string? symbol, IProgress<int>? progress, CancellationToken ct,
+        internal Task<string?> GenerateTimeFramesAsync(string? symbol, IProgress<int>? progress, CancellationToken ct,
             bool guardVendorOmnibus = false)
+            => GenerateTimeFramesCoreAsync(symbol, progress, ct, guardVendorOmnibus);
+
+        private async Task<string?> GenerateTimeFramesCoreAsync(string? symbol, IProgress<int>? progress, CancellationToken ct,
+            bool guardVendorOmnibus = false, string? publishedSymbol = null)
+        {
+            (string? failure, _) = await GenerateTimeFramesCoreWithDiagnosticsAsync(
+                symbol, progress, ct, guardVendorOmnibus, publishedSymbol).ConfigureAwait(false);
+            return failure;
+        }
+
+        private async Task<(string? FailureMessage, OhlcQuarantineEntry? MatchedQuarantine)> GenerateTimeFramesCoreWithDiagnosticsAsync(
+            string? symbol, IProgress<int>? progress, CancellationToken ct,
+            bool guardVendorOmnibus = false, string? publishedSymbol = null)
         {
             if (_timeframeGenerator == null)
             {
-                return null;
+                return (null, null);
             }
 
             string target = string.IsNullOrEmpty(symbol) ? "all symbols" : symbol;
@@ -648,13 +679,20 @@ namespace StockAnalyzer.Core.Services
                 LogSyncActivity($"Running TimeFrameParquetGenerator for {target}...");
                 progress?.Report(TimeFrameGenerationProgressPercent);
                 int failed;
+                OhlcQuarantineEntry? blocked = null;
                 if (guardVendorOmnibus && string.IsNullOrWhiteSpace(symbol) && _userSeriesGuard is not null)
                 {
                     if (_timeframeGenerator is not TimeFrameParquetGenerator guardedGenerator)
                     {
-                        return "Weekly and monthly file generation requires the guarded vendor sweep. The daily data were updated.";
+                        return ("Weekly and monthly file generation requires the guarded vendor sweep. The daily data were updated.", null);
                     }
                     failed = await guardedGenerator.GenerateAsync(symbol, _userSeriesGuard.IsUserSeriesAsync, ct).ConfigureAwait(false);
+                }
+                else if (publishedSymbol != null && !string.IsNullOrWhiteSpace(symbol) && !symbol.Contains(',')
+                    && _timeframeGenerator is TimeFrameParquetGenerator generator
+                    && string.Equals(PythonSyncOutcome.CanonicalSymbol(symbol), publishedSymbol, StringComparison.Ordinal))
+                {
+                    (failed, blocked) = await generator.GenerateSingleWithDiagnosticsAsync(symbol, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -663,10 +701,14 @@ namespace StockAnalyzer.Core.Services
                 if (failed > 0)
                 {
                     LogSyncActivity($"TimeFrameParquetGenerator reported {failed} failure(s).", LogLevel.Error);
-                    return $"Weekly and monthly file generation failed for {failed} ticker(s) ({target}). The daily data were updated.";
+                    string message = $"Weekly and monthly file generation failed for {failed} ticker(s) ({target}). The daily data were updated.";
+                    if (failed == 1 && blocked != null && !ct.IsCancellationRequested
+                        && string.Equals(blocked.Symbol, publishedSymbol, StringComparison.Ordinal))
+                        return (message + " " + new OhlcQuarantinedSymbolException(blocked).Message, blocked);
+                    return (message, null);
                 }
 
-                return null;
+                return (null, null);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -675,12 +717,12 @@ namespace StockAnalyzer.Core.Services
             catch (Exception tfEx)
             {
                 LogSyncActivity($"TimeFrameParquetGenerator threw an exception: {tfEx.Message}", LogLevel.Error);
-                return $"Weekly and monthly file generation failed for {target}: {tfEx.Message} The daily data were updated.";
+                return ($"Weekly and monthly file generation failed for {target}: {tfEx.Message} The daily data were updated.", null);
             }
         }
 
         internal async Task<PythonSyncReceipt?> CompleteUpdateOutcomeAsync(PythonSyncReport terminal, string? symbol, IProgress<int>? progress, CancellationToken ct,
-            int publishedTrimBarsCount = 0)
+            int publishedTrimBarsCount = 0, string? managedCandidateRoot = null, StorageAuthorityDetection? authority = null)
         {
             ct.ThrowIfCancellationRequested();
             if (terminal.HasUnfinished)
@@ -688,6 +730,69 @@ namespace StockAnalyzer.Core.Services
                 {
                     Receipt = terminal.ToReceipt(PythonSyncGenerationState.NotPerformed),
                 };
+
+            if (managedCandidateRoot is not null && authority is { Mode: StorageAuthorityMode.ManagedAvailable })
+            {
+                if (_storageBrokerClient is null)
+                {
+                    throw new PythonSyncOutcomeException("AuthorityUnavailable: storage broker client is not configured.");
+                }
+
+                string logicalRootId = authority.LogicalRootId ?? _brokerOptions?.LogicalRootId ?? "default";
+                var brokerFailures = new List<string>();
+                var rejectedEntries = new List<PythonSyncEntry>();
+                bool anyBrokerPublished = false;
+
+                foreach (PythonSyncEntry entry in terminal.Results)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (entry.Status == PythonSyncOutcome.Rejected)
+                    {
+                        rejectedEntries.Add(entry);
+                        continue;
+                    }
+
+                    if (entry.Status == "Published")
+                    {
+                        string candidateFile = System.IO.Path.Combine(managedCandidateRoot, $"{entry.Symbol}.parquet");
+                        StorageBrokerTransactionResult tx = await _storageBrokerClient.ExecuteClassBOperationAsync(
+                            new StorageBrokerClassBRequest(
+                                StorageBrokerOperationKind.VendorSync,
+                                logicalRootId,
+                                entry.Symbol,
+                                Guid.NewGuid().ToString("N"),
+                                StagedCandidatePath: candidateFile),
+                            ct).ConfigureAwait(false);
+                        if (!tx.Success)
+                        {
+                            brokerFailures.Add($"{entry.Symbol}: {tx.ErrorCode} ({tx.Message})");
+                        }
+                        else
+                        {
+                            anyBrokerPublished = true;
+                        }
+                    }
+                }
+
+                if (terminal.HasRejections)
+                {
+                    throw new PythonSyncRejectedException(rejectedEntries, brokerFailures)
+                    {
+                        Receipt = terminal.ToReceipt(brokerFailures.Count != 0 ? PythonSyncGenerationState.Failed
+                            : anyBrokerPublished ? PythonSyncGenerationState.Completed : PythonSyncGenerationState.NotPerformed),
+                    };
+                }
+
+                if (brokerFailures.Count > 0)
+                {
+                    throw new PythonSyncOutcomeException(string.Join("; ", brokerFailures))
+                    {
+                        Receipt = terminal.ToReceipt(PythonSyncGenerationState.Failed),
+                    };
+                }
+
+                return terminal.ToReceipt(anyBrokerPublished ? PythonSyncGenerationState.Completed : PythonSyncGenerationState.NotPerformed);
+            }
 
             if (terminal.HasRejections)
             {
@@ -702,7 +807,8 @@ namespace StockAnalyzer.Core.Services
                     {
                         if (_quarantineStore is not null) { await _quarantineStore.ReconcileSymbolAsync(result.Symbol, ct).ConfigureAwait(false); }
                         generated = _timeframeGenerator != null;
-                        string? failure = await GenerateTimeFramesAsync(result.Symbol, progress, ct).ConfigureAwait(false);
+                        string? failure = await GenerateTimeFramesCoreAsync(result.Symbol, progress, ct,
+                            publishedSymbol: result.Symbol).ConfigureAwait(false);
                         if (failure != null) failures.Add(failure);
                     }
                 }
@@ -720,9 +826,16 @@ namespace StockAnalyzer.Core.Services
                 || System.Linq.Enumerable.All(terminal.Results, r => r.Status is "Protected" or "NothingToDo")))
                 return terminal.ToReceipt(PythonSyncGenerationState.NotPerformed);
             if (_quarantineStore is not null) { foreach (var r in terminal.Results) { if (r.Status == "Published" || (publishedIndependentTrim && r.Status == "NothingToDo")) { await _quarantineStore.ReconcileSymbolAsync(r.Symbol, ct).ConfigureAwait(false); } } }
-            string? generationFailure = await GenerateTimeFramesAsync(symbol, progress, ct, guardVendorOmnibus: true).ConfigureAwait(false);
+            string? publishedSymbol = terminal.Results.Count == 1 && (publishedIndependentTrim || terminal.Results[0].Status == "Published")
+                ? terminal.Results[0].Symbol : null;
+            (string? generationFailure, OhlcQuarantineEntry? matchedQuarantine) = await GenerateTimeFramesCoreWithDiagnosticsAsync(
+                symbol, progress, ct, guardVendorOmnibus: true, publishedSymbol: publishedSymbol).ConfigureAwait(false);
             if (generationFailure != null)
-                throw new PythonSyncOutcomeException(generationFailure) { Receipt = terminal.ToReceipt(PythonSyncGenerationState.Failed) };
+                throw new PythonSyncOutcomeException(generationFailure)
+                {
+                    Receipt = terminal.ToReceipt(PythonSyncGenerationState.Failed),
+                    QuarantinedEntry = matchedQuarantine,
+                };
             return terminal.ToReceipt(_timeframeGenerator is null
                 ? PythonSyncGenerationState.NotPerformed : PythonSyncGenerationState.Completed);
         }
@@ -937,6 +1050,19 @@ namespace StockAnalyzer.Core.Services
                 requestReceipt).ConfigureAwait(false);
         }
 
+        private StorageAuthorityDetection DetectAuthority()
+        {
+            if (_brokerOptions is null && _authorityDetector is null && _storageBrokerClient is null)
+            {
+                return new StorageAuthorityDetection(StorageAuthorityMode.Unmigrated, false, null, null);
+            }
+
+            string dataRoot = !string.IsNullOrWhiteSpace(_brokerOptions?.ManagedDataRoot)
+                ? _brokerOptions.ManagedDataRoot
+                : PathDiscovery.ResolveDataRootWithoutCreating();
+            return (_authorityDetector ?? new StorageAuthorityDetector()).Detect(dataRoot, _brokerOptions ?? new StorageBrokerOptions(), _dataStorageState);
+        }
+
         private async Task<PythonSyncReceipt?> ExecuteUpdatePipelineCoreAsync(
             string? symbol,
             Action<System.Collections.Generic.IList<string>> appendArguments,
@@ -946,6 +1072,19 @@ namespace StockAnalyzer.Core.Services
             int publishedTrimBarsCount = 0,
             bool requestReceipt = false)
         {
+            StorageAuthorityDetection authority = DetectAuthority();
+            if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+            {
+                throw new PythonSyncOutcomeException("AuthorityUnavailable: managed storage broker is unavailable.");
+            }
+
+            string? managedCandidateRoot = null;
+            if (authority.Mode == StorageAuthorityMode.ManagedAvailable)
+            {
+                managedCandidateRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "StockAnalyzer-managed-candidates-" + Guid.NewGuid().ToString("N"));
+                System.IO.Directory.CreateDirectory(managedCandidateRoot);
+            }
+
             int reportVersion = requestReceipt ? PythonSyncOutcome.ReceiptVersion : PythonSyncOutcome.LegacyVersion;
             string[] knownTargets = Array.Empty<string>();
             var timeoutMinutes = _settings.SyncTimeoutMinutes > 0 ? _settings.SyncTimeoutMinutes : 2;
@@ -1012,6 +1151,18 @@ namespace StockAnalyzer.Core.Services
                         startInfo.ArgumentList.Add(symbol);
                     }
                     appendArguments(startInfo.ArgumentList);
+                    if (managedCandidateRoot is not null)
+                    {
+                        string logicalRoot = !string.IsNullOrWhiteSpace(_brokerOptions?.ManagedDataRoot)
+                            ? _brokerOptions.ManagedDataRoot
+                            : PathDiscovery.ResolveDataRootWithoutCreating();
+                        startInfo.EnvironmentVariables["SA_DATA_ROOT_LOGICAL"] = logicalRoot;
+                        if (!startInfo.ArgumentList.Contains("--skip-daily"))
+                        {
+                            startInfo.ArgumentList.Add("--candidate-output-dir");
+                            startInfo.ArgumentList.Add(managedCandidateRoot);
+                        }
+                    }
                     startInfo.ArgumentList.Add("--timeout");
                     startInfo.ArgumentList.Add(timeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
@@ -1188,7 +1339,7 @@ namespace StockAnalyzer.Core.Services
                     }, linkedToken).ConfigureAwait(false);
 
                     PythonSyncReceipt? receipt = await CompleteUpdateOutcomeAsync(terminal!, symbol, progress, linkedToken,
-                        publishedTrimBarsCount).ConfigureAwait(false);
+                        publishedTrimBarsCount, managedCandidateRoot, authority).ConfigureAwait(false);
 
                     LogSyncActivity("Pipeline task completed Successfully.");
                     progress?.Report(100);
@@ -1204,6 +1355,13 @@ namespace StockAnalyzer.Core.Services
                 {
                     LogSyncActivity($"Pipeline task FAILED: {ex.GetType().Name}: {ex.Message}");
                     throw;
+                }
+                finally
+                {
+                    if (managedCandidateRoot is not null)
+                    {
+                        try { if (System.IO.Directory.Exists(managedCandidateRoot)) System.IO.Directory.Delete(managedCandidateRoot, recursive: true); } catch { }
+                    }
                 }
             }, linkedToken);
 

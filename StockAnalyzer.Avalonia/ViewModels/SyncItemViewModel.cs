@@ -3,7 +3,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.ViewModels
 {
@@ -13,19 +15,23 @@ namespace StockAnalyzer.Avalonia.ViewModels
     public partial class SyncItemViewModel : ObservableObject
     {
         private readonly SyncItemModel _model;
+        private readonly IDispatcherService? _dispatcherService;
 
-        public SyncItemViewModel(SyncItemModel model)
+        public SyncItemViewModel(SyncItemModel model, IDispatcherService? dispatcherService = null)
         {
             _model = model;
+            _dispatcherService = dispatcherService;
             _status = model.Status;
             _progress = model.Progress;
-            _progressText = model.ProgressText;
+            string? localizedSummary = ResolveLocalizedSummary(model);
+            _progressText = model.Status == SyncStatus.Error ? (localizedSummary ?? "Error") : model.ProgressText;
             _errorMessage = model.ErrorMessage;
-            _errorSummary = model.ErrorSummary;
+            _errorSummary = localizedSummary;
             _errorTooltip = model.ErrorTooltip;
             _lastUpdatedText = model.LastUpdated?.ToString("HH:mm:ss") ?? "-";
 
             RetryCommand = new AsyncRelayCommand(OnRetry, CanRetry);
+            SubscribeWeakLocaleChanged(this);
         }
 
         /// <summary>
@@ -102,14 +108,79 @@ namespace StockAnalyzer.Avalonia.ViewModels
         /// </summary>
         public void UpdateFromModel()
         {
+            string? localizedSummary = ResolveLocalizedSummary(_model);
             Progress = _model.Progress;
-            ProgressText = _model.ProgressText;
+            ProgressText = _model.Status == SyncStatus.Error ? (localizedSummary ?? "Error") : _model.ProgressText;
             ErrorMessage = _model.ErrorMessage;
-            ErrorSummary = _model.ErrorSummary;
+            ErrorSummary = localizedSummary;
             ErrorTooltip = _model.ErrorTooltip;
             LastUpdatedText = _model.LastUpdated?.ToString("HH:mm:ss") ?? "-";
             Status = _model.Status;
             OnPropertyChanged(nameof(HasError));
+        }
+
+        private void RefreshLocalizedSummary()
+        {
+            if (_model.Status != SyncStatus.Error || _model.QuarantinedEntry is null)
+            {
+                return;
+            }
+
+            if (_dispatcherService is { } dispatcher && !dispatcher.CheckAccess())
+            {
+                dispatcher.Post(static vm => vm.ApplyLocalizedSummary(), this);
+            }
+            else
+            {
+                ApplyLocalizedSummary();
+            }
+        }
+
+        private void ApplyLocalizedSummary()
+        {
+            if (_model.Status != SyncStatus.Error || _model.QuarantinedEntry is null)
+            {
+                return;
+            }
+
+            string? localizedSummary = ResolveLocalizedSummary(_model);
+            ErrorSummary = localizedSummary;
+            ProgressText = localizedSummary ?? "Error";
+        }
+
+        private static string? ResolveLocalizedSummary(SyncItemModel model)
+        {
+            if (model.Status != SyncStatus.Error || model.QuarantinedEntry is null)
+            {
+                return model.ErrorSummary;
+            }
+
+            string? unknownDate = LocalizationManager.Instance.TryGet("SyncWindow_QuarantineUnknownDate", out var ud)
+                ? ud
+                : null;
+            string? symbolReasonsPrefix = LocalizationManager.Instance.TryGet("SyncWindow_QuarantineSymbolReasonsPrefix", out var srp)
+                ? srp
+                : null;
+            return SyncItemModel.FormatQuarantineSummary(model.QuarantinedEntry, model.Symbol, unknownDate, symbolReasonsPrefix)
+                ?? model.ErrorSummary;
+        }
+
+        private static void SubscribeWeakLocaleChanged(SyncItemViewModel instance)
+        {
+            var weakRef = new WeakReference<SyncItemViewModel>(instance);
+            EventHandler? handler = null;
+            handler = (_, _) =>
+            {
+                if (weakRef.TryGetTarget(out SyncItemViewModel? target))
+                {
+                    target.RefreshLocalizedSummary();
+                }
+                else
+                {
+                    LocalizationManager.Instance.LocaleChanged -= handler;
+                }
+            };
+            LocalizationManager.Instance.LocaleChanged += handler;
         }
     }
 }

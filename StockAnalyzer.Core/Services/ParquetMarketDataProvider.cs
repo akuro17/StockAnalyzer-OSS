@@ -4,6 +4,8 @@ using Microsoft.Extensions.Options;
 using Polly;
 using Polly.Retry;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.HistoryCorrection;
+using StockAnalyzer.Core.Services.HistoryCorrection;
 using StockAnalyzer.Core.Services.UserSeries;
 using System;
 using System.Collections.Generic;
@@ -37,6 +39,10 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     private readonly ResiliencePipeline _resiliencePipeline;
     private readonly Search.IMetadataSearchSnapshotInvalidator? _metadataSearchSnapshotInvalidator;
     private readonly IOhlcQuarantineStore? _quarantineStore;
+    private readonly Common.IDataStorageState? _dataStorageState;
+    private readonly StorageBrokerOptions? _brokerOptions;
+    private readonly StorageAuthorityDetector? _authorityDetector;
+    private readonly IStorageBrokerClient? _storageBrokerClient;
 
     // Low-allocation cache for ticker metadata (Sector/Industry) with TTL
     private readonly ConcurrentDictionary<string, (TickerMetadata Meta, DateTime Timestamp)> _metadataCache = new(StringComparer.OrdinalIgnoreCase);
@@ -292,13 +298,20 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         ILogger<ParquetMarketDataProvider>? logger = null,
         Common.IDataStorageState? dataStorageState = null,
         Search.IMetadataSearchSnapshotInvalidator? metadataSearchSnapshotInvalidator = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IOptions<StorageBrokerOptions>? brokerOptions = null,
+        StorageAuthorityDetector? authorityDetector = null,
+        IStorageBrokerClient? storageBrokerClient = null)
     {
         _dbManager = dbManager;
         _pythonService = pythonService;
         _logger = logger ?? NullLogger<ParquetMarketDataProvider>.Instance;
         _metadataSearchSnapshotInvalidator = metadataSearchSnapshotInvalidator;
         _quarantineStore = quarantineStore;
+        _dataStorageState = dataStorageState;
+        _brokerOptions = brokerOptions?.Value;
+        _authorityDetector = authorityDetector;
+        _storageBrokerClient = storageBrokerClient;
 
         // Fail-Fast: Validate settings immediately
         settings.Value.Validate();
@@ -742,6 +755,41 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
 
         var filePath = Path.Combine(_baseDataPath, $"{symbol}.parquet").Replace("\\", "/");
+
+        StorageAuthorityDetection authority = DetectAuthority();
+        if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+        {
+            throw new IOException("AuthorityUnavailable: managed storage broker is unavailable.");
+        }
+
+        if (authority.Mode == StorageAuthorityMode.ManagedAvailable)
+        {
+            if (_storageBrokerClient is null)
+            {
+                throw new IOException("AuthorityUnavailable: storage broker client is not configured.");
+            }
+
+            StorageBrokerTransactionResult brokerRes = await _storageBrokerClient.ExecuteClassBOperationAsync(
+                new StorageBrokerClassBRequest(
+                    StorageBrokerOperationKind.VendorDelete,
+                    authority.LogicalRootId ?? _brokerOptions?.LogicalRootId ?? "default",
+                    symbol,
+                    Guid.NewGuid().ToString("N"),
+                    DeleteCutoffDate: cutoffDate.Date)).ConfigureAwait(false);
+            if (!brokerRes.Success)
+            {
+                if (brokerRes.ErrorCode == StorageBrokerErrorCode.AuthorityUnavailable)
+                {
+                    throw new IOException($"AuthorityUnavailable: {brokerRes.Message}");
+                }
+
+                throw new InvalidOperationException($"{brokerRes.ErrorCode}: {brokerRes.Message}");
+            }
+
+            InvalidateMetadataCache(symbol);
+            return 1;
+        }
+
         if (!File.Exists(filePath))
         {
             _logger.LogWarning("Cannot delete time series data: Parquet file not found for ticker {Ticker}", symbol);
@@ -831,6 +879,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
 
         var filePath = Path.Combine(_baseDataPath, $"{symbol}.parquet").Replace("\\", "/");
+
+        StorageAuthorityDetection authority = DetectAuthority();
+        if (authority.Mode == StorageAuthorityMode.ManagedUnavailable)
+        {
+            throw new IOException("AuthorityUnavailable: managed storage broker is unavailable.");
+        }
+
         if (!File.Exists(filePath))
         {
             _logger.LogWarning("Cannot delete latest time series data: Parquet file not found for ticker {Ticker}", symbol);
@@ -1365,6 +1420,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 else
                 {
                     var source = ResolveExistingMetadataSourcePath(canonical, finalPath);
+                    await EnsureSupportedMetadataVersionForOverwriteAsync(connection, source);
                     var unknown = source is null ? Array.Empty<string>() : await ReadSourceColumnsAsync(connection, source, true);
                     command.CommandText = BuildMetadataCopySql(duckDbPath, source, unknown);
                     BindFullMetadataRow(command, meta);
@@ -2044,6 +2100,29 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         return true;
     }
 
+    private StorageAuthorityDetection DetectAuthority()
+    {
+        if (_brokerOptions is null && _authorityDetector is null && _storageBrokerClient is null)
+        {
+            return new StorageAuthorityDetection(StorageAuthorityMode.Unmigrated, false, null, null);
+        }
+
+        string fullDaily = Path.GetFullPath(_baseDataPath);
+        string dataRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fullDaily)) ?? fullDaily;
+        StorageAuthorityDetector detector = _authorityDetector ?? new StorageAuthorityDetector();
+        return detector.Detect(dataRoot, _brokerOptions ?? new StorageBrokerOptions(), _dataStorageState);
+    }
+
+    public async Task<StorageBrokerSnapshotInfo?> GetBrokerSnapshotInfoAsync(CancellationToken cancellationToken = default)
+    {
+        if (DetectAuthority().Mode == StorageAuthorityMode.Unmigrated || _storageBrokerClient is null)
+        {
+            return null;
+        }
+
+        return await _storageBrokerClient.GetSnapshotInfoAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     internal static string? ResolveFilePath(string basePath, string symbol) =>
         ResolveFilePathCore(basePath, symbol, ".parquet");
 
@@ -2175,6 +2254,45 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         }
 
         return unknown;
+    }
+
+    private static async Task EnsureSupportedMetadataVersionForOverwriteAsync(IDbConnection connection, string? existingSourcePath)
+    {
+        if (string.IsNullOrEmpty(existingSourcePath))
+        {
+            return;
+        }
+
+        IReadOnlyList<string> cols = await ReadSourceColumnsAsync(connection, existingSourcePath, false).ConfigureAwait(false);
+        if (!cols.Any(c => string.Equals(c, ColMetadataVersion, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT {FormatDuckDbIdentifier(ColMetadataVersion)} FROM read_parquet('{FormatDuckDbPath(existingSourcePath)}') LIMIT 1";
+        object? raw = cmd is DbCommand dbCmd
+            ? await dbCmd.ExecuteScalarAsync().ConfigureAwait(false)
+            : cmd.ExecuteScalar();
+        if (raw is null || raw == DBNull.Value)
+        {
+            return;
+        }
+
+        long version;
+        try
+        {
+            version = Convert.ToInt64(raw, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException("Existing metadata_version is invalid; refusing write.", ex);
+        }
+
+        if (version is not (1L or 2L))
+        {
+            throw new InvalidDataException($"Unsupported metadata_version '{version}'; refusing write.");
+        }
     }
 
     /// <summary>

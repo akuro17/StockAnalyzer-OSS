@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using StockAnalyzer.Core.Common;
 
 namespace StockAnalyzer.Core.Services;
@@ -449,7 +451,41 @@ public class UserStrategyMetadataRepository
 
     private readonly ConcurrentDictionary<string, List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>> _signalBundlesCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentDictionary<string, object> _signalBundlesSaveGates = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>One edit of a ticker's bundles: the list the cache holds, its revision and (new awaited path only) the bytes snapshotted when it was made.</summary>
+    private sealed record SignalBundlesVersion(long Revision, List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> List, byte[]? Payload);
+
+    private readonly ConcurrentDictionary<string, SignalBundlesVersion> _signalBundleVersions = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Newest revision per ticker whose bytes were published to disk. A cache update or a scheduled write never sets it.</summary>
+    private readonly ConcurrentDictionary<string, long> _signalBundlesCommitted = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly object _signalBundleVersionLock = new();
+    private long _signalBundleRevision;
+
+    /// <summary>Sink of the redacted diagnostics of the awaited save, wired once at startup like <see cref="MarketDataProvider"/>; null (tests) logs nothing.</summary>
+    public static ILogger? Logger { get; set; }
+
+    private static readonly Action<ILogger, string, string, int, Exception?> LogSignalBundlesSaveFailed = LoggerMessage.Define<string, string, int>(
+        LogLevel.Warning,
+        new EventId(4101, "SignalBundlesSaveFailed"),
+        "Signal bundles save failed. Stage={Stage} Reason={Reason} Attempts={Attempts}");
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>Publishes a new edit (cache + version) atomically and returns its revision.</summary>
+    private SignalBundlesVersion RegisterSignalBundles(string key, List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> list, byte[]? payload)
+    {
+        lock (_signalBundleVersionLock)
+        {
+            var version = new SignalBundlesVersion(++_signalBundleRevision, list, payload);
+            _signalBundlesCache[key] = list;
+            _signalBundleVersions[key] = version;
+            return version;
+        }
+    }
+
+    private void MarkSignalBundlesCommitted(string key, long revision)
+        => _signalBundlesCommitted.AddOrUpdate(key, revision, (_, current) => Math.Max(current, revision));
 
     public List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> GetSignalBundles(string ticker)
     {
@@ -531,7 +567,7 @@ public class UserStrategyMetadataRepository
     {
         if (!TryNormalizePlainStrategyKey(ticker, out var key, out var fileStem)) return;
         var list = bundles?.ToList() ?? new List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>();
-        _signalBundlesCache[key] = list;
+        RegisterSignalBundles(key, list, payload: null);
 
         // The target is fixed on the caller's thread so a later change of SignalBundlesDirectory cannot redirect a queued save.
         string path = Path.Combine(ResolveSignalBundlesDirectory(), $"{fileStem}.signals.json");
@@ -541,10 +577,12 @@ public class UserStrategyMetadataRepository
             {
                 // Saves of one file run one at a time (they share one temporary file) and each writes the newest bundles of the
                 // ticker, so quick repeated saves can neither fail on the shared temporary file nor end with an older list.
-                lock (_signalBundlesSaveGates.GetOrAdd(path, _ => new object()))
+                // The same per-path gate serializes the awaited SaveSignalBundlesAsync, so both entry points keep one order per file.
+                using (SerializedPathGate.AcquireAsync(path).AsTask().GetAwaiter().GetResult())
                 {
-                    var newest = _signalBundlesCache.TryGetValue(key, out var current) ? current : list;
-                    AtomicJsonFile.Save(path, newest, SignalBundlesJsonOptions, preserveBackup: true);
+                    var newest = _signalBundleVersions.TryGetValue(key, out var current) ? current : null;
+                    AtomicJsonFile.Save(path, newest?.List ?? list, SignalBundlesJsonOptions, preserveBackup: true);
+                    if (newest != null) MarkSignalBundlesCommitted(key, newest.Revision);
                 }
             }
             catch (Exception ex)
@@ -553,4 +591,55 @@ public class UserStrategyMetadataRepository
             }
         });
     }
+
+    /// <summary>
+    /// Awaited counterpart of <see cref="SaveSignalBundles"/> for the editor: snapshots <paramref name="bundles"/> once (ordered), updates the
+    /// cache like the legacy entry point, then returns only after the bytes were published to disk. The returned revision is the newest
+    /// revision that is on disk (it can be newer than this call's own edit when a later edit was saved while this one waited); a caller
+    /// clears its dirty state only when that is the revision of its own latest edit. Returns 0 (nothing to persist) for a ticker that cannot
+    /// be stored, as the legacy entry point does. The legacy <see cref="SaveSignalBundles"/> is unchanged apart from sharing the per-file gate.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="bundles"/> or one of its elements is null (nothing is changed).</exception>
+    /// <exception cref="SignalBundlesSaveException">The edit stays in the cache but is not on disk; no path or content in the message.</exception>
+    /// <exception cref="OperationCanceledException">Cancelled before the commit; a commit that already happened is reported as published.</exception>
+    public async Task<long> SaveSignalBundlesAsync(string ticker, IReadOnlyList<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> bundles, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(bundles);
+        var list = new List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition>(bundles.Count);
+        foreach (var bundle in bundles)
+        {
+            ArgumentNullException.ThrowIfNull(bundle, nameof(bundles));
+            list.Add(bundle);
+        }
+
+        if (!TryNormalizePlainStrategyKey(ticker, out var key, out var fileStem)) return 0;
+        ct.ThrowIfCancellationRequested();
+
+        string path = Path.Combine(ResolveSignalBundlesDirectory(), $"{fileStem}.signals.json");
+        var mine = RegisterSignalBundles(key, list, SerializeSignalBundles(list));
+
+        using (await SerializedPathGate.AcquireAsync(path, ct).ConfigureAwait(false))
+        {
+            var newest = _signalBundleVersions.TryGetValue(key, out var current) ? current : mine;
+            if (_signalBundlesCommitted.TryGetValue(key, out long committed) && committed >= newest.Revision) return newest.Revision;
+
+            try
+            {
+                await StrictAtomicFile.WriteAllBytesAsync(path, newest.Payload ?? SerializeSignalBundles(newest.List), new StrictWriteOptions(), ct).ConfigureAwait(false);
+            }
+            catch (StrictWriteException ex)
+            {
+                var failure = SignalBundlesSaveException.Map(ex.Failure);
+                if (Logger is { } logger) LogSignalBundlesSaveFailed(logger, "Commit", failure.ToString(), ex.Attempts, null);
+                throw new SignalBundlesSaveException(failure, mine.Revision, ex.Attempts, ex);
+            }
+
+            MarkSignalBundlesCommitted(key, newest.Revision);
+            return newest.Revision;
+        }
+    }
+
+    /// <summary>Invariant, UTF-8 without BOM, LF line breaks: byte-identical under every culture.</summary>
+    private static byte[] SerializeSignalBundles(List<StockAnalyzer.Core.Models.Screener.BundledSignalCondition> list)
+        => Utf8NoBom.GetBytes(JsonSerializer.Serialize(list, SignalBundlesJsonOptions).Replace("\r\n", "\n", StringComparison.Ordinal));
 }

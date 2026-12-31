@@ -249,6 +249,32 @@ public sealed class UserPortfolioRepositoryAtomicSaveTests : IDisposable
         Assert.Empty(LeftoverFiles());
     }
 
+    [Fact]
+    public async Task SaveValidatedBatch_WhenProductOrRowOverflows_ExposesDecimalOverflowAndPreservesOldData()
+    {
+        using var repository = new UserPortfolioRepository(_customPath);
+        await repository.SavePortfolioAsync(StateA());
+        var before = FileNames.ToDictionary(f => f, f => File.ReadAllBytes(PathOf(f)));
+
+        var overflowingNotional = new Portfolio(
+            1000m,
+            new Dictionary<string, Position> { ["OVER"] = new("OVER", 1000000000m, 1000000000m) });
+
+        var ex = await Assert.ThrowsAsync<NumericInterchangeException>(() =>
+            NumericInterchangeBoundary.SavePortfolioValidatedAsync(
+                repository,
+                overflowingNotional,
+                validatePositionNotionalProduct: true).AsTask());
+        Assert.Equal(NumericInterchangeBoundary.DecimalOverflowErrorCode, ex.ErrorCode);
+
+        foreach (string name in FileNames)
+        {
+            Assert.Equal(before[name], File.ReadAllBytes(PathOf(name)));
+        }
+        AssertIsStateA(await repository.LoadPortfolioAsync());
+        Assert.Empty(LeftoverFiles());
+    }
+
     [Theory]
     [InlineData("positions.parquet")]
     [InlineData("transactions.parquet")]

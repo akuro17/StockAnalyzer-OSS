@@ -34,6 +34,12 @@ public class PythonIpcSettings
 /// </summary>
 public static class PythonIpcLimits
 {
+    public const int ProtocolVersion = 1;
+    public const int MaxUnixSocketPathBytes = 103;
+    public const int ParentPollIntervalMs = 500;
+    public const int OrphanShutdownGraceMs = 3000;
+    public const int OrphanExitCode = 71;
+
     public const int MinWindowSize = 4;
     public const int MaxWindowSize = 4096;
     public const int MinTopK = 1;

@@ -14,6 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\StockAnalyzer.Core\StockAnalyzer.Core.csproj" />
+    <ProjectReference Include="..\..\StockAnalyzer.StorageBroker\StockAnalyzer.StorageBroker.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\TestDataIsolationBootstrap.cs" Link="TestDataIsolationBootstrap.cs" />

@@ -64,6 +64,8 @@ public sealed class ReferenceManualJsonParityTests
         string json = blocks.Last();
         using var parsed = JsonDocument.Parse(json);
         Assert.NotNull(parsed.RootElement);
+        Assert.Equal(StockAnalyzer.Core.Models.Settings.CrossTickerAlignmentSettings.DefaultMaxGapBars,
+            parsed.RootElement.GetProperty("CrossTickerAlignment").GetProperty("MaxGapBars").GetInt32());
         Assert.True(parsed.RootElement.TryGetProperty("PredictionMonitoring", out var pm));
         Assert.True(pm.TryGetProperty("AttestedSources", out var sources));
         Assert.Equal(JsonValueKind.Array, sources.ValueKind);

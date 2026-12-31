@@ -491,8 +491,17 @@
             </TabItem>
 
             <TabItem Header="{l:Localize Dialog_ExportChartImage_Tab_Batch}">
-                <ScrollViewer DataContext="{Binding BatchExport}"
-                              x:DataType="vm:ChartBatchExportViewModel"
+                <Grid DataContext="{Binding BatchExport}" x:DataType="vm:ChartBatchExportViewModel" RowDefinitions="*,*"
+                      Classes="batchResultLayout" Classes.withRows="{Binding HasExceptionRows}">
+                <Grid.Styles>
+                    <Style Selector="ScrollViewer.exportOptions">
+                        <Setter Property="Grid.RowSpan" Value="2"/>
+                    </Style>
+                    <Style Selector="Grid.batchResultLayout.withRows > ScrollViewer.exportOptions">
+                        <Setter Property="Grid.RowSpan" Value="1"/>
+                    </Style>
+                </Grid.Styles>
+                <ScrollViewer Grid.Row="0"
                               Classes="exportOptions" Theme="{StaticResource SidebarScrollViewerTheme}"
                               AllowAutoHide="False" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
@@ -744,6 +753,15 @@
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
+                <Grid Grid.Row="1" RowDefinitions="Auto,*" IsVisible="{Binding HasExceptionRows}" Margin="4,0,4,8">
+                    <TextBlock Text="{l:Localize Dialog_ExportChartImage_Batch_ExceptionHeading}"/>
+                    <ListBox Grid.Row="1" ItemsSource="{Binding ExceptionRows}" Name="BatchExceptionList">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                    </ListBox>
+                </Grid>
+                </Grid>
             </TabItem>
         </TabControl>
 

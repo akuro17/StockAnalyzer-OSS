@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Threading;
+using StockAnalyzer.Avalonia.Services.Drawing;
 using SkiaSharp;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Core.Drawing.Values;
@@ -62,7 +65,58 @@ public static class DrawingThemeContext
     public static int ControlPointHideTimeoutMs { get; private set; } = StockAnalyzer.Core.Models.Settings.ChartSettingsConstants.DefaultControlPointHideTimeoutSeconds * 1000;
     public static StockAnalyzer.Core.Models.DrawingToolContinuationMode DrawingToolContinuationMode { get; private set; } = StockAnalyzer.Core.Models.DrawingToolContinuationMode.ReturnToPointer;
     public static StockAnalyzer.Core.Models.DrawingLinkMode DrawingLinkMode { get; private set; } = StockAnalyzer.Core.Models.DrawingLinkMode.SnapToParentAnchorPoint;
-    public static StockAnalyzer.Avalonia.Services.Drawing.IIconDrawingService? IconDrawingService { get; set; }
+    private static readonly object IconServiceLock = new();
+    private static readonly List<WeakReference<IconObject>> PendingIcons = new();
+    private static IIconDrawingService? _iconDrawingService;
+
+    public static IIconDrawingService? IconDrawingService
+    {
+        get => Volatile.Read(ref _iconDrawingService);
+        set
+        {
+            WeakReference<IconObject>[] pending;
+            lock (IconServiceLock)
+            {
+                Volatile.Write(ref _iconDrawingService, value);
+                if (value == null) return;
+                pending = PendingIcons.ToArray();
+                PendingIcons.Clear();
+            }
+            // Never decode or invoke object code while holding the context lock.
+            foreach (var weak in pending)
+                if (weak.TryGetTarget(out var icon)) icon.PrepareWaitingBitmap();
+        }
+    }
+
+    internal static IIconDrawingService? GetIconServiceOrWait(IconObject icon)
+    {
+        lock (IconServiceLock)
+        {
+            if (_iconDrawingService != null) return _iconDrawingService;
+            bool present = false;
+            for (int i = PendingIcons.Count - 1; i >= 0; i--)
+            {
+                if (!PendingIcons[i].TryGetTarget(out var target) || !target.IsAwaitingIconService)
+                    PendingIcons.RemoveAt(i);
+                else if (ReferenceEquals(target, icon)) present = true;
+            }
+            if (!present && icon.IsAwaitingIconService) PendingIcons.Add(new(icon));
+            return null;
+        }
+    }
+
+    internal static void RemoveResolvedIconWaiter(IconObject icon)
+    {
+        lock (IconServiceLock)
+        {
+            for (int i = PendingIcons.Count - 1; i >= 0; i--)
+            {
+                if (!PendingIcons[i].TryGetTarget(out var target) ||
+                    (ReferenceEquals(target, icon) && !target.IsAwaitingIconService))
+                    PendingIcons.RemoveAt(i);
+            }
+        }
+    }
 
     private static bool _initialized;
 

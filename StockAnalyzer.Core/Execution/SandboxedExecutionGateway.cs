@@ -45,6 +45,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     private readonly TrainingJobRegistry _jobs = new();
     private readonly ITrainingLimitSource? _limitSource;
     private readonly Func<bool> _trainerScriptAvailable;
+    private readonly IExecutionAdmissionGate? _admissionGate;
     private bool _disposed;
 
     /// <param name="marketData">The configured market-data folders the reinforcement-learning runs read from; null leaves reinforcement learning out.</param>
@@ -60,10 +61,11 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         IModelGenerationRegistry? modelRegistry = null,
         RlPortfolioSettings? portfolioSettings = null,
         ITrainingLimitSource? limitSource = null,
-        IOhlcQuarantineStore? quarantineStore = null)
+        IOhlcQuarantineStore? quarantineStore = null,
+        IExecutionAdmissionGate? admissionGate = null)
         : this(orchestrator, resolver, settings, logger, EphemeralSandbox.Root, TimeSpan.FromSeconds(ExecutionLimits.CancelGraceSeconds),
-            SourceFoldersOf(marketData, out var folders) ? new EphemeralRlRunner(folders, resourceSettings: limitSource?.ResourceSettings, quarantineStore: quarantineStore) : null, policy, modelRegistry,
-            new EphemeralPortfolioRlRunner(portfolioSettings, folders, quarantineStore: quarantineStore), limitSource)
+            SourceFoldersOf(marketData, out var folders) ? new EphemeralRlRunner(folders, resourceSettings: limitSource?.ResourceSettings, quarantineStore: quarantineStore, admissionGate: admissionGate) : null, policy, modelRegistry,
+            new EphemeralPortfolioRlRunner(portfolioSettings, folders, quarantineStore: quarantineStore, admissionGate: admissionGate), limitSource, admissionGate: admissionGate)
     {
     }
 
@@ -90,7 +92,8 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         IModelGenerationRegistry? modelRegistry = null,
         IEphemeralPortfolioRlRunner? portfolioRunner = null,
         ITrainingLimitSource? limitSource = null,
-        Func<bool>? trainerScriptAvailable = null)
+        Func<bool>? trainerScriptAvailable = null,
+        IExecutionAdmissionGate? admissionGate = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(resolver);
@@ -104,9 +107,10 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         _store = new EphemeralArtifactStore(sandboxRoot, settings, _logger);
         _policy = policy ?? EphemeralExecutionPolicy.McpFixed;
         _modelRegistry = modelRegistry ?? new ReadOnlyModelGenerationRegistry();
-        _portfolioRunner = portfolioRunner ?? new EphemeralPortfolioRlRunner();
+        _portfolioRunner = portfolioRunner ?? new EphemeralPortfolioRlRunner(admissionGate: admissionGate);
         _limitSource = limitSource;
         _trainerScriptAvailable = trainerScriptAvailable ?? IsTrainerScriptInstalled;
+        _admissionGate = admissionGate;
         int cleaned = _store.CleanOrphanSessions(DateTime.UtcNow);
         _logger.LogInformation("Sandboxed execution enabled; {Cleaned} abandoned session(s) removed.", cleaned);
     }
@@ -130,6 +134,11 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         {
             throw new TrainingScriptsMissingException();
         }
+
+        // Scripted/mock orchestrators in tests do not invoke TrainingOrchestrator's internal gate check; verify before creating any folder.
+        using ExecutionAdmissionLease? mockPreflightLease = _admissionGate is not null && _orchestrator is not TrainingOrchestrator
+            ? _admissionGate.AdmitSubprocess(ExecutionOperationKind.SupervisedTraining, firstJobId)
+            : null;
 
         RequireJobPathsFit(firstJobId, ExecutionLimits.SupervisedLongestRelativePathChars);
         _store.EnsureSession();
@@ -165,6 +174,13 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
         }
 
         Task<TrainingRunResult> training = _orchestrator.StartTrainingAsync(config, new InlineProgress(update => OnProgress(job, update)), job.Cancellation.Token);
+        if (training.IsFaulted && training.Exception!.GetBaseException() is ExecutionAdmissionDeniedException denial)
+        {
+            _jobs.Forget(job);
+            _store.TryDeleteJobDirectory(jobId);
+            throw denial;
+        }
+
         if (training.IsFaulted && training.Exception!.GetBaseException() is TrainingJobBusyException or ArgumentException or InvalidOperationException or FileNotFoundException)
         {
             // The orchestrator refused before it started anything (its own rules, the job gate, no interpreter): no job exists.
@@ -436,6 +452,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
 
     public ArtifactLease LeaseArtifact(string artifactId)
     {
+        _admissionGate?.AdmitInProcess(ExecutionOperationKind.OnnxPrediction, $"onnx-artifact:{artifactId}");
         EphemeralArtifact artifact;
         IDisposable lease;
         lock (_jobs.Gate)
@@ -457,6 +474,7 @@ public sealed class SandboxedExecutionGateway : ISandboxedExecutionGateway, IDis
     public ArtifactLease LeaseRegisteredModel(string modelId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
+        _admissionGate?.AdmitInProcess(ExecutionOperationKind.OnnxPrediction, $"onnx-model:{modelId}");
         ModelGenerationLease? lease;
         if (string.Equals(modelId, "active", StringComparison.OrdinalIgnoreCase))
         {

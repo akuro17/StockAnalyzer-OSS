@@ -211,5 +211,36 @@ namespace StockAnalyzer.Tests.Services
 
             Assert.Equal(1, saveCount);
         }
+
+        [Fact]
+        public async Task QueuedForceSave_RejectedAtCommitAdmission_WhenLockEngagedWhileWaitingOnGate()
+        {
+            var store = ReadyStore();
+            var scheduler = new LayoutSaveScheduler(store, null, 50);
+            var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int saveCount = 0;
+
+            scheduler.RegisterSaveAction(async () =>
+            {
+                int call = Interlocked.Increment(ref saveCount);
+                if (call == 1)
+                {
+                    enteredFirst.TrySetResult();
+                    await releaseFirst.Task;
+                }
+            });
+
+            Task first = scheduler.ForceSaveImmediateAsync();
+            await enteredFirst.Task;
+
+            Task queued = scheduler.ForceSaveImmediateAsync();
+            store.EngageAutoSaveLock(LockIssue());
+            releaseFirst.SetResult();
+
+            await Task.WhenAll(first, queued);
+
+            Assert.Equal(1, saveCount);
+        }
     }
 }

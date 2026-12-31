@@ -2,6 +2,7 @@
 using System.IO;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
@@ -25,6 +26,9 @@ public sealed class ExportChartImagesToolTests : IDisposable
     private readonly ReadOnlyDataTreeFixture _fixture = ReadOnlyDataTreeFixture.Create(StoredDays, "msft", "7203.T");
     private readonly string _exportRoot = TestDataIsolationBootstrap.NewTempDirectory("McpExportToolTests");
     private readonly List<McpServerRuntime> _runtimes = new();
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public ExportChartImagesToolTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
 
     public void Dispose()
     {
@@ -70,6 +74,386 @@ public sealed class ExportChartImagesToolTests : IDisposable
         _runtimes.Add(runtime);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         return runtime.Dispatcher;
+    }
+
+    [Fact]
+    public async Task HostEnvelopeBudget_AtomicallyOmitsAllOutstandingTargetsAfterRealWorkerAbort()
+    {
+        string folder = Path.Combine(_exportRoot, "budget");
+        Directory.CreateDirectory(Path.Combine(folder, "MSFT_D1.png"));
+        string[] symbols = new[] { "MSFT" }.Concat(Enumerable.Range(1, 700).Select(i => $"MISS{i:D3}")).ToArray();
+        string args = JsonSerializer.Serialize(new { symbols, timeFrames = new[] { "D1" }, style = "UserSettings", preset = "Sparkline",
+            width = 160, height = 100, barCount = 30, allowUnregistered = true, exportSubdir = "budget", manifestMode = "Merge" });
+        var dispatcher = await StartAsync(limitOverrides: [("MaxChartExportParallelism", "1")]);
+        using var original = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", args))!;
+        Assert.False(McpTestSupport.IsError(original), McpTestSupport.Structured(original).ToString());
+        var body = McpTestSupport.Structured(original);
+        Assert.True(body.GetProperty("aborted").GetBoolean());
+        Assert.Equal(700, body.GetProperty("unprocessedTargets").GetArrayLength());
+        int bodySize = System.Text.Encoding.UTF8.GetByteCount(body.GetRawText());
+        int limit = bodySize + 128; // Raw payload fits; its text + structured transport envelope does not.
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(original.RootElement.GetProperty("result").GetRawText()) > limit);
+        var limited = await StartAsync(limitOverrides: [("MaxChartExportParallelism", "1"),
+            ("MaxResponseBytes", limit.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+        using var result = (await McpTestSupport.CallAsync(limited, "sa_export_chart_images", args))!;
+        Assert.False(McpTestSupport.IsError(result), McpTestSupport.Structured(result).ToString());
+        var projected = McpTestSupport.Structured(result);
+        Assert.Equal(700, projected.GetProperty("unprocessedCount").GetInt32());
+        Assert.True(projected.GetProperty("unprocessedTargetsTruncated").GetBoolean());
+        Assert.False(projected.TryGetProperty("unprocessedTargets", out _));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(result.RootElement.GetProperty("result").GetRawText()) <= limit);
+        string manifest = Path.Combine(_exportRoot, projected.GetProperty("manifestRelativeKey").GetString()!);
+        using var evidence = JsonDocument.Parse(await File.ReadAllBytesAsync(manifest));
+        Assert.Equal(701, evidence.RootElement.GetProperty("lastRunExceptions").GetArrayLength());
+    }
+
+    [Fact]
+    public void Retry1_InternalResultKeepsLegacyConstructorAndDeconstruct()
+    {
+        var t = typeof(StockAnalyzer.McpServer.Tools.ChartExportBatchResult);
+        Assert.Contains(t.GetConstructors(), c => c.GetParameters().Length == 15 &&
+            c.GetParameters()[14].Name == "TypedImages");
+        Assert.Contains(t.GetMethods(), m => m.Name == "Deconstruct" && m.GetParameters().Length == 15);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry1_ComparisonUsesFrozenLiteralSnapshot(bool quarantined)
+    {
+        using var scope = StockAnalyzer.Core.Services.SymbolLookupSnapshotScope.Enter(null);
+        using var budget = new StockAnalyzer.Core.Services.ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var writer = new FileChartExportWriteGateway(_exportRoot);
+        async Task<ChartBatchExportResult> Run(ChangingComparisonGateway gateway)
+        {
+            // Match the production engine lifetime for each directly invoked adapter.
+            using var lookup = StockAnalyzer.Core.Services.SymbolLookupSnapshotScope.Enter(StockAnalyzer.Core.Services.SymbolLookupSnapshotScope.Current);
+            var adapterType = typeof(ChartExportBatchEngine).GetNestedType("McpSymbolResolverAdapter", System.Reflection.BindingFlags.NonPublic)!;
+            var adapter = Assert.IsAssignableFrom<IChartBatchSymbolResolver>(Activator.CreateInstance(adapterType, new SymbolResolver(gateway)));
+            var service = new ChartBatchExportService(gateway, writer, budget, new CountingChartAppearanceSource(), symbolResolver: adapter);
+            return await service.ExecuteAsync(new ChartBatchExportRequest
+            {
+                ComparisonSeries = [new("ABC-DEF", ChartType.Candlestick), new("MSFT", ChartType.Line)],
+                TimeFrames = [TimeFrame.D1], BarCount = 30, LookbackBars = 30, Width = 640, Height = 480,
+                IsUserSettings = true, ConflictPolicy = ChartBatchConflictPolicy.Overwrite, ManifestMode = ChartExportManifestMode.Merge,
+            });
+        }
+        string? previousKey = null;
+        byte[]? previousPng = null;
+        DateTime previousTime = default;
+        if (quarantined)
+        {
+            var seed = await Run(new ChangingComparisonGateway(false));
+            Assert.Equal(1, seed.Succeeded);
+            previousKey = Assert.Single((await writer.ReadManifestSnapshotAsync(null)).Document!.Entries).RelativeKey;
+            string path = Path.Combine(_exportRoot, previousKey);
+            previousPng = await File.ReadAllBytesAsync(path);
+            previousTime = File.GetLastWriteTimeUtc(path);
+        }
+        var gateway = new ChangingComparisonGateway(quarantined);
+        var result = await Run(gateway);
+        Assert.Equal(1, gateway.Lookups);
+        Assert.Contains("ABC-DEF", gateway.Requested);
+        Assert.DoesNotContain("ABC - DEF", gateway.Requested);
+        Assert.Equal(quarantined ? (0, 1, false) : (1, 0, false), (result.Succeeded, result.Failed, result.Aborted));
+        var doc = (await writer.ReadManifestSnapshotAsync(null)).Document!;
+        string key = Assert.Single(doc.Entries).RelativeKey;
+        Assert.StartsWith("ABC-DEF_cmp_", key);
+        if (quarantined)
+        {
+            Assert.Equal(previousKey, key);
+            var failure = Assert.Single(doc.LastRunExceptions!);
+            Assert.Equal(key, failure.RelativeKey);
+            Assert.Equal("QuarantinedInvalidOhlc", failure.ReasonCode);
+            string path = Assert.Single(Directory.GetFiles(_exportRoot, "*.png"));
+            Assert.Equal(key, Path.GetFileName(path));
+            Assert.Equal(previousPng, await File.ReadAllBytesAsync(path));
+            Assert.Equal(previousTime, File.GetLastWriteTimeUtc(path));
+        }
+        else
+            Assert.Equal(key, Path.GetFileName(Assert.Single(Directory.GetFiles(_exportRoot, "*.png"))));
+        _output.WriteLine($"comparison key={key}, historical key={previousKey}, lookups={gateway.Lookups}, quarantined={quarantined}");
+    }
+
+    [Fact]
+    public async Task Retry1_UnsavedAbortReturnsCompleteRowsOrExplicitlyTruncatedAtHostBudget()
+    {
+        string[] stored = Enumerable.Range(0, 22).Select(i => $"F{i:D3}").ToArray();
+        using var tree = ReadOnlyDataTreeFixture.Create(StoredDays, stored);
+        string[] all = stored.Concat(Enumerable.Range(0, 700).Select(i => $"M{i:D3}")).ToArray();
+        string args = JsonSerializer.Serialize(new { symbols = all, timeFrames = new[] { "D1" }, style = "UserSettings", preset = "Sparkline",
+            width = 160, height = 100, barCount = 30, allowUnregistered = true, overwrite = true, manifestMode = "Merge" });
+        async Task<JsonDocument> Run(int maxBytes)
+        {
+            var values = McpTestSupport.DataTreeConfiguration(tree);
+            values["AiIntegration:MaxChartExportParallelism"] = "1";
+            values["AiIntegration:MaxResponseBytes"] = maxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var writer = new AbortWithoutManifestWriter(new FileChartExportWriteGateway(_exportRoot, maxManifestBytes: 200));
+            var runtime = McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(values).Build(),
+                new LogSink(new StringWriter(), quiet: true), enableChartExport: true, chartExportWriteGateway: writer);
+            _runtimes.Add(runtime);
+            await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+            return (await McpTestSupport.CallAsync(runtime.Dispatcher, "sa_export_chart_images", args))!;
+        }
+        using var full = await Run(4 * 1024 * 1024);
+        Assert.False(McpTestSupport.IsError(full), McpTestSupport.Structured(full).ToString());
+        var body = McpTestSupport.Structured(full);
+        Assert.True(body.GetProperty("aborted").GetBoolean());
+        Assert.Equal(21, body.GetProperty("failed").GetInt32());
+        Assert.Equal(701, body.GetProperty("unprocessedCount").GetInt32());
+        Assert.Equal(20, body.GetProperty("failures").GetArrayLength());
+        Assert.False(body.TryGetProperty("manifestRelativeKey", out _));
+        var rows = body.GetProperty("batchEvidence").GetProperty("lastRunExceptions").EnumerateArray().ToArray();
+        Assert.Equal(all, rows.Select(r => r.GetProperty("symbol").GetString()));
+        Assert.Equal(Enumerable.Range(0, all.Length), rows.Select(r => r.GetProperty("unitIndex").GetInt32()));
+        Assert.All(rows.Take(21), r => Assert.Equal("failed", r.GetProperty("status").GetString()));
+        Assert.All(rows.Skip(21), r => Assert.Equal("unprocessed", r.GetProperty("status").GetString()));
+        static int EnvelopeBytes(JsonDocument reply) =>
+            System.Text.Encoding.UTF8.GetByteCount(reply.RootElement.GetProperty("result").GetRawText());
+        int rawBytes = System.Text.Encoding.UTF8.GetByteCount(body.GetRawText());
+        int firstBudget = EnvelopeBytes(full) - 1;
+        Assert.True(firstBudget > rawBytes);
+        using var first = await Run(firstBudget);
+        Assert.False(McpTestSupport.IsError(first));
+        var firstBody = McpTestSupport.Structured(first);
+        Assert.True(firstBody.GetProperty("unprocessedTargetsTruncated").GetBoolean());
+        Assert.Equal(body.GetProperty("batchEvidence").GetRawText(), firstBody.GetProperty("batchEvidence").GetRawText());
+        Assert.True(EnvelopeBytes(first) <= firstBudget);
+
+        int secondBudget = EnvelopeBytes(first) - 1;
+        Assert.True(secondBudget > rawBytes);
+        using var second = await Run(secondBudget);
+        Assert.False(McpTestSupport.IsError(second));
+        var secondBody = McpTestSupport.Structured(second);
+        Assert.True(secondBody.GetProperty("batchEvidence").GetProperty("lastRunExceptionsTruncated").GetBoolean());
+        Assert.True(secondBody.GetProperty("unprocessedTargetsTruncated").GetBoolean());
+        Assert.True(EnvelopeBytes(second) <= secondBudget);
+
+        using var low = await Run(65536);
+        Assert.False(McpTestSupport.IsError(low));
+        body = McpTestSupport.Structured(low);
+        var evidence = body.GetProperty("batchEvidence");
+        Assert.True(evidence.GetProperty("manifestEvidenceMissing").GetBoolean());
+        Assert.True(evidence.GetProperty("lastRunExceptionsTruncated").GetBoolean());
+        Assert.False(evidence.TryGetProperty("lastRunExceptions", out _));
+        Assert.True(body.GetProperty("unprocessedTargetsTruncated").GetBoolean());
+        Assert.False(body.TryGetProperty("manifestRelativeKey", out _));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(low.RootElement.GetProperty("result").GetRawText()) <= 65536);
+        _output.WriteLine($"rows={rows.Length} raw={rawBytes} full={EnvelopeBytes(full)} firstBudget={firstBudget} first={EnvelopeBytes(first)} secondBudget={secondBudget} second={EnvelopeBytes(second)} lowBudget=65536 low={EnvelopeBytes(low)}");
+    }
+
+    [Theory]
+    [InlineData(false, "ABC-DEF", "ABC", "DEF")]
+    [InlineData(true, "ABC-DEF", "ABC", "DEF")]
+    [InlineData(false, "7203-7267", "7203", "7267")]
+    [InlineData(true, "7203-7267", "7203", "7267")]
+    public async Task Retry2_RealGatewayKeepsLiteralThroughReadMetadataAndQuarantine(bool historical, string literal, string left, string right)
+    {
+        using var tree = ReadOnlyDataTreeFixture.Create(StoredDays, literal, left, right, "MSFT");
+        Assert.Equal(literal == "7203-7267", StockAnalyzer.Core.Services.SymbolLookupSnapshot.IsAmbiguousHyphenatedCandidate(literal));
+        Assert.Equal(literal == "7203-7267", new StockAnalyzer.Core.Services.SymbolLookupSnapshot([left, right, "MSFT"]).Classify(literal).IsSynthetic);
+        var dates = Enumerable.Range(0, StoredDays).ToArray();
+        StockAnalyzer.Core.Tests.TestHelpers.ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(tree.DailyDirectory, literal, dates.Select(i => 200m + i).ToArray());
+        StockAnalyzer.Core.Tests.TestHelpers.ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(tree.DailyDirectory, TickerSymbol.Canonicalize(left), dates.Select(i => 100m + i / 2m).ToArray());
+        StockAnalyzer.Core.Tests.TestHelpers.ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(tree.DailyDirectory, TickerSymbol.Canonicalize(right), dates.Select(i => 20m + i / 4m).ToArray());
+        await tree.SeedMetadataAsync(literal, StockAnalyzer.Core.Models.Portfolio.TickerMetadata.Unknown with { ShortName = "Registered literal only", Currency = "USD" });
+        await tree.SeedMetadataAsync("MSFT", StockAnalyzer.Core.Models.Portfolio.TickerMetadata.Unknown with { ShortName = "MSFT", Currency = "USD" });
+
+        var runtime = McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(tree)).Build(),
+            new LogSink(new StringWriter(), quiet: true));
+        _runtimes.Add(runtime);
+        var services = (IServiceProvider)typeof(McpServerRuntime).GetField("_services", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(runtime)!;
+        var catalogProvider = new StockAnalyzer.Core.Services.ScreenerCatalogProvider();
+        var factory = services.GetRequiredService<StockAnalyzer.Core.Models.Indicators.IIndicatorFactory>();
+        var writer = new FileChartExportWriteGateway(_exportRoot);
+        using var budget = new StockAnalyzer.Core.Services.ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        string args = historical
+            ? """{"comparisonSeries":[{"symbol":"ABC-DEF","chartType":"Candlestick"},{"symbol":"MSFT","chartType":"Line"}],"style":"UserSettings","timeFrames":["D1"],"barCount":30,"width":640,"height":480,"endDate":"2024-05-15","manifestMode":"Merge","overwrite":true,"includeHeader":true}"""
+            : """{"comparisonSeries":[{"symbol":"ABC-DEF","chartType":"Candlestick"},{"symbol":"MSFT","chartType":"Line"}],"style":"UserSettings","timeFrames":["D1"],"barCount":30,"width":640,"height":480,"manifestMode":"Merge","overwrite":true,"includeHeader":true}""";
+        using var arguments = JsonDocument.Parse(args.Replace("ABC-DEF", literal, StringComparison.Ordinal));
+        async Task<(JsonDocument Result, ChangingMarketSource Source, TrackingQuarantine Store)> Run(bool quarantined)
+        {
+            await File.WriteAllTextAsync(tree.TickerListPath, JsonSerializer.Serialize(new[] { literal, left, right, "MSFT" }));
+            var source = new ChangingMarketSource(services.GetRequiredService<IReadOnlyMarketDataSource>(), tree.TickerListPath, [left, right, "MSFT"]);
+            var store = new TrackingQuarantine(quarantined, literal);
+            var gateway = ActivatorUtilities.CreateInstance<ReadOnlyStockAnalyzerGateway>(services, source, store);
+            var tool = new ExportChartImagesTool(gateway, new SymbolResolver(gateway),
+                new TickerGroupResolver(gateway, services.GetRequiredService<IReadOnlyWorkspaceSource>()),
+                new StockAnalyzer.McpServer.Catalog.IndicatorCatalog(factory, catalogProvider),
+                new StockAnalyzer.McpServer.Catalog.IndicatorSettingsBinder(catalogProvider, factory),
+                new StockAnalyzer.McpServer.Catalog.IndicatorChainPlan(factory),
+                runtime.Limits, writer, new ErrorMessageSanitizer([tree.Root, _exportRoot]),
+                appearanceSource: new CountingChartAppearanceSource(), resourceBudget: budget);
+            // Direct chart tool invocation is also the relevant non-lazy caller context used by CLI.
+            using var ambient = StockAnalyzer.Core.Services.SymbolLookupSnapshotScope.Enter(null);
+            var result = JsonDocument.Parse(await tool.InvokeAsync(arguments.RootElement, CancellationToken.None));
+            Assert.Null(StockAnalyzer.Core.Services.SymbolLookupSnapshotScope.Current);
+            return (result, source, store);
+        }
+
+        var first = await Run(false);
+        using var firstReply = first.Result;
+        Assert.Equal(1, firstReply.RootElement.GetProperty("succeeded").GetInt32());
+        var prior = Assert.Single((await writer.ReadManifestSnapshotAsync(null)).Document!.Entries);
+        string key = prior.RelativeKey;
+        Assert.StartsWith(literal + "_cmp_", key, StringComparison.Ordinal);
+        _output.WriteLine($"first literal={literal} historical={historical} base={prior.BaseDate ?? "<null>"}/{prior.BaseClose?.ToString() ?? "<null>"} key={key} lookups={first.Source.Lookups} metadata={string.Join(",", first.Source.MetadataReads)} quarantine={string.Join(",", first.Store.Checks)}");
+        Assert.Equal(1, first.Source.Lookups);
+        Assert.NotNull(prior.BaseDate);
+        int baseDay = DateOnly.ParseExact(prior.BaseDate!, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture).DayNumber - new DateOnly(2024, 1, 1).DayNumber;
+        Assert.Equal(200m + baseDay, prior.BaseClose);
+        Assert.Equal(1, first.Source.Lookups);
+        Assert.Contains(literal, first.Source.MetadataReads);
+        Assert.Contains(literal, first.Store.Checks);
+        Assert.DoesNotContain(TickerSymbol.Canonicalize(left), first.Store.Checks);
+        Assert.DoesNotContain(TickerSymbol.Canonicalize(right), first.Store.Checks);
+        Assert.DoesNotContain(literal, JsonSerializer.Deserialize<string[]>(await File.ReadAllTextAsync(tree.TickerListPath))!);
+        string path = Assert.Single(Directory.GetFiles(_exportRoot, "*.png"));
+        Assert.Equal(key, Path.GetFileName(path));
+        byte[] bytes = await File.ReadAllBytesAsync(path);
+        DateTime oldTime = File.GetLastWriteTimeUtc(path);
+
+        var second = await Run(true);
+        using var secondReply = second.Result;
+        var result = secondReply.RootElement;
+        Assert.Equal((0, 1, false), (result.GetProperty("succeeded").GetInt32(), result.GetProperty("failed").GetInt32(), result.GetProperty("aborted").GetBoolean()));
+        Assert.Equal(1, second.Source.Lookups);
+        Assert.Contains(literal, second.Store.Checks);
+        Assert.DoesNotContain(TickerSymbol.Canonicalize(left), second.Store.Checks);
+        Assert.DoesNotContain(TickerSymbol.Canonicalize(right), second.Store.Checks);
+        var manifest = (await writer.ReadManifestSnapshotAsync(null)).Document!;
+        var row = Assert.Single(manifest.LastRunExceptions!);
+        Assert.Equal(key, row.RelativeKey);
+        Assert.Equal("QuarantinedInvalidOhlc", row.ReasonCode);
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(_exportRoot, "*.png")));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        Assert.Equal(oldTime, File.GetLastWriteTimeUtc(path));
+        _output.WriteLine($"historical={historical} base={prior.BaseDate}/{prior.BaseClose} key={key} bytes={bytes.Length} lookups={first.Source.Lookups}/{second.Source.Lookups} metadata={string.Join(",", first.Source.MetadataReads)} quarantine={string.Join(",", second.Store.Checks)}");
+    }
+
+    private sealed class ChangingMarketSource(IReadOnlyMarketDataSource inner, string tickerPath, string[] remaining) : IReadOnlyMarketDataSource
+    {
+        public int Lookups;
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> MetadataReads = new();
+        public async Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken ct = default)
+        {
+            var snapshot = await inner.GetAvailableTickersAsync(ct);
+            if (Interlocked.Increment(ref Lookups) == 1)
+                await File.WriteAllTextAsync(tickerPath, JsonSerializer.Serialize(remaining), ct);
+            return snapshot;
+        }
+        public Task<StockAnalyzer.Core.Models.Portfolio.TickerMetadata?> TryGetStoredMetadataAsync(string symbol, CancellationToken ct = default)
+        {
+            MetadataReads.Enqueue(symbol);
+            return inner.TryGetStoredMetadataAsync(symbol, ct);
+        }
+        public Task<DateTimeOffset?> GetTimeSeriesLastUpdatedAsync(string symbol, CancellationToken ct = default) => inner.GetTimeSeriesLastUpdatedAsync(symbol, ct);
+        public Task<IReadOnlyList<string>> GetVerifiedRegisteredTickersAsync(CancellationToken ct = default) => inner.GetVerifiedRegisteredTickersAsync(ct);
+    }
+
+    // This supplies controlled stored-quarantine answers; classification and the loader are production code.
+    private sealed class TrackingQuarantine(bool quarantined, string literal) : StockAnalyzer.Core.Services.IOhlcQuarantineStore
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Checks = new();
+        public string ManifestPath => "fixture";
+        public Task<StockAnalyzer.Core.Services.OhlcQuarantineStatus> EvaluateSymbolAsync(string symbol, CancellationToken ct = default)
+        {
+            Checks.Enqueue(symbol);
+            var row = quarantined && symbol == literal
+                ? new StockAnalyzer.Core.Services.OhlcQuarantineEntry(symbol, 1, 1, 1, 0, null, ["invalid"], DateTimeOffset.UnixEpoch) : null;
+            return Task.FromResult(new StockAnalyzer.Core.Services.OhlcQuarantineStatus(row is not null, row, false));
+        }
+        public async Task ThrowIfQuarantinedAsync(string symbol, CancellationToken ct = default)
+        {
+            var status = await EvaluateSymbolAsync(symbol, ct);
+            if (status.Entry is { } row) throw new StockAnalyzer.Core.Services.OhlcQuarantinedSymbolException(row);
+        }
+        public Task<IReadOnlyDictionary<string,StockAnalyzer.Core.Services.OhlcQuarantineEntry>> GetEntriesAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task RecordQuarantineAsync(StockAnalyzer.Core.Services.OhlcQuarantineEntry entry, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ClearQuarantineAsync(string symbol, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ReconcileSymbolAsync(string symbol, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<StockAnalyzer.Core.Services.OhlcQuarantineEntry>> AuditAllDailyAsync(bool syncManifest = false, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class ChangingComparisonGateway(bool quarantined) : EmptyReadOnlyStockAnalyzerGateway
+    {
+        public int Lookups;
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Requested = new();
+        private readonly CandleData[] bars = Enumerable.Range(0, 80).Select(i => new CandleData(
+            new DateTime(2025, 1, 1).AddDays(i), 100m+i, 102m+i, 99m+i, 101m+i, 100_000)).ToArray();
+        public override Task<IReadOnlyList<string>> GetAvailableTickersAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(Interlocked.Increment(ref Lookups) == 1
+                ? ["ABC-DEF", "ABC", "DEF", "MSFT"] : ["ABC", "DEF", "MSFT"]);
+        public override Task<IReadOnlyList<CandleData>> GetCandlesAsync(string symbol, TimeFrame tf, int n, CancellationToken ct = default)
+        {
+            Requested.Enqueue(symbol);
+            if (quarantined && symbol == "ABC-DEF")
+                throw new StockAnalyzer.Core.Services.OhlcQuarantinedSymbolException(new("ABC-DEF", 1, 1, 1, 0, null, ["invalid"], DateTimeOffset.UnixEpoch));
+            return Task.FromResult<IReadOnlyList<CandleData>>(bars.TakeLast(n).ToArray());
+        }
+        public override Task<IReadOnlyList<CandleData>> GetCandlesUpToAsync(string symbol, TimeFrame tf, DateOnly date, int n, CancellationToken ct = default)
+            => GetCandlesAsync(symbol, tf, n, ct);
+    }
+
+    private sealed class AbortWithoutManifestWriter(FileChartExportWriteGateway inner) : IChartExportWriteGateway
+    {
+        private int count;
+        public string ExportRootDirectory => inner.ExportRootDirectory;
+        public bool TryPrecheckExistingImage(string? subdir, string fileName, out string key) => inner.TryPrecheckExistingImage(subdir, fileName, out key);
+        public Task<ChartExportManifestSnapshot> ReadManifestSnapshotAsync(string? subdir, string? name = null, CancellationToken ct = default) => inner.ReadManifestSnapshotAsync(subdir, name, ct);
+        public Task<ChartExportImageVerificationResult> VerifyExistingImageAsync(string? subdir, string name, CancellationToken ct = default) => inner.VerifyExistingImageAsync(subdir, name, ct);
+        public Task<ChartExportManifestWriteResult> WriteManifestAsync(ChartExportManifestWriteRequest request, CancellationToken ct = default) => inner.WriteManifestAsync(request, ct);
+        public Task<ChartExportManifestWriteResult> TryWriteAbortedManifestAsync(ChartExportManifestWriteRequest request, IEnumerable<string>? temps = null, CancellationToken ct = default)
+            => inner.TryWriteAbortedManifestAsync(request, temps, ct);
+        public Task<ChartExportImageWriteResult> WriteImageAsync(ChartExportImageWriteRequest request, CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref count) == 22) throw new OperationCanceledException("Fixture local stop.");
+            return Task.FromResult(new ChartExportImageWriteResult { RelativeKey = request.FileName,
+                Status = ChartExportWriteStatus.Failed, Reason = "FixtureWriteFailure" });
+        }
+    }
+
+    [Fact]
+    public async Task ManifestFailure_StaysAnErrorWithWorkerEvidenceButNoStaleManifestKey()
+    {
+        var dispatcher = await StartAsync(writeGateway: new FileChartExportWriteGateway(_exportRoot, maxManifestBytes: 200));
+        using var reply = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images",
+            """{"symbols":["MSFT"],"style":"AiRecognitionV1","barCount":30,"width":640,"height":420}"""))!;
+        Assert.True(McpTestSupport.IsError(reply));
+        var json = McpTestSupport.Structured(reply);
+        Assert.Equal("DATA_UNAVAILABLE", json.GetProperty("code").GetString());
+        var evidence = json.GetProperty("batchEvidence");
+        Assert.Equal(1, evidence.GetProperty("succeeded").GetInt32());
+        Assert.False(evidence.GetProperty("manifestWritten").GetBoolean());
+        Assert.True(evidence.GetProperty("manifestEvidenceMissing").GetBoolean());
+        Assert.False(evidence.TryGetProperty("manifestRelativeKey", out _));
+        Assert.Empty(evidence.GetProperty("lastRunExceptions").EnumerateArray());
+    }
+
+    [Fact]
+    public void AffectedCliAndMcpSummary_PreservesWholeIdentityArrayOrExplicitlyOmitsIt()
+    {
+        var rows = Enumerable.Range(5, 45).Select(i => new ChartExportExceptionTarget($"S{i}_D1.png", $"S{i}", "D1",
+            null, 0, i, ChartExportExceptionTarget.Unprocessed, null)).ToArray();
+        var result = new StockAnalyzer.McpServer.Tools.ChartExportBatchResult("manifest.json", 50, 4, 0, 1, true, true,
+            "UserSettings", null, null, 1, [], false, []) { UnprocessedCount = 45, ExceptionTargets = rows };
+        string full = StockAnalyzer.McpServer.Tools.ExportChartImagesTool.SerializeBatchResult(result);
+        int n = System.Text.Encoding.UTF8.GetByteCount(full);
+        Assert.Equal(full, StockAnalyzer.McpServer.Tools.ExportChartImagesTool.SerializeBatchResult(result with { ResponseBudgetBytes = n }));
+        using var fullDoc = JsonDocument.Parse(full);
+        Assert.Equal(45, fullDoc.RootElement.GetProperty("unprocessedCount").GetInt32());
+        var identities = fullDoc.RootElement.GetProperty("unprocessedTargets").EnumerateArray().ToArray();
+        Assert.Equal(rows.Select(r => (r.RelativeKey, r.UnitIndex)), identities.Select(r =>
+            (r.GetProperty("relativeKey").GetString(), r.GetProperty("unitIndex").GetInt32())));
+        using var limited = JsonDocument.Parse(StockAnalyzer.McpServer.Tools.ExportChartImagesTool.SerializeBatchResult(
+            result with { ResponseBudgetBytes = n - 1 }));
+        Assert.True(limited.RootElement.GetProperty("unprocessedTargetsTruncated").GetBoolean());
+        Assert.False(limited.RootElement.TryGetProperty("unprocessedTargets", out _));
+        Assert.Equal("manifest.json", limited.RootElement.GetProperty("manifestRelativeKey").GetString());
+        using var unsaved = JsonDocument.Parse(StockAnalyzer.McpServer.Tools.ExportChartImagesTool.SerializeBatchResult(
+            result with { ManifestWritten = false, ManifestRelativeKey = null, ResponseBudgetBytes = n - 1 }));
+        Assert.True(unsaved.RootElement.GetProperty("manifestEvidenceMissing").GetBoolean());
+        Assert.False(unsaved.RootElement.TryGetProperty("manifestRelativeKey", out _));
     }
 
     [Fact]

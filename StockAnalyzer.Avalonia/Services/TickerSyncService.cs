@@ -117,7 +117,7 @@ public class TickerSyncService : ITickerSyncService
         var vm = syncSession.ViewModel;
 
         var model = new SyncItemModel(symbol, "D1");
-        var itemVm = new SyncItemViewModel(model);
+        var itemVm = new SyncItemViewModel(model, _dispatcherService);
 
         var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
@@ -191,7 +191,7 @@ public class TickerSyncService : ITickerSyncService
                 else
                 {
                     _logger.LogError(ex, "Sync failed for {Symbol}", symbol);
-                    model.MarkError(ex.Message);
+                    model.MarkError(ex.Message, (ex as PythonSyncOutcomeException)?.QuarantinedEntry);
                 }
                 _dispatcherService.Post(static i => i.UpdateFromModel(), ivm);
             }

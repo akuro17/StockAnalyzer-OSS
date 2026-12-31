@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -10,6 +12,7 @@ using System.Threading.Tasks;
 using Polly;
 using Polly.CircuitBreaker;
 using Polly.Retry;
+using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Settings;
 
@@ -22,8 +25,11 @@ namespace StockAnalyzer.Core.Services
         private readonly string _pythonScriptPath;
         private readonly string _pipeName;
         // Windows: NamedPipeServerStream (Python connects as a plain byte-stream file client, no pywin32).
-        // Unix: NamedPipeClientStream (Python binds the AF_UNIX socket that .NET maps named pipes onto).
+        // Unix: explicit private AF_UNIX Socket + NetworkStream bound by Python inside an ESC-04 B directory.
         private PipeStream? _pipeClient;
+        private Socket? _unixSocket;
+        private string? _ownedUnixSocketPath;
+        private readonly int _ipcProtocolVersion = PythonIpcLimits.ProtocolVersion;
         private BoundedLineReader? _pipeReader;
         private Stream? _wire;
         private readonly MemoryStream _arrow = new();
@@ -86,6 +92,10 @@ namespace StockAnalyzer.Core.Services
         // In-process byte-stream transport for deterministic offline protocol validation.
         internal PythonProcessManager(Func<Stream> openStream, IStockAnalyzerSettings settings, IPerformanceProfileService? profiles = null)
             : this(settings, profiles) => _openStream = openStream;
+
+        // Allows integration tests to inject a mismatched protocol version without altering production settings.
+        internal PythonProcessManager(IStockAnalyzerSettings settings, int ipcProtocolVersion, IPerformanceProfileService? profiles = null)
+            : this(settings, profiles) => _ipcProtocolVersion = ipcProtocolVersion;
 
         private ResiliencePipeline BuildResiliencePipeline()
         {
@@ -236,8 +246,23 @@ namespace StockAnalyzer.Core.Services
                 };
                 startInfo.ArgumentList.Add("-u");
                 startInfo.ArgumentList.Add(_pythonScriptPath);
-                startInfo.ArgumentList.Add("--pipe");
-                startInfo.ArgumentList.Add(_pipeName);
+                if (OperatingSystem.IsWindows())
+                {
+                    startInfo.ArgumentList.Add("--pipe");
+                    startInfo.ArgumentList.Add(_pipeName);
+                }
+                else
+                {
+                    string token = _pipeName.Length > 16 ? _pipeName[^16..] : _pipeName;
+                    _ownedUnixSocketPath = UnixIpcEndpointResolver.PreparePrivateSocketPath(token);
+                    startInfo.ArgumentList.Add("--socket");
+                    startInfo.ArgumentList.Add(_ownedUnixSocketPath);
+                }
+                startInfo.ArgumentList.Add("--parent-pid");
+                startInfo.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+                startInfo.ArgumentList.Add("--ipc-protocol-version");
+                startInfo.ArgumentList.Add(_ipcProtocolVersion.ToString(CultureInfo.InvariantCulture));
+                startInfo.ArgumentList.Add("--require-handshake");
                 startInfo.EnvironmentVariables[PythonChildEnvironment.IoEncodingVariable] = PythonChildEnvironment.IoEncodingValue;
                 PythonChildEnvironment.ApplyInteractiveWorkerThreadCaps(
                     startInfo,
@@ -286,41 +311,36 @@ namespace StockAnalyzer.Core.Services
                 _pythonProcess.BeginOutputReadLine();
                 _pythonProcess.BeginErrorReadLine();
 
-                // Connect to Pipe
-                if (serverConnectTask == null)
-                {
-                    _pipeClient = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                }
-
-                // Wait for connection with timeout
+                Stream connectedStream;
                 try
                 {
-                    while (!_pipeClient!.IsConnected)
+                    if (OperatingSystem.IsWindows())
                     {
-                        if (_pythonProcess.HasExited)
+                        while (!_pipeClient!.IsConnected)
                         {
-                            var exitCode = _pythonProcess.ExitCode;
-                            throw new Exception($"Python process exited immediately with code {exitCode}. Check python logs.");
-                        }
+                            if (_pythonProcess.HasExited)
+                            {
+                                var exitCode = _pythonProcess.ExitCode;
+                                throw new Exception($"Python process exited immediately with code {exitCode}. Check python logs.");
+                            }
 
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (cts.Token.IsCancellationRequested)
-                        {
-                            throw new TimeoutException($"Pipe connection timed out after {_settings.PipeConnectionTimeoutMs}ms.");
-                        }
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (cts.Token.IsCancellationRequested)
+                            {
+                                throw new TimeoutException($"Pipe connection timed out after {_settings.PipeConnectionTimeoutMs}ms.");
+                            }
 
-                        if (serverConnectTask != null)
-                        {
                             // Poll so a Python process that died before connecting is noticed promptly.
                             var pollTask = Task.Delay(_settings.PipeConnectPollIntervalMs, cts.Token);
-                            var finished = await Task.WhenAny(serverConnectTask, pollTask);
-                            if (finished == serverConnectTask) await serverConnectTask;
+                            var finished = await Task.WhenAny(serverConnectTask!, pollTask);
+                            if (finished == serverConnectTask) await serverConnectTask!;
                         }
-                        else
-                        {
-                            try { await ((NamedPipeClientStream)_pipeClient).ConnectAsync(_settings.PipeConnectPollIntervalMs, cts.Token); }
-                            catch (TimeoutException) { /* retry in loop */ }
-                        }
+
+                        connectedStream = _pipeClient!;
+                    }
+                    else
+                    {
+                        connectedStream = await ConnectUnixSocketAsync(_ownedUnixSocketPath!, cancellationToken, cts.Token);
                     }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -329,7 +349,9 @@ namespace StockAnalyzer.Core.Services
                     if (processExited) throw new Exception("Python process exited before the pipe connected.");
                     throw new TimeoutException($"Pipe connection timed out after {_settings.PipeConnectionTimeoutMs}ms.");
                 }
-                ConnectWire(_pipeClient!);
+
+                await VerifyProtocolHandshakeAsync(connectedStream, cts.Token);
+                ConnectWire(connectedStream);
             }
             catch
             {
@@ -340,6 +362,88 @@ namespace StockAnalyzer.Core.Services
             {
                 _lock.Release();
             }
+        }
+
+        private async Task<Stream> ConnectUnixSocketAsync(
+            string socketPath,
+            CancellationToken callerToken,
+            CancellationToken timeoutToken)
+        {
+            while (true)
+            {
+                if (_pythonProcess!.HasExited)
+                {
+                    var exitCode = _pythonProcess.ExitCode;
+                    throw new Exception($"Python process exited immediately with code {exitCode}. Check python logs.");
+                }
+
+                callerToken.ThrowIfCancellationRequested();
+                timeoutToken.ThrowIfCancellationRequested();
+
+                if (Path.Exists(socketPath))
+                {
+                    UnixIpcEndpointResolver.ValidateSocketForConnect(socketPath);
+                    var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    try
+                    {
+                        await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), timeoutToken);
+                        _unixSocket = socket;
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (SocketException)
+                    {
+                        socket.Dispose();
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                }
+
+                await Task.Delay(_settings.PipeConnectPollIntervalMs, timeoutToken);
+            }
+        }
+
+        private async Task VerifyProtocolHandshakeAsync(Stream stream, CancellationToken token)
+        {
+            var reader = new BoundedLineReader(stream, _settings.PythonMaxResponseBytes, strict: true);
+            byte[] frame = EncodeRequest("handshake", new { version = _ipcProtocolVersion });
+            string? line = await WithRequestTimeoutAsync(token, async ct =>
+            {
+                await stream.WriteAsync(frame.AsMemory(), ct);
+                await stream.WriteAsync(Lf.AsMemory(), ct);
+                await stream.FlushAsync(ct);
+                return await reader.ReadLineAsync(ct);
+            });
+
+            if (string.IsNullOrEmpty(line))
+            {
+                throw new InvalidDataException("Python IPC handshake failed with an empty response.");
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                JsonElement root = doc.RootElement;
+                if (root.TryGetProperty("status", out var status)
+                    && status.GetString() == "ok"
+                    && root.TryGetProperty("result", out var result)
+                    && result.ValueKind == JsonValueKind.Object
+                    && result.TryGetProperty("version", out var ver)
+                    && ver.TryGetInt32(out int negotiatedVersion)
+                    && negotiatedVersion == PythonIpcLimits.ProtocolVersion
+                    && _ipcProtocolVersion == PythonIpcLimits.ProtocolVersion)
+                {
+                    return;
+                }
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException("Python IPC handshake returned invalid JSON.", ex);
+            }
+
+            throw new InvalidDataException("Python IPC protocol version mismatch.");
         }
 
         private void ConnectWire(Stream wire)
@@ -602,6 +706,9 @@ namespace StockAnalyzer.Core.Services
             try { _pipeClient?.Dispose(); } catch { }
             _pipeClient = null;
 
+            try { _unixSocket?.Dispose(); } catch { }
+            _unixSocket = null;
+
             if (_pythonProcess != null)
             {
                 if (!IsProcessDead())
@@ -612,13 +719,21 @@ namespace StockAnalyzer.Core.Services
                 _pythonProcess = null;
             }
 
+            if (_ownedUnixSocketPath is not null)
+            {
+                UnixIpcEndpointResolver.TryCleanupOwnedSocket(
+                    _ownedUnixSocketPath,
+                    UnixPrivateDirectoryValidator.GetEffectiveUserId());
+                _ownedUnixSocketPath = null;
+            }
+
             try { _jobHandle?.Dispose(); } catch { }
             _jobHandle = null;
         }
 
         private bool IsWireLive() =>
             _isConnected && _pipeReader != null && _wire is { CanRead: true, CanWrite: true }
-            && (_openStream != null || _pipeClient is { IsConnected: true }) && !IsProcessDead();
+            && (_openStream != null || _pipeClient is { IsConnected: true } || (_unixSocket is { Connected: true })) && !IsProcessDead();
 
         private bool IsProcessDead()
         {
@@ -674,6 +789,30 @@ namespace StockAnalyzer.Core.Services
             finally { _exchange.Release(); }
         }
 
+        private async Task TrySendGracefulShutdownAsync()
+        {
+            if (_openStream != null || _pythonProcess == null || IsProcessDead() || !IsWireLive() || _wire == null || _pipeReader == null)
+            {
+                return;
+            }
+
+            int waitMs = Math.Clamp(_settings.DisposeWaitMs > 0 ? _settings.DisposeWaitMs : 1000, 100, 1500);
+            try
+            {
+                using var shutdownCts = new CancellationTokenSource(waitMs);
+                byte[] frame = EncodeRequest("shutdown", new { });
+                await _wire.WriteAsync(frame.AsMemory(), shutdownCts.Token);
+                await _wire.WriteAsync(Lf.AsMemory(), shutdownCts.Token);
+                await _wire.FlushAsync(shutdownCts.Token);
+                await _pipeReader.ReadLineAsync(shutdownCts.Token);
+                _pythonProcess.WaitForExit(waitMs);
+            }
+            catch
+            {
+                // Fall back to CleanupConnection process tree termination when graceful shutdown fails or times out.
+            }
+        }
+
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -690,7 +829,12 @@ namespace StockAnalyzer.Core.Services
                 try
                 {
                     await _lock.WaitAsync();
-                    try { CleanupConnection(); _arrow.Dispose(); }
+                    try
+                    {
+                        await TrySendGracefulShutdownAsync();
+                        CleanupConnection();
+                        _arrow.Dispose();
+                    }
                     finally { _lock.Release(); }
                 }
                 finally { _exchange.Release(); }

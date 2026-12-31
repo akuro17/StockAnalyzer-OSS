@@ -158,6 +158,70 @@ public sealed class UserPortfolioRepositoryLockAndLedgerStoreTests : IDisposable
 
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(PortfolioDir, "transactions.parquet")));
     }
+
+    [Fact]
+    public async Task Lk02_PortfolioLock_DocumentsZeroByteLockFileSideEffect_AndPreservesConcurrentWrites()
+    {
+        using var repoA = new UserPortfolioRepository(CustomPath);
+        using var repoB = new UserPortfolioRepository(CustomPath);
+        var d1 = new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero);
+
+        await repoA.SavePortfolioAsync(new PortfolioManager().RebuildPortfolio(
+            0m, new[] { Deposit(d1, 20_000m) }));
+
+        Assert.True(File.Exists(LockPath));
+        Assert.False(SchedulerFileLease.IsHeld(LockPath));
+
+        await ((IPortfolioLedgerStore)repoB).UpdateHistoryAsync(
+            h => h.Concat(new[] { Deposit(d1.AddDays(1), 5_000m) }).ToList(), 0m);
+
+        var loaded = await repoA.LoadPortfolioAsync();
+        Assert.Equal(25_000m, loaded.CashBalance);
+    }
+
+    [Theory]
+    [InlineData(1999)] // wall-clock jump far into past
+    [InlineData(2099)] // wall-clock jump far into future
+    public async Task Lk03_ClockJumps_PidReuse_AndUnknownOwner_NeverStealLivePortfolioLease(int lockTimestampYear)
+    {
+        using (var setup = new UserPortfolioRepository(CustomPath))
+        {
+            await setup.SavePortfolioAsync(new PortfolioManager().RebuildPortfolio(
+                0m, new[] { Deposit(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), 10_000m) }));
+        }
+
+        IDisposable? activeLease = SchedulerFileLease.TryAcquire(LockPath);
+        Assert.NotNull(activeLease);
+        try
+        {
+            // Simulate reused PID / unknown owner text in the held lease handle + extreme clock jump timestamp
+            if (activeLease is FileStream fs)
+            {
+                byte[] payload = System.Text.Encoding.UTF8.GetBytes("pid=4;owner=unknown");
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush();
+            }
+            File.SetLastWriteTimeUtc(LockPath, new DateTime(lockTimestampYear, 6, 15, 0, 0, 0, DateTimeKind.Utc));
+
+            Assert.True(SchedulerFileLease.IsHeld(LockPath));
+
+            using var contender = new UserPortfolioRepository(CustomPath) { LockTimeout = TimeSpan.FromMilliseconds(150) };
+            await Assert.ThrowsAsync<IOException>(() => contender.SavePortfolioAsync(PortfolioFactory.Empty).AsTask());
+            await Assert.ThrowsAsync<IOException>(() => ((IPortfolioLedgerStore)contender).UpdateHistoryAsync(h => h.ToList(), 0m));
+            Assert.True(SchedulerFileLease.IsHeld(LockPath));
+        }
+        finally
+        {
+            activeLease.Dispose();
+        }
+
+        // Once the genuine live handle closes, leftover metadata does not block legitimate acquisition
+        Assert.False(SchedulerFileLease.IsHeld(LockPath));
+        using var recovered = new UserPortfolioRepository(CustomPath) { LockTimeout = TimeSpan.FromMilliseconds(500) };
+        var result = await ((IPortfolioLedgerStore)recovered).UpdateHistoryAsync(
+            h => h.Concat(new[] { Deposit(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero), 1_000m) }).ToList(), 0m);
+        Assert.True(result.Written);
+    }
 }
 
 [Collection("PathDiscovery UIA environment")]

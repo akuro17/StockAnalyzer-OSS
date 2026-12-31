@@ -1110,7 +1110,12 @@ public partial class DialogService : IDialogService
                     _serviceProvider?.GetService<StockAnalyzer.Core.Models.Indicators.IIndicatorFactory>(),
                     _serviceProvider?.GetService<StockAnalyzer.Core.Services.Screener.ISignalBundleEvaluator>(),
                     _serviceProvider?.GetService<IToastNotificationService>(),
-                    _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.IUserSeriesGuard>());
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.IUserSeriesGuard>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Interfaces.IUserSeriesRegistryReader>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Services.HistoryCorrection.IHistorySourceReader>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Services.IDispatcherService>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Services.HistoryCorrection.IHistoryTimeFrameRegenerationService>(),
+                    _serviceProvider?.GetService<StockAnalyzer.Core.Services.HistoryCorrection.IHistoryCorrectionTransactionService>());
                 var window = new StockAnalyzer.Avalonia.Views.Dialogs.EditTickerNotesDialog
                 {
                     DataContext = vm

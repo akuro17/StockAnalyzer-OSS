@@ -57,10 +57,11 @@ For ticker list and screener configuration keys, see [04. Ticker & Screener Sett
 
 ---
 
-## 6. Portfolio, Allocation & Notes
+## 6. Portfolio, Allocation, Notes & Ticker History Editing
 
 - **Portfolio & Allocation tabs**: Track holdings, transactions, and allocation breakdowns stored under `Data/Portfolios/`. When the `Data` folder is read-only, transaction edits are disabled.
 - **Notes tab**: Maintain per-ticker research notes stored locally in SQLite (`Data/Notes/notes.db`). The **Tickers** tab displays a read-only preview of the latest note for each ticker, with hover tooltips showing extended text. Notes require a writable `Data` folder.
+- **Ticker Dashboard (`Plan`, `Signals`, `History`)**: Open the **History** tab to inspect raw Daily (`D1`) bars, filter **Abnormal bars**, edit `Open`/`High`/`Low`/`Close`/`Volume` cells directly in the grid, insert a date row via the insert strip, **Save** atomically with automatic local `.sa_undo` backup, revert changes with **Restore**, or rebuild `W1`/`MN1` bars with **Regenerate**. See [Adding Tickers & Sync — Inspecting, Editing, Inserting, and Restoring Daily History](add-ticker-and-sync.md#7-inspecting-editing-inserting-and-restoring-daily-history-history-tab).
 
 ---
 

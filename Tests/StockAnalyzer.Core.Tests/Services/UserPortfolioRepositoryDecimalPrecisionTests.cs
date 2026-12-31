@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -241,6 +242,158 @@ public sealed class UserPortfolioRepositoryDecimalPrecisionTests : IDisposable
         var loaded = await repository.LoadPortfolioAsync();
 
         AssertSameNumbers(original, loaded);
+    }
+
+    // --- M07 ENC-02 / ENC-03 / ENC-03b boundary adapter & cross-runtime exact-text parity ------------------------------------------
+
+    [Theory]
+    [InlineData("0.5", 0, "1")]
+    [InlineData("-0.5", 0, "-1")]
+    [InlineData("1.5", 0, "2")]
+    [InlineData("-1.5", 0, "-2")]
+    [InlineData("2.5", 0, "3")]
+    [InlineData("-2.5", 0, "-3")]
+    [InlineData("1.005", 2, "1.01")]
+    [InlineData("-1.005", 2, "-1.01")]
+    [InlineData("0.00000000005", 10, "0.0000000001")]
+    [InlineData("-0.00000000005", 10, "-0.0000000001")]
+    public void Enc03_ExactDecimalTies_RoundHalfAwayFromZero_MatchingCSharpDuckDbAndPython(
+        string exactInput, int scale, string expectedCanonical)
+    {
+        decimal parsed = decimal.Parse(exactInput, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture);
+        decimal csRounded = NumericInterchangeBoundary.RoundAwayFromZero(parsed, scale);
+        Assert.Equal(expectedCanonical, NumericInterchangeBoundary.FormatCanonicalDecimal(csRounded));
+
+        // DuckDB exact DECIMAL(38,11) midpoint rounding without intermediate binary float literals
+        using var duckConn = new DuckDBConnection("DataSource=:memory:");
+        duckConn.Open();
+        using var duckCmd = duckConn.CreateCommand();
+        duckCmd.CommandText = $"SELECT CAST(ROUND(CAST('{exactInput}' AS DECIMAL(38,11)), {scale}) AS VARCHAR)";
+        string duckStr = duckCmd.ExecuteScalar()!.ToString()!;
+        Assert.Equal(
+            decimal.Parse(expectedCanonical, CultureInfo.InvariantCulture),
+            decimal.Parse(duckStr, CultureInfo.InvariantCulture));
+
+        // Python decimal.Decimal exact ROUND_HALF_UP (= half away from zero) parity without float literals
+        string pythonExe = ResolvePythonSync();
+        string pyOut = RunPythonSnippet(pythonExe,
+            "from decimal import Decimal, ROUND_HALF_UP; import sys; " +
+            "q = Decimal('1') if int(sys.argv[2]) == 0 else Decimal('1e-' + sys.argv[2]); " +
+            "print(format(Decimal(sys.argv[1]).quantize(q, rounding=ROUND_HALF_UP), 'f'))",
+            exactInput,
+            scale.ToString(CultureInfo.InvariantCulture));
+        Assert.Equal(
+            expectedCanonical,
+            pyOut.Trim());
+    }
+
+    [Fact]
+    public void Enc02_And_Enc03b_RangeBoundary_29DigitCarry_ProductOverflow_NegativeZero_AndFxImputation()
+    {
+        // Largest representable stored magnitude: 10^18 - 10^-10
+        decimal maxValid = NumericInterchangeBoundary.MaxRepresentableStoredMagnitude;
+        Assert.Equal(maxValid, UserPortfolioRepository.ToStoredDecimal(maxValid));
+        Assert.Equal(maxValid, NumericInterchangeBoundary.ToCanonicalStoredDecimal(maxValid));
+        Assert.Equal(-maxValid, UserPortfolioRepository.ToStoredDecimal(-maxValid));
+
+        // +-10^18 rejection: ToStoredDecimal retains OverflowException; new adapter exposes DECIMAL_OVERFLOW
+        Assert.Throws<OverflowException>(() => UserPortfolioRepository.ToStoredDecimal(1000000000000000000m));
+        Assert.Throws<OverflowException>(() => UserPortfolioRepository.ToStoredDecimal(-1000000000000000000m));
+        var exMax = Assert.Throws<NumericInterchangeException>(() => NumericInterchangeBoundary.ToCanonicalStoredDecimal(1000000000000000000m));
+        Assert.Equal(NumericInterchangeBoundary.DecimalOverflowErrorCode, exMax.ErrorCode);
+
+        // 29-digit carry fixture (exceeds C# 28-digit/7.92e28 boundary when parsed; rejected by C# & rejected as >=10^18 after rounding by Python/DuckDB)
+        const string carry29 = "999999999999999999.99999999995";
+        var carryEx = Assert.Throws<NumericInterchangeException>(() => NumericInterchangeBoundary.ParseExactAndNormalizeStored(carry29));
+        Assert.Equal(NumericInterchangeBoundary.DecimalOverflowErrorCode, carryEx.ErrorCode);
+
+        using (var duckConn = new DuckDBConnection("DataSource=:memory:"))
+        {
+            duckConn.Open();
+            using var duckCmd = duckConn.CreateCommand();
+            duckCmd.CommandText = $"SELECT CAST(ROUND(CAST('{carry29}' AS DECIMAL(38,11)), 10) AS VARCHAR)";
+            string rounded29 = duckCmd.ExecuteScalar()!.ToString()!;
+            Assert.StartsWith("1000000000000000000", rounded29, StringComparison.Ordinal);
+        }
+
+        // Checked product overflow before publish exposes DECIMAL_OVERFLOW at adapter only
+        var prodEx = Assert.Throws<NumericInterchangeException>(() =>
+            NumericInterchangeBoundary.CheckedMultiplyForStorage(1000000000m, 1000000000m));
+        Assert.Equal(NumericInterchangeBoundary.DecimalOverflowErrorCode, prodEx.ErrorCode);
+        Assert.Throws<NumericInterchangeException>(() =>
+            NumericInterchangeBoundary.CheckedMultiplyForStorage(decimal.MaxValue, 2m));
+
+        // Negative zero normalized ONLY in canonical adapter representation
+        Assert.Equal("0", NumericInterchangeBoundary.FormatCanonicalDecimal(-0.0000000000m));
+        Assert.Equal(0m, NumericInterchangeBoundary.ToCanonicalStoredDecimal(-0.00000000001m));
+
+        // Non-finite floating inputs rejected before decimal conversion
+        Assert.Throws<ArgumentException>(() => NumericInterchangeBoundary.DecimalFromFloatingInput(double.NaN));
+        Assert.Throws<ArgumentException>(() => NumericInterchangeBoundary.DecimalFromFloatingInput(double.PositiveInfinity));
+        Assert.Throws<ArgumentException>(() => NumericInterchangeBoundary.DecimalFromFloatingInput(float.NegativeInfinity));
+
+        // Never impute a missing or mismatched FX rate
+        Assert.Equal(1m, NumericInterchangeBoundary.RequireConversionRate(null, CurrencyCode.JPY, CurrencyCode.JPY));
+        Assert.Throws<InvalidOperationException>(() =>
+            NumericInterchangeBoundary.RequireConversionRate(null, CurrencyCode.USD, CurrencyCode.JPY));
+        Assert.Throws<InvalidOperationException>(() =>
+            NumericInterchangeBoundary.RequireConversionRate(
+                new ExchangeRate(CurrencyCode.EUR, CurrencyCode.JPY, 160m, RateDate), CurrencyCode.USD, CurrencyCode.JPY));
+    }
+
+    [Fact]
+    public void Enc03b_OhlcInvariants_ValidEquality_Inverted_NonFinite_AndOverflow()
+    {
+        // Flat equality passes
+        var equal = NumericInterchangeBoundary.ValidateOhlcBoundary(100m, 100m, 100m, 100m);
+        Assert.Equal((100m, 100m, 100m, 100m), equal);
+
+        // Inverted OHLC fails
+        Assert.Throws<InvalidDataException>(() => NumericInterchangeBoundary.ValidateOhlcBoundary(100m, 99m, 95m, 98m));
+        Assert.Throws<InvalidDataException>(() => NumericInterchangeBoundary.ValidateOhlcBoundary(100m, 105m, 101m, 102m));
+
+        // Non-finite float input rejected before decimal conversion
+        Assert.Throws<ArgumentException>(() =>
+            NumericInterchangeBoundary.ValidateOhlcBoundaryFromFloats(100.0, double.NaN, 95.0, 99.0));
+        Assert.Throws<ArgumentException>(() =>
+            NumericInterchangeBoundary.ValidateOhlcBoundaryFromFloats(100.0, 105.0, double.NegativeInfinity, 99.0));
+
+        // Out-of-range storage magnitude raises DECIMAL_OVERFLOW
+        var ohlcEx = Assert.Throws<NumericInterchangeException>(() =>
+            NumericInterchangeBoundary.ValidateOhlcBoundary(100m, 1000000000000000000m, 90m, 95m));
+        Assert.Equal(NumericInterchangeBoundary.DecimalOverflowErrorCode, ohlcEx.ErrorCode);
+    }
+
+    private static string ResolvePythonSync()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            PythonEmbeddedInstaller.SetupAsync().GetAwaiter().GetResult();
+            return PythonEmbeddedInstaller.ExecutablePath(PythonInterpreterLocator.ExecutableName);
+        }
+
+        return PythonInterpreterLocator.TryResolveExecutable(out string located) ? located : "python3";
+    }
+
+    private static string RunPythonSnippet(string pythonExe, string code, params string[] args)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = pythonExe,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(code);
+        foreach (string a in args) psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi)!;
+        string stdout = proc.StandardOutput.ReadToEnd();
+        string stderr = proc.StandardError.ReadToEnd();
+        Assert.True(proc.WaitForExit(15000), stderr);
+        Assert.True(proc.ExitCode == 0, stderr);
+        return stdout;
     }
 
     // --- helpers ---------------------------------------------------------------------------------------------------------------------

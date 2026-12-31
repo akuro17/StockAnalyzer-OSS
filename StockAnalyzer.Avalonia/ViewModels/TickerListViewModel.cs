@@ -2971,7 +2971,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             if (sessionCts.Token.IsCancellationRequested) break;
             var model = new SyncItemModel(symbol, "D1");
-            var itemVm = new SyncItemViewModel(model);
+            var itemVm = new SyncItemViewModel(model, _dispatcherService);
 
             // Reusable progress reporter allocated once per ticker item
             var progress = new SyncProgressReporter(model, itemVm, _dispatcherService);
@@ -3075,7 +3075,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                     else
                     {
                         _logger.LogError(ex, "Sync failed for {Symbol}: {Message}", symbol, ex.Message);
-                        model.MarkError(ex.Message);
+                        model.MarkError(ex.Message, (ex as PythonSyncOutcomeException)?.QuarantinedEntry);
 
                         if (rollbackOnFailure && ex is not PythonSyncRejectedException && ex is not PythonSyncOutcomeException)
                         {
@@ -3933,20 +3933,44 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
     public void Receive(TickerSelectedMessage message)
     {
-        _dispatcherService.Post(static state =>
+        _dispatcherService.Post(static state => state.vm.ApplySyncedSelection(state.message.Value), (vm: this, message));
+    }
+
+    /// <summary>
+    /// Synchronizes <see cref="SelectedItem"/> and <see cref="SelectedTicker"/> to match the active
+    /// chart symbol without re-broadcasting <see cref="TickerSelectedMessage"/>.
+    /// </summary>
+    public void SyncSelectionFromActiveChart(string? ticker)
+    {
+        if (string.IsNullOrEmpty(ticker)) return;
+        if (string.Equals(_selectedTicker, ticker, StringComparison.Ordinal)
+            && string.Equals(SelectedItem?.Symbol, ticker, StringComparison.OrdinalIgnoreCase))
         {
-            state.vm._isSyncingSelection = true;
-            try
-            {
-                var ticker = state.message.Value;
-                state.vm.SelectedItem = state.vm.DisplayItems.FirstOrDefault(i => i.Symbol == ticker);
-                state.vm.SelectedTicker = ticker;
-            }
-            finally
-            {
-                state.vm._isSyncingSelection = false;
-            }
-        }, (vm: this, message));
+            return;
+        }
+
+        if (_dispatcherService.CheckAccess())
+        {
+            ApplySyncedSelection(ticker);
+        }
+        else
+        {
+            _dispatcherService.Post(static state => state.vm.ApplySyncedSelection(state.ticker), (vm: this, ticker));
+        }
+    }
+
+    private void ApplySyncedSelection(string ticker)
+    {
+        _isSyncingSelection = true;
+        try
+        {
+            SelectedItem = DisplayItems.FirstOrDefault(i => i.Symbol == ticker);
+            SelectedTicker = ticker;
+        }
+        finally
+        {
+            _isSyncingSelection = false;
+        }
     }
 
     /// <summary>

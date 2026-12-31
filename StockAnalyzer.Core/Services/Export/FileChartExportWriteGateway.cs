@@ -506,6 +506,7 @@ public sealed class FileChartExportWriteGateway : IChartExportWriteGateway
                         Aborted = request.Aborted,
                         AbortReason = request.AbortReason,
                         Entries = mergedEntries,
+                        LastRunExceptions = request.LastRunExceptions is { Count: > 0 } exceptions ? exceptions : null,
                     };
 
                     byte[] manifestBytes = SerializeManifestUtf8Lf(document);

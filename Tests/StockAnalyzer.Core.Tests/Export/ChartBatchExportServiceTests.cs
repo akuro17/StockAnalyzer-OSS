@@ -21,8 +21,10 @@ public sealed class ChartBatchExportServiceTests : IDisposable
 {
     private readonly string _tempRoot;
 
-    public ChartBatchExportServiceTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public ChartBatchExportServiceTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _tempRoot = Path.Combine(Path.GetTempPath(), $"sa_core_batch_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempRoot);
     }
@@ -78,6 +80,324 @@ public sealed class ChartBatchExportServiceTests : IDisposable
         using var lowBudget = new ResourceBudgetCoordinator(explicitCeilingBytes: 24L * 1024 * 1024);
         int lowCap = limits.ComputeParallelism(1920, 1200, lowBudget);
         Assert.Equal(1, lowCap);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(24)]
+    [InlineData(49)]
+    public async Task QuarantinedUnit_LeavesOtherFortyNineImagesIntact(int quarantineAt)
+    {
+        string[] symbols = Enumerable.Range(0, 50).Select(i => FormattableString.Invariant($"S{i:D4}")).ToArray();
+        var market = CreateMockGateway(symbols);
+        string symbol = symbols[quarantineAt];
+        Quarantine(market, symbol);
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        var result = await service.ExecuteAsync(new ChartBatchExportRequest
+        {
+            Symbols = symbols, TimeFrames = new[] { TimeFrame.D1 }, BarCount = 40, LookbackBars = 40,
+            Width = 640, Height = 480, MaxParallelismOverride = 1, ConflictPolicy = ChartBatchConflictPolicy.Overwrite,
+            ManifestMode = ChartExportManifestMode.CliSingle,
+        });
+        Assert.Equal((49, 0, 1, 0, false), (result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted));
+        Assert.Equal(OhlcQuarantinedSymbolException.ReasonCode, Assert.Single(result.Failures).Code);
+        Assert.Equal(49, Directory.GetFiles(_tempRoot, "*.png").Length);
+        Assert.False(File.Exists(Path.Combine(_tempRoot, symbol + "_D1.png")));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(20)]
+    [InlineData(21)]
+    public async Task FailureSampleCap_DoesNotLimitOrderedManifestEvidence(int count)
+    {
+        string[] symbols = Enumerable.Range(0, 21).Select(i => FormattableString.Invariant($"S{i:D4}")).ToArray();
+        var market = CreateMockGateway(symbols);
+        foreach (string symbol in symbols.Take(count)) Quarantine(market, symbol);
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        var result = await service.ExecuteAsync(Request(symbols));
+        Assert.Equal((21 - count, 0, count, 0, false), (result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted));
+        Assert.Equal(Math.Min(count, 20), result.Failures.Count);
+        Assert.Equal(count > 20, result.FailuresTruncated);
+        Assert.Equal(symbols.Take(count), result.ExceptionTargets!.Select(r => r.Symbol));
+        var doc = (await writer.ReadManifestSnapshotAsync(null)).Document!;
+        Assert.Equal(count, doc.LastRunExceptions?.Count ?? 0);
+        if (count == 0) Assert.Null(doc.LastRunExceptions);
+    }
+
+    [Fact]
+    public async Task PreskippedMainRemainsSkippedWhenItsOtherVariantHitsQuarantine()
+    {
+        string[] symbols = ["S0000"];
+        var market = CreateMockGateway(symbols);
+        Quarantine(market, symbols[0]);
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        string oldFile = Path.Combine(_tempRoot, "S0000_D1.png");
+        byte[] existing = [9, 7, 4]; await File.WriteAllBytesAsync(oldFile, existing);
+        var oldTime = File.GetLastWriteTimeUtc(oldFile);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        var sma = DefaultCoreIndicatorSettings.GetDefault().First(x => x.TypeEnum == IndicatorType.SMA);
+        var result = await service.ExecuteAsync(Request(symbols) with { ExportIndicatorsSeparately = true,
+            OverlayCount = 1, Indicators = [new("ma", "SMA", sma, true)], ConflictPolicy = ChartBatchConflictPolicy.SkipExisting });
+        Assert.Equal((2, 0, 1, 1, 0, false), (result.Requested, result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted));
+        var row = Assert.Single(result.ExceptionTargets!);
+        Assert.Equal((1, "ma", "S0000_D1_ind_ma.png"), (row.TargetOrdinal, row.IndicatorId, row.RelativeKey));
+        Assert.Equal(existing, await File.ReadAllBytesAsync(oldFile));
+        Assert.Equal(oldTime, File.GetLastWriteTimeUtc(oldFile));
+    }
+
+    [Fact]
+    public async Task UnequalTimeframeVariants_UseActualFileCountBeforeDispatch()
+    {
+        var symbols = new[] { "S0000" };
+        var market = CreateMockGateway(symbols);
+        Quarantine(market, symbols[0]);
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        var sma = DefaultCoreIndicatorSettings.GetDefault().First(x => x.TypeEnum == IndicatorType.SMA);
+        var request = Request(symbols) with { TimeFrames = [TimeFrame.D1, TimeFrame.W1], ExportIndicatorsSeparately = true,
+            IndicatorsByTimeFrame = new Dictionary<TimeFrame,IReadOnlyList<ChartBatchIndicatorInput>>
+            {
+                [TimeFrame.D1] = [], [TimeFrame.W1] = [new("ma", "SMA", sma, true)],
+            }, OverlayCount = 1 };
+        var result = await service.ExecuteAsync(request);
+        Assert.Equal((3, 3, 0), (result.Requested, result.Failed, result.Cancelled));
+        Assert.Equal(new[] { (0, 0), (1, 0), (1, 1) }, result.ExceptionTargets!.Select(row => (row.UnitIndex, row.TargetOrdinal)));
+        var error = await Assert.ThrowsAsync<ChartBatchExportException>(() => service.ExecuteAsync(request with
+            { Limits = request.Limits with { MaxChartExportImages = 2 } }));
+        Assert.Equal(ChartBatchErrorCode.LimitExceeded, error.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ParallelQuarantineAndFatalStore_PreserveSettledWorkAndPlanOrder()
+    {
+        var symbols = new[] { "A", "B", "C", "D" };
+        var market = CreateMockGateway(symbols);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var q = new OhlcQuarantinedSymbolException(new("A", 1, 1, 1, 0, null, ["invalid"], DateTimeOffset.UnixEpoch));
+        async Task<IReadOnlyList<CandleData>> DelayedQuarantine()
+        {
+            entered.TrySetResult();
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            throw q;
+        }
+        market.Setup(g => g.GetCandlesAsync("A", It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(DelayedQuarantine);
+        market.Setup(g => g.GetCandlesAsync("B", It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(async () => { await entered.Task.WaitAsync(TimeSpan.FromSeconds(10)); return CreateSeries("B"); });
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        market.Setup(g => g.GetCandlesAsync("C", It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new QuarantineManifestCorruptException("Invalid store."));
+        var result = await service.ExecuteAsync(Request(symbols) with { MaxParallelismOverride = 2 },
+            new SyncProgress<ChartBatchProgress>(p => { if (p.CurrentSymbol == "C") released.TrySetResult(); }));
+        Assert.True(result.Aborted);
+        Assert.Equal((1, 2, 1), (result.Succeeded, result.Failed, result.Cancelled));
+        Assert.Equal(new[] { "A", "C", "D" }, result.ExceptionTargets!.Select(x => x.Symbol));
+        Assert.True(File.Exists(Path.Combine(_tempRoot, "B_D1.png")));
+    }
+
+    [Fact]
+    public void Retry1_PublicResultKeepsLegacyConstructorAndDeconstruct()
+    {
+        var type = typeof(ChartBatchExportResult);
+        Assert.Contains(type.GetConstructors(), c => c.GetParameters().Length == 16 &&
+            c.GetParameters()[15].Name == "TypedImages");
+        Assert.Contains(type.GetMethods(), m => m.Name == "Deconstruct" && m.GetParameters().Length == 16);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Retry1_FirstAbortCauseSurvivesLinkedTokenCallback(bool cancelFirst)
+    {
+        using var external = new CancellationTokenSource();
+        var market = CreateMockGateway(["A", "B"]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        market.Setup(g => g.GetCandlesAsync("A", It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, TimeFrame _, int _, CancellationToken linked) =>
+            {
+                if (cancelFirst)
+                    linked.Register(() =>
+                    {
+                        release.TrySetResult();
+                        reported.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                    });
+                entered.TrySetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                throw new IOException("Fixture fatal read.");
+            });
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        var call = service.ExecuteAsync(Request(["A", "B"]), new SyncProgress<ChartBatchProgress>(p =>
+        {
+            reported.TrySetResult();
+            if (!cancelFirst) external.Cancel();
+        }), external.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        if (cancelFirst) external.Cancel(); else release.TrySetResult();
+        var result = await call.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal((1, 1, true), (result.Failed, result.Cancelled, result.Aborted));
+        var document = (await writer.ReadManifestSnapshotAsync(null)).Document!;
+        Assert.Equal(cancelFirst ? "Batch export was cancelled." : "Fixture fatal read.", document.AbortReason);
+    }
+
+    private static ChartBatchExportRequest Request(string[] symbols) => new()
+    {
+        Symbols = symbols, TimeFrames = [TimeFrame.D1], BarCount = 40, LookbackBars = 40,
+        Width = 640, Height = 480, MaxParallelismOverride = 1, ConflictPolicy = ChartBatchConflictPolicy.Overwrite,
+        ManifestMode = ChartExportManifestMode.CliSingle,
+    };
+
+    [Fact]
+    public async Task CancelAfterFourWritesAndOneQuarantine_RecordsAllFortyFiveUnprocessedTargets()
+    {
+        string[] symbols = Enumerable.Range(0, 50).Select(i => FormattableString.Invariant($"S{i:D4}")).ToArray();
+        var market = CreateMockGateway(symbols);
+        Quarantine(market, symbols[4]);
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        using var cts = new CancellationTokenSource();
+        var result = await service.ExecuteAsync(new ChartBatchExportRequest
+        {
+            Symbols = symbols, TimeFrames = new[] { TimeFrame.D1 }, BarCount = 40, LookbackBars = 40,
+            Width = 640, Height = 480, MaxParallelismOverride = 1, ConflictPolicy = ChartBatchConflictPolicy.Overwrite,
+            ManifestMode = ChartExportManifestMode.CliSingle,
+        }, new SyncProgress<ChartBatchProgress>(p => { if (p.CompletedUnits == 5) cts.Cancel(); }), cts.Token);
+        Assert.Equal((4, 0, 1, 45, true), (result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted));
+        var snapshot = (await writer.ReadManifestSnapshotAsync(null)).Document!;
+        var rows = Assert.IsAssignableFrom<IReadOnlyList<ChartExportExceptionTarget>>(snapshot.LastRunExceptions);
+        Assert.Equal(result.ExceptionTargets!.ToArray(), rows.ToArray());
+        Assert.Equal(46, rows.Count);
+        for (int j = 0; j < rows.Count; j++)
+        {
+            var row = rows[j];
+            Assert.Equal((symbols[4+j], "D1", 0, 4+j, symbols[4+j] + "_D1.png"),
+                (row.Symbol, row.TimeFrame, row.TargetOrdinal, row.UnitIndex, row.RelativeKey));
+            Assert.Equal(j == 0 ? "failed" : "unprocessed", row.Status);
+            Assert.Equal(j == 0 ? OhlcQuarantinedSymbolException.ReasonCode : null, row.ReasonCode);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Slow")]
+    public async Task Milestone_CanonicalSingleCoreBatch_1057SymbolsThreeFramesDecodesExactly3039NewPngs()
+    {
+        string[] symbols = Enumerable.Range(0, 1057).Select(i => FormattableString.Invariant($"S{i:D4}")).ToArray();
+        TimeFrame[] frames = [TimeFrame.D1, TimeFrame.W1, TimeFrame.MN1];
+        var market = CreateMockGateway(symbols);
+        foreach (string symbol in symbols.Take(44)) Quarantine(market, symbol);
+        DateTime oldTime = new(2025, 1, 3, 12, 0, 0, DateTimeKind.Utc);
+        byte[] prior = [83, 65, 45, 80, 82, 73, 79, 82];
+        foreach (string symbol in symbols)
+        foreach (TimeFrame tf in frames)
+        {
+            string path = Path.Combine(_tempRoot, ChartExportPathValidator.BuildChartPngFileName(symbol, tf.ToString()));
+            await File.WriteAllBytesAsync(path, prior);
+            File.SetLastWriteTimeUtc(path, oldTime);
+        }
+        var writer = new FileChartExportWriteGateway(_tempRoot);
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer, budget, new FakeAppearanceSource());
+        var result = await service.ExecuteAsync(new ChartBatchExportRequest
+        {
+            Symbols = symbols, TimeFrames = frames, BarCount = 40, LookbackBars = 40,
+            Width = 640, Height = 480, EnforceBatchLimits = false, ConflictPolicy = ChartBatchConflictPolicy.Overwrite,
+            ExportIndicatorsSeparately = false, ManifestMode = ChartExportManifestMode.CliSingle,
+        });
+        Assert.Equal((3171, 3039, 0, 132, 0, false, true),
+            (result.Requested, result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted, result.ManifestWritten));
+        for (int i = 0; i < symbols.Length; i++)
+        foreach (TimeFrame tf in frames)
+        {
+            string path = Path.Combine(_tempRoot, ChartExportPathValidator.BuildChartPngFileName(symbols[i], tf.ToString()));
+            if (i < 44)
+            {
+                Assert.Equal(prior, await File.ReadAllBytesAsync(path));
+                Assert.Equal(oldTime, File.GetLastWriteTimeUtc(path));
+            }
+            else
+            {
+                Assert.True(File.GetLastWriteTimeUtc(path) > oldTime);
+                using var decoded = SkiaSharp.SKBitmap.Decode(path);
+                Assert.NotNull(decoded);
+                Assert.Equal((640, 480), (decoded.Width, decoded.Height));
+            }
+        }
+    }
+
+    private static void Quarantine(Mock<IReadOnlyStockAnalyzerGateway> market, string symbol)
+    {
+        market.Setup(g => g.GetCandlesAsync(symbol, It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OhlcQuarantinedSymbolException(new(symbol, 8192, 1000, 1, 0, "2026-01-02",
+                new[] { "HighBelowLow" }, DateTimeOffset.UnixEpoch)));
+    }
+
+    [Fact]
+    public async Task FixedClockCleanLegacySurface_RecordsPngAndManifestByteHashes()
+    {
+        string[] symbols = ["FIXED"];
+        var market = CreateMockGateway(symbols);
+        var bars = Enumerable.Range(0, 60).Select(i => new CandleData(new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc).AddDays(i),
+            100m+i, 103m+i, 98m+i, 101m+i, 110000+i)).ToArray();
+        market.Setup(g => g.GetCandlesAsync("FIXED", It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, TimeFrame _, int count, CancellationToken _) => (IReadOnlyList<CandleData>)bars.TakeLast(count).ToArray());
+        market.Setup(g => g.GetCandlesUpToAsync("FIXED", It.IsAny<TimeFrame>(), It.IsAny<DateOnly>(),
+            It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync((string _, TimeFrame _, DateOnly end, int count, CancellationToken _) =>
+                (IReadOnlyList<CandleData>)bars.Where(b => DateOnly.FromDateTime(b.Timestamp) <= end).TakeLast(count).ToArray());
+        var actual = new FileChartExportWriteGateway(_tempRoot);
+        var writer = new Mock<IChartExportWriteGateway>();
+        writer.SetupGet(w => w.ExportRootDirectory).Returns(_tempRoot);
+        var timestamp = new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+        writer.Setup(w => w.WriteImageAsync(It.IsAny<ChartExportImageWriteRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((ChartExportImageWriteRequest image, CancellationToken ct) => actual.WriteImageAsync(image with
+                { Metadata = image.Metadata is null ? null : image.Metadata with { GeneratedAt = timestamp.UtcDateTime } }, ct));
+        writer.Setup(w => w.WriteManifestAsync(It.IsAny<ChartExportManifestWriteRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((ChartExportManifestWriteRequest manifest, CancellationToken ct) => actual.WriteManifestAsync(manifest with
+                { GeneratedAtUtc = timestamp, Entries = manifest.Entries.Select(e => e with { UpdatedAtUtc = timestamp }).ToArray() }, ct));
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var service = new ChartBatchExportService(market.Object, writer.Object, budget, new FakeAppearanceSource());
+        var result = await service.ExecuteAsync(Request(symbols));
+        Assert.Equal((1, 0, 0, 0, false), (result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted));
+        foreach (var entry in new[] { ("assembly", typeof(ChartBatchExportService).Assembly.Location),
+                     ("png", Path.Combine(_tempRoot, "FIXED_D1.png")), ("manifest", Path.Combine(_tempRoot, "manifest.json")) })
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(entry.Item2);
+            _output.WriteLine($"{entry.Item1} bytes={bytes.Length} SHA256={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))}");
+        }
+    }
+
+    [Fact]
+    public async Task CancellationDuringManifestCommit_AbortsWithNoOutstandingImages()
+    {
+        string[] symbols = ["A"];
+        var actual = new FileChartExportWriteGateway(_tempRoot);
+        var writer = new Mock<IChartExportWriteGateway>();
+        writer.SetupGet(w => w.ExportRootDirectory).Returns(_tempRoot);
+        writer.Setup(w => w.WriteImageAsync(It.IsAny<ChartExportImageWriteRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((ChartExportImageWriteRequest r, CancellationToken ct) => actual.WriteImageAsync(r, ct));
+        writer.Setup(w => w.WriteManifestAsync(It.IsAny<ChartExportManifestWriteRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OperationCanceledException());
+        writer.Setup(w => w.TryWriteAbortedManifestAsync(It.IsAny<ChartExportManifestWriteRequest>(), It.IsAny<IEnumerable<string>?>(), It.IsAny<CancellationToken>()))
+            .Returns((ChartExportManifestWriteRequest r, IEnumerable<string>? temp, CancellationToken ct) => actual.TryWriteAbortedManifestAsync(r, temp, ct));
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 512L * 1024 * 1024);
+        var result = await new ChartBatchExportService(CreateMockGateway(symbols).Object, writer.Object, budget,
+            new FakeAppearanceSource()).ExecuteAsync(Request(symbols));
+        Assert.Equal((1, 0, 0, 0, true, true), (result.Succeeded, result.Skipped, result.Failed, result.Cancelled, result.Aborted, result.ManifestWritten));
+        Assert.Empty(result.ExceptionTargets!);
     }
 
     [Fact]

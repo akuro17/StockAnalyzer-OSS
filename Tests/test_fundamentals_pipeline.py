@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager, nullcontext
 import datetime
 from decimal import Decimal
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -861,3 +863,429 @@ def test_ip08_edinet_document_identity_does_not_compare_zip_path_or_stats(tmp_pa
 def test_ip08_assertions_are_active():
     assert sys.flags.optimize == 0
     assert __debug__
+
+
+# Fixed-clock reports captured before adding the pipeline-only failure result.
+@pytest.mark.parametrize("body,code,expected_sha", [
+    ("", 0, "78f2e391189f8dbd6c4e247bb4c53ad75b4b601a6b6609e23302579aaf20be41"),
+    ("{}\n", 1, "3bacb285554ff0bc29606caa0b03370ee0314434032fa686a039ee251a8e9dda"),
+])
+def test_pipeline_normal_report_bytes(tmp_path, monkeypatch, body, code, expected_sha):
+    manifest = tmp_path / "m.jsonl"
+    manifest.write_text(body, encoding="utf-8")
+    pipe = sync_fundamentals_pipeline
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: _FIXED_UTC)
+    actual, report = pipe.run_pipeline(edinet_manifest=manifest, data_root=tmp_path, emit_progress=False)
+    raw = next(fundamentals_store.get_reports_dir(tmp_path).glob("pipeline-*.json")).read_bytes()
+    assert actual == code
+    assert raw == (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode()
+    assert hashlib.sha256(raw).hexdigest() == expected_sha
+
+
+_FIXED_UTC = datetime.datetime(2020, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+
+
+def _raise_private(error):
+    def fail(*args, **kwargs):
+        raise error("private fixture detail")
+    return fail
+
+
+def _break_temp_cleanup(monkeypatch):
+    cls = sync_fundamentals_pipeline.tempfile.TemporaryDirectory
+    original = cls.__exit__
+
+    def broken_exit(self, *args):
+        original(self, *args)
+        raise OSError("private cleanup detail")
+
+    monkeypatch.setattr(cls, "__exit__", broken_exit)
+
+
+def _expected_failure(stage, error="RuntimeError", state="not_started", normal="not_started", dry=False, saved=True):
+    return {"schemaVersion": fundamentals_store.SCHEMA_VERSION, "status": "failed",
+            "startedAt": "2020-01-02T03:04:05Z", "completedAt": "2020-01-02T03:04:05Z",
+            "dryRun": dry, "stage": stage, "errorType": error,
+            "stateWrite": state, "reportWrite": normal, "failureReportSaved": saved}
+
+
+@pytest.mark.parametrize("fault,stage,state,normal", [
+    ("progress0", "initial_progress", "not_started", "not_started"),
+    ("state_read", "state_read", "not_started", "not_started"),
+    ("definitions", "definitions", "not_started", "not_started"),
+    ("temp_create", "temp_create", "not_started", "not_started"),
+    ("progress20", "temp_create", "not_started", "not_started"),
+    ("progress50", "temp_create", "not_started", "not_started"),
+    ("jsonl", "jsonl", "not_started", "not_started"),
+    ("import", "import", "not_started", "not_started"),
+    ("progress80", "import", "not_started", "not_started"),
+    ("aggregate", "aggregate", "not_started", "not_started"),
+    ("state_write", "state_write", "attempted", "not_started"),
+    ("report_build", "report_build", "committed", "not_started"),
+    ("report_write", "report_write", "committed", "attempted"),
+    ("progress100", "final_progress", "committed", "committed"),
+    ("cleanup", "cleanup", "committed", "committed"),
+    ("import+cleanup", "import", "not_started", "not_started"),
+    ("checkpoint+cleanup", "state_write", "attempted", "not_started"),
+    ("denied", "definitions", "not_started", "not_started"),
+    ("dry", "definitions", "not_started", "not_started"),
+])
+def test_pipeline_failure_boundaries(tmp_path, monkeypatch, capsys, fault, stage, state, normal):
+    pipe = sync_fundamentals_pipeline
+    source = tmp_path / "single.jsonl"
+    source.write_text(json.dumps(_path_a_fact()) + "\n", encoding="utf-8")
+    data = tmp_path / "data"
+    state_dir = fundamentals_store.get_state_dir(data)
+    state_path = state_dir / pipe.STATE_FILE_NAME
+    store_path = fundamentals_store.get_store_dir(data) / "7203-T.facts.parquet"
+    reports = fundamentals_store.get_reports_dir(data)
+    before = b'{ "schemaVersion":1,"edinetDocs":{},"edgarFiles":{},"jsonlFiles":{} }\n'
+    if fault != "dry":
+        state_dir.mkdir(parents=True)
+        state_path.write_bytes(before)
+        reports.mkdir(parents=True, exist_ok=True)
+        (reports / "pipeline-20200102T030405Z.json").write_bytes(b"old-report")
+    error = "OSError" if fault == "cleanup" else "ValueError" if fault == "checkpoint+cleanup" else "RuntimeError"
+    if fault == "cleanup" or fault.endswith("+cleanup"):
+        _break_temp_cleanup(monkeypatch)
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: _FIXED_UTC)
+    if fault in ("definitions", "denied", "dry", "state_read", "jsonl"):
+        attr = {"state_read": "_load_state", "jsonl": "_hash_and_scan_jsonl"}.get(fault, "load_item_definitions")
+        monkeypatch.setattr(pipe, attr, _raise_private(RuntimeError))
+    if fault == "temp_create":
+        monkeypatch.setattr(pipe.tempfile.TemporaryDirectory, "__enter__", _raise_private(RuntimeError))
+
+    progress = []
+    def emit(pct, enabled):
+        if fault == f"progress{pct}":
+            raise RuntimeError("private progress detail")
+        progress.append(pct)
+    monkeypatch.setattr(pipe, "_emit_progress", emit)
+
+    imports = []
+    original_import = import_fundamentals.run_import
+    def run_import(*args, **kwargs):
+        imports.append(1)
+        if fault in ("import", "import+cleanup"):
+            raise RuntimeError("private import detail")
+        result = original_import(*args, **kwargs)
+        if fault == "aggregate":
+            class BadSymbols(dict):
+                items = _raise_private(RuntimeError)
+            result[1]["symbols"] = BadSymbols()
+        return result
+    monkeypatch.setattr(import_fundamentals, "run_import", run_import)
+
+    attempted = []
+    observed_store = []
+    original_write = pipe.atomic_write_json
+    def write(path, payload):
+        if payload.get("status") == "failed":
+            with pytest.raises(fundamentals_store.WriterLockError):
+                with fundamentals_store.acquire_pipeline_lock(state_dir):
+                    pytest.fail("failure report must be saved under the pipeline lock")
+            attempted.append((path, dict(payload)))
+            if fault == "denied":
+                raise PermissionError("private persistence detail")
+        elif path == state_path:
+            observed_store.append(store_path.read_bytes())
+            if fault in ("state_write", "checkpoint+cleanup"):
+                raise (ValueError if fault.endswith("+cleanup") else RuntimeError)("private checkpoint detail")
+        elif fault == "report_write":
+            raise RuntimeError("private report detail")
+        original_write(path, payload)
+    monkeypatch.setattr(pipe, "atomic_write_json", write)
+    if fault == "report_build":
+        original_format = pipe._format_utc_iso
+        def format_utc(ts):
+            if state_path.read_bytes() != before and not getattr(format_utc, "failed", False):
+                format_utc.failed = True
+                raise RuntimeError("private report detail")
+            return original_format(ts)
+        monkeypatch.setattr(pipe, "_format_utc_iso", format_utc)
+
+    code, report = pipe.run_pipeline(jsonl_inputs=[source], data_root=data, dry_run=fault == "dry")
+    saved = fault not in ("denied", "dry")
+    assert (code, report) == (4, _expected_failure(stage, error, state, normal, fault == "dry", saved))
+    assert len(imports) == int(stage in ("import", "aggregate", "state_write", "report_build", "report_write", "final_progress", "cleanup"))
+    assert (100 in progress) == (fault == "cleanup")
+    stderr = capsys.readouterr().err.splitlines()
+    assert stderr == (["OSError"] if fault.endswith("+cleanup") else ["PermissionError"] if fault == "denied" else [])
+    if fault == "dry":
+        assert not data.exists() and not attempted
+        return
+    assert len(attempted) == 1
+    path, payload = attempted[0]
+    assert payload == {**report, "failureReportSaved": True}
+    suffix = "-2" if normal == "committed" else "-1"
+    assert path == reports / f"pipeline-20200102T030405Z{suffix}.json"
+    if saved:
+        assert json.loads(path.read_bytes()) == report
+    else:
+        assert not path.exists()
+    assert (reports / "pipeline-20200102T030405Z.json").read_bytes() == b"old-report"
+    assert len(list(reports.glob("pipeline-*.json"))) == 1 + int(normal == "committed") + int(saved)
+    if normal == "committed":
+        assert json.loads((reports / "pipeline-20200102T030405Z-1.json").read_bytes())["status"] == "ok"
+    if state == "committed":
+        assert pipe._normalize_path_key(source) in json.loads(state_path.read_bytes())["jsonlFiles"]
+    else:
+        assert state_path.read_bytes() == before
+    if observed_store:
+        assert store_path.read_bytes() == observed_store[0]
+    with fundamentals_store.acquire_pipeline_lock(state_dir):
+        pass
+
+
+@pytest.mark.parametrize("source,hook,stage", [
+    ("EDINET", "_prepare_edinet_delta_manifest", "edinet"), ("EDGAR", "_extract_edgar_dir", "edgar"),
+    ("EDINET", "_atomic_write_jsonl", "extract_write"),
+    ("EDINET", 20, "edinet"), ("EDGAR", 50, "edgar"),
+])
+def test_pipeline_reached_source_stage(tmp_path, monkeypatch, source, hook, stage):
+    pipe = sync_fundamentals_pipeline
+    inputs, *_ = _ip08_source(tmp_path, source)
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: _FIXED_UTC)
+    if isinstance(hook, int):
+        def emit(pct, enabled):
+            if pct == hook:
+                raise RuntimeError()
+        monkeypatch.setattr(pipe, "_emit_progress", emit)
+    else:
+        monkeypatch.setattr(pipe if hook.startswith("_prepare") else extract_fundamentals, hook, _raise_private(RuntimeError))
+    assert pipe.run_pipeline(**inputs, data_root=tmp_path / "data", dry_run=True) == (
+        4, _expected_failure(stage, dry=True, saved=False))
+
+
+@pytest.mark.parametrize("kind", ["KeyboardInterrupt", "SystemExit", "WriterLockError", "input", "import-input", "import-lock"])
+def test_pipeline_cleanup_cannot_replace_interruption_or_handled_result(tmp_path, monkeypatch, capsys, kind):
+    pipe = sync_fundamentals_pipeline
+    _break_temp_cleanup(monkeypatch)
+    src = tmp_path / "input.jsonl"
+    src.write_bytes(b"\xef\xbb\xbf" if kind == "input" else b"{}\n")
+    root = tmp_path / "data"
+    def run():
+        return pipe.run_pipeline(jsonl_inputs=[src], data_root=root, emit_progress=False)
+    if kind in ("KeyboardInterrupt", "SystemExit"):
+        error = KeyboardInterrupt if kind == "KeyboardInterrupt" else SystemExit
+        monkeypatch.setattr(import_fundamentals, "run_import", _raise_private(error))
+        with pytest.raises(error, match="private fixture detail"):
+            run()
+    elif kind == "WriterLockError":
+        monkeypatch.setattr(import_fundamentals, "run_import", _raise_private(pipe.WriterLockError))
+        assert run() == (3, {"error": "private fixture detail"})
+    elif kind == "input":
+        code, report = run()
+        assert code == 2 and "BOM" in report["error"]
+    else:
+        expected = (2 if kind == "import-input" else 3, {"error": "handled"})
+        monkeypatch.setattr(import_fundamentals, "run_import", lambda *a, **kw: expected)
+        assert run() == expected
+    assert capsys.readouterr().err.splitlines() == ["OSError"]
+    assert not list(fundamentals_store.get_reports_dir(root).glob("pipeline-*.json"))
+
+
+@pytest.mark.parametrize("where", ["enter", "start", "release"])
+def test_pipeline_non_business_boundaries_still_raise(tmp_path, monkeypatch, where):
+    pipe = sync_fundamentals_pipeline
+    @contextmanager
+    def lock(state_dir):
+        if where == "enter":
+            raise RuntimeError("enter")
+        try:
+            yield
+        finally:
+            if where == "release":
+                raise RuntimeError("release")
+    monkeypatch.setattr(pipe, "acquire_pipeline_lock", lock)
+    if where == "start":
+        monkeypatch.setattr(pipe, "_utc_iso_now", _raise_private(RuntimeError))
+    root = tmp_path / "data"
+    with pytest.raises(RuntimeError):
+        pipe.run_pipeline(jsonl_dir=tmp_path, data_root=root, emit_progress=False)
+    assert all(json.loads(p.read_bytes())["status"] != "failed"
+               for p in fundamentals_store.get_reports_dir(root).glob("pipeline-*.json"))
+
+
+@pytest.mark.parametrize("expected", range(5))
+def test_pipeline_subprocess_exit_and_public_json(tmp_path, expected):
+    pipe_script = PYTHON_DIR / "sync_fundamentals_pipeline.py"
+    root = tmp_path / "data"
+    manifest = tmp_path / "m.jsonl"
+    manifest.write_text("{}\n" if expected == 1 else "", encoding="utf-8")
+    cmd = [sys.executable, str(pipe_script)]
+    if expected == 4:
+        # Test-process injection only; main's arguments and the installed CLI remain unchanged.
+        code = ("import sys;sys.path.insert(0,sys.argv.pop(1));import sync_fundamentals_pipeline as p;"
+                "p.load_item_definitions=lambda: (_ for _ in ()).throw(RuntimeError('private cli detail'));"
+                "sys.exit(p.main())")
+        cmd = [sys.executable, "-c", code, str(PYTHON_DIR)]
+    args = [] if expected == 2 else ["--edinet-manifest", str(manifest)]
+    cm = fundamentals_store.acquire_pipeline_lock(fundamentals_store.get_state_dir(root)) if expected == 3 else nullcontext()
+    with cm:
+        out = subprocess.run(cmd + args + ["--data-root", str(root)], cwd=tmp_path, capture_output=True,
+                             text=True, check=False, timeout=45)
+    lines = out.stdout.splitlines()
+    progress = [s for s in lines if s.startswith("PROGRESS:")]
+    assert out.returncode == expected, out.stderr
+    report = json.loads("\n".join(lines[len(progress):]))
+    assert report.get("status") == {0: "ok", 1: "partial_failure", 4: "failed"}.get(expected)
+    if expected == 4:
+        assert progress == ["PROGRESS:0"]
+        assert report["stage"] == "definitions" and report["errorType"] == "RuntimeError"
+        assert report["failureReportSaved"] is True
+        assert "private cli detail" not in out.stdout + out.stderr
+    elif expected in (2, 3):
+        assert set(report) == {"error"} and not progress
+
+
+@pytest.mark.parametrize("target", ["state", "report"])
+def test_pipeline_write_that_raises_after_replace_is_still_attempted(tmp_path, monkeypatch, target):
+    pipe = sync_fundamentals_pipeline
+    data = tmp_path / "data"
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: _FIXED_UTC)
+    write = pipe.atomic_write_json
+    def write_then_raise(path, payload):
+        write(path, payload)
+        if target == "state" and path.name == pipe.STATE_FILE_NAME or target == "report" and payload.get("status") == "ok":
+            raise RuntimeError("after replace")
+    monkeypatch.setattr(pipe, "atomic_write_json", write_then_raise)
+    code, report = pipe.run_pipeline(jsonl_dir=tmp_path, data_root=data, emit_progress=False)
+    assert code == 4 and report == _expected_failure(
+        "state_write" if target == "state" else "report_write",
+        state="attempted" if target == "state" else "committed",
+        normal="attempted" if target == "report" else "not_started")
+    state_file = fundamentals_store.get_state_dir(data) / pipe.STATE_FILE_NAME
+    assert json.loads(state_file.read_bytes()) == pipe._empty_state()
+    reports = sorted(fundamentals_store.get_reports_dir(data).glob("pipeline-*.json"), key=lambda p: len(p.name))
+    assert [json.loads(path.read_bytes())["status"] for path in reports] == (
+        ["ok", "failed"] if target == "report" else ["failed"])
+
+
+def test_pipeline_repeated_failures_use_failure_time_and_distinct_files(tmp_path, monkeypatch):
+    pipe = sync_fundamentals_pipeline
+    data = tmp_path / "data"
+    after = _FIXED_UTC + datetime.timedelta(seconds=7)
+    times = iter([_FIXED_UTC, after] * 2)
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: next(times))
+    monkeypatch.setattr(pipe, "load_item_definitions", _raise_private(RuntimeError))
+    expected = {**_expected_failure("definitions"), "completedAt": "2020-01-02T03:04:12Z"}
+    for _ in range(2):
+        assert pipe.run_pipeline(jsonl_dir=tmp_path, data_root=data) == (4, expected)
+    paths = list(fundamentals_store.get_reports_dir(data).glob("pipeline-*.json"))
+    assert {p.name for p in paths} == {"pipeline-20200102T030412Z.json", "pipeline-20200102T030412Z-1.json"}
+    assert all(json.loads(p.read_bytes()) == expected for p in paths)
+
+
+@pytest.mark.parametrize("fault,cleanup_fails,stage,error,state,normal,expected_second", [
+    ("import", False, "import", "RuntimeError", "not_started", "not_started", 10),
+    ("import", True, "import", "RuntimeError", "not_started", "not_started", 10),
+    ("checkpoint", True, "state_write", "ValueError", "attempted", "not_started", 10),
+    ("cleanup", True, "cleanup", "OSError", "committed", "committed", 20),
+])
+def test_pipeline_failure_timestamp_is_first_fault_not_cleanup_time(
+        tmp_path, monkeypatch, fault, cleanup_fails, stage, error, state, normal, expected_second):
+    pipe = sync_fundamentals_pipeline
+    data = tmp_path / "data"
+    source = tmp_path / "single.jsonl"
+    source.write_text(json.dumps(_path_a_fact()) + "\n", encoding="utf-8")
+    now = _FIXED_UTC
+    failure_time = _FIXED_UTC.replace(second=10)
+    cleanup_time = _FIXED_UTC.replace(second=20)
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: now)
+
+    if fault == "import":
+        def fail_import(*args, **kwargs):
+            nonlocal now
+            now = failure_time
+            raise RuntimeError("private import detail")
+        monkeypatch.setattr(import_fundamentals, "run_import", fail_import)
+    elif fault == "checkpoint":
+        original_write = pipe.atomic_write_json
+        def fail_checkpoint(path, payload):
+            nonlocal now
+            if path.name == pipe.STATE_FILE_NAME:
+                now = failure_time
+                raise ValueError("private checkpoint detail")
+            original_write(path, payload)
+        monkeypatch.setattr(pipe, "atomic_write_json", fail_checkpoint)
+
+    original_exit = pipe.tempfile.TemporaryDirectory.__exit__
+    def slow_exit(self, *args):
+        nonlocal now
+        original_exit(self, *args)
+        now = cleanup_time
+        if cleanup_fails:
+            raise OSError("private cleanup detail")
+    monkeypatch.setattr(pipe.tempfile.TemporaryDirectory, "__exit__", slow_exit)
+
+    code, report = pipe.run_pipeline(jsonl_inputs=[source], data_root=data, emit_progress=False)
+    expected = {**_expected_failure(stage, error, state, normal),
+                "completedAt": f"2020-01-02T03:04:{expected_second}Z"}
+    assert code == 4
+    print("failure time raw", json.dumps(report, sort_keys=True))
+    assert report == expected
+    failure_path = fundamentals_store.get_reports_dir(data) / f"pipeline-20200102T0304{expected_second}Z.json"
+    assert json.loads(failure_path.read_bytes()) == expected
+    assert now == cleanup_time
+
+
+@pytest.mark.parametrize("fault", ["input", "writer-lock", "KeyboardInterrupt", "SystemExit",
+                                   "primary", "report-denied"])
+def test_pipeline_secondary_diagnostic_failure_cannot_replace_outcome(tmp_path, monkeypatch, fault):
+    pipe = sync_fundamentals_pipeline
+    data = tmp_path / "data"
+    source = tmp_path / "single.jsonl"
+    source.write_bytes(b"\xef\xbb\xbf" if fault == "input" else
+                       (json.dumps(_path_a_fact()) + "\n").encode())
+    monkeypatch.setattr(pipe, "_utc_iso_now", lambda: _FIXED_UTC)
+    if fault != "report-denied":
+        _break_temp_cleanup(monkeypatch)
+    if fault in ("KeyboardInterrupt", "SystemExit", "primary"):
+        exception_type = {"KeyboardInterrupt": KeyboardInterrupt, "SystemExit": SystemExit,
+                          "primary": RuntimeError}[fault]
+        monkeypatch.setattr(import_fundamentals, "run_import", _raise_private(exception_type))
+    attempts = []
+    if fault == "report-denied":
+        monkeypatch.setattr(pipe, "load_item_definitions", _raise_private(ValueError))
+        def deny(path, payload):
+            attempts.append((path, dict(payload)))
+            raise PermissionError("private report detail")
+        monkeypatch.setattr(pipe, "atomic_write_json", deny)
+
+    class BrokenStderr:
+        def __init__(self):
+            self.writes = []
+        def write(self, text):
+            self.writes.append(text)
+            raise RuntimeError("private stream detail")
+
+    stderr = BrokenStderr()
+    cm = (fundamentals_store.acquire_writer_lock(fundamentals_store.get_store_dir(data))
+          if fault == "writer-lock" else nullcontext())
+    with cm, monkeypatch.context() as m:
+        m.setattr(pipe.sys, "stderr", stderr)
+        def run():
+            return pipe.run_pipeline(jsonl_inputs=[source], data_root=data, emit_progress=False)
+        if fault in ("KeyboardInterrupt", "SystemExit"):
+            with pytest.raises(exception_type, match="private fixture detail"):
+                run()
+        else:
+            code, report = run()
+            print("diagnostic failure raw", fault, code, json.dumps(report, sort_keys=True))
+            if fault == "input":
+                assert code == 2 and "BOM" in report["error"]
+            elif fault == "writer-lock":
+                assert code == 3 and "Writer lock is held" in report["error"]
+            elif fault == "primary":
+                assert (code, report) == (4, _expected_failure("import"))
+            else:
+                assert (code, report) == (4, _expected_failure("definitions", "ValueError", saved=False))
+    assert stderr.writes == ["PermissionError" if fault == "report-denied" else "OSError"]
+    reports = list(fundamentals_store.get_reports_dir(data).glob("pipeline-*.json"))
+    assert len(reports) == int(fault == "primary")
+    if fault == "report-denied":
+        assert len(attempts) == 1
+        assert attempts[0][1] == _expected_failure("definitions", "ValueError")
+    with fundamentals_store.acquire_pipeline_lock(fundamentals_store.get_state_dir(data)):
+        pass

@@ -28,6 +28,14 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
     private readonly IDataStorageState? _dataStorageState;
     private readonly WorkspaceWriteLease? _workspaceLease;
 
+    /// <summary>Test seam overriding <see cref="_filePreserver"/> so throwing or cancelled preservation can be tested deterministically.</summary>
+    internal Func<string, string?>? PreserveOverride { get; init; }
+
+    private sealed class PreserveOnceGuard
+    {
+        public bool Attempted;
+    }
+
     private IWorkspaceLayoutTarget? _viewModel;
     private bool _isBound;
 
@@ -82,17 +90,19 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         _stateStore.LifecycleState = WorkspaceLifecycleState.LoadingWorkspace;
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var preserveGuard = new PreserveOnceGuard();
         try
         {
             // A data folder that cannot be written is decided once at start-up (DataStorageProbe); every default-path save would only fail.
+            // Engage synchronously in the owning state before any await so queued saves are blocked immediately.
             if (_dataStorageState is { Current.IsWritable: false })
             {
-                await _dispatcherService.PostAsync(static store => { store.EngageStorageReadOnlyLock(); return Task.CompletedTask; }, _stateStore).ConfigureAwait(false);
+                _stateStore.EngageStorageReadOnlyLock();
             }
 
             // Stage 1: read the file without touching the screen. Stage 2: apply only what stage 1 produced.
             var read = await _tolerantReader.ReadAsync(targetPath).ConfigureAwait(false);
-            await RestoreFromReadAsync(read, targetPath).ConfigureAwait(false);
+            await RestoreFromReadAsync(read, targetPath, preserveGuard).ConfigureAwait(false);
 
             stopwatch.Stop();
             _logger.LogInformation("Workspace restoration finished ({Status}) in {ElapsedMs} ms. Target Path: {Path}", read.Status, stopwatch.ElapsedMilliseconds, targetPath);
@@ -102,10 +112,17 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             stopwatch.Stop();
             _logger.LogError(ex, "Workspace restoration pipeline failed in {ElapsedMs} ms. Falling back to default layout.", stopwatch.ElapsedMilliseconds);
 
-            // Whatever went wrong, the file on disk must not be replaced by the fallback screen: keep a copy, lock, then show defaults.
-            var copy = PreserveOriginal(targetPath);
-            await LockAutoSaveAsync(WorkspaceRestoreIssueKind.RestoreFailed, copy, Array.Empty<WorkspaceLoadWarning>()).ConfigureAwait(false);
-            await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+            // Block automatic writes synchronously in the owning state before any await or preservation.
+            if (_stateStore.RestoreIssue is null)
+            {
+                _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.RestoreFailed, null, Array.Empty<WorkspaceLoadWarning>()));
+            }
+            var copy = TryPreserveOnce(targetPath, preserveGuard);
+            if (copy != null)
+            {
+                _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.RestoreFailed, copy, Array.Empty<WorkspaceLoadWarning>()));
+            }
+            await ApplyDefaultLayoutSafelyAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -114,7 +131,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
     }
 
     /// <summary>Branches on the stage 1 outcome. A file that could not be restored completely is preserved and locks automatic saving.</summary>
-    private async Task RestoreFromReadAsync(WorkspaceLoadResult read, string targetPath)
+    private async Task RestoreFromReadAsync(WorkspaceLoadResult read, string targetPath, PreserveOnceGuard preserveGuard)
     {
         switch (read.Status)
         {
@@ -130,14 +147,18 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
             case WorkspaceReadStatus.Unreadable:
                 _logger.LogError("Workspace settings file is unreadable. Applying default layout and protecting the file.");
-                await LockAutoSaveAsync(WorkspaceRestoreIssueKind.PartialRestore, PreserveOriginal(targetPath), read.Warnings).ConfigureAwait(false);
+                _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.PartialRestore, null, read.Warnings));
+                if (TryPreserveOnce(targetPath, preserveGuard) is { } unreadableCopy)
+                {
+                    _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.PartialRestore, unreadableCopy, read.Warnings));
+                }
                 await ApplyDefaultLayoutAndTabsAsync().ConfigureAwait(false);
                 return;
 
             case WorkspaceReadStatus.NewerSchema:
                 // Nothing is loaded and nothing is copied (the file is valid, only newer); saving would downgrade it.
                 _logger.LogWarning("Workspace settings file was written by a newer version. Applying default layout and protecting the file.");
-                await LockAutoSaveAsync(WorkspaceRestoreIssueKind.NewerSchema, null, read.Warnings).ConfigureAwait(false);
+                _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.NewerSchema, null, read.Warnings));
                 await ApplyDefaultLayoutAndTabsAsync().ConfigureAwait(false);
                 return;
         }
@@ -157,16 +178,24 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Stage 1 removes data-caused failures; a view-model failure is still possible. No rollback (screen state cannot be snapshotted):
-            // the original is kept and automatic saving is locked so the half-applied screen is never written over it.
+            // block automatic writes synchronously BEFORE any await or preservation, preserve once, then apply fallback.
             _logger.LogError(ex, "Applying the workspace to the screen failed. Applying default layout and protecting the file.");
-            await LockAutoSaveAsync(WorkspaceRestoreIssueKind.RestoreFailed, PreserveOriginal(targetPath), warnings).ConfigureAwait(false);
-            await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+            _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.RestoreFailed, null, warnings));
+            if (TryPreserveOnce(targetPath, preserveGuard) is { } failedCopy)
+            {
+                _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.RestoreFailed, failedCopy, warnings));
+            }
+            await ApplyDefaultLayoutSafelyAsync().ConfigureAwait(false);
             return;
         }
 
         if (new WorkspaceLoadResult(read.Status, settings, warnings).RequiresAutoSaveLock)
         {
-            await LockAutoSaveAsync(WorkspaceRestoreIssueKind.PartialRestore, PreserveOriginal(targetPath), warnings).ConfigureAwait(false);
+            _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.PartialRestore, null, warnings));
+            if (TryPreserveOnce(targetPath, preserveGuard) is { } partialCopy)
+            {
+                _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.PartialRestore, partialCopy, warnings));
+            }
         }
         else if (warnings.Count > 0)
         {
@@ -177,6 +206,19 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
     private Task ApplyDefaultLayoutAsync() =>
         _dispatcherService.PostAsync(static coord => { coord.RestoreLayoutSettings(null); return Task.CompletedTask; }, this);
 
+    private async Task ApplyDefaultLayoutSafelyAsync()
+    {
+        try
+        {
+            await ApplyDefaultLayoutAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Fallback failure must keep the automatic-save lock engaged and must not trigger a second preservation pass.
+            _logger.LogError(ex, "Applying the default fallback layout failed; automatic saving stays locked.");
+        }
+    }
+
     private Task ApplyDefaultLayoutAndTabsAsync() =>
         _dispatcherService.PostAsync(static coord =>
         {
@@ -185,14 +227,35 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             return Task.CompletedTask;
         }, this);
 
-    /// <summary>Copies the original file next to itself. Returns the copy's path, or null when none exists (the caller still locks).</summary>
-    private string? PreserveOriginal(string path) =>
-        _filePreserver.TryPreserve(path, out var copy) ? copy : null;
+    /// <summary>Copies the original file next to itself at most once per restore. Returns the copy's path, or null on failure/cancellation (the lock stays engaged).</summary>
+    private string? TryPreserveOnce(string path, PreserveOnceGuard guard)
+    {
+        if (guard.Attempted)
+        {
+            return null;
+        }
 
-    private Task LockAutoSaveAsync(WorkspaceRestoreIssueKind kind, string? preservedCopyPath, IReadOnlyList<WorkspaceLoadWarning> warnings) =>
-        _dispatcherService.PostAsync(
-            static s => { s.Store.EngageAutoSaveLock(new WorkspaceRestoreIssue(s.Kind, s.Copy, s.Warnings)); return Task.CompletedTask; },
-            (Store: _stateStore, Kind: kind, Copy: preservedCopyPath, Warnings: warnings));
+        guard.Attempted = true;
+        try
+        {
+            if (PreserveOverride is { } overridePreserve)
+            {
+                return overridePreserve(path);
+            }
+
+            return _filePreserver.TryPreserve(path, out var copy) ? copy : null;
+        }
+        catch (OperationCanceledException ex)
+        {
+            _logger.LogWarning(ex, "Preserving the original workspace file was cancelled; automatic saving stays locked.");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Preserving the original workspace file failed; automatic saving stays locked.");
+            return null;
+        }
+    }
 
     public bool IsAutoSaveLocked => _stateStore.AutoSaveLock != AutoSaveLock.None;
 
@@ -201,14 +264,15 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         if (!_isBound || _viewModel == null)
             throw new InvalidOperationException("WorkspaceCoordinator must be bound to IWorkspaceLayoutTarget before saving.");
 
+        bool isAutoSave = customPath == null;
         // Only the default file is protected; a path the user chose explicitly is always written.
-        if (customPath == null && IsAutoSaveLocked)
+        if (isAutoSave && IsAutoSaveLocked)
         {
             _logger.LogDebug("Default workspace save skipped. Automatic saving is locked: {Lock}", _stateStore.AutoSaveLock);
             return;
         }
 
-        await TrySaveAsync(customPath ?? _defaultWorkspacePath).ConfigureAwait(false);
+        await TrySaveAsync(customPath ?? _defaultWorkspacePath, isAutoSave).ConfigureAwait(false);
     }
 
     public async Task<bool> SaveCurrentStateAndUnlockAsync()
@@ -225,7 +289,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
         try
         {
-            if (!await TrySaveAsync(_defaultWorkspacePath).ConfigureAwait(false))
+            if (!await TrySaveAsync(_defaultWorkspacePath, isAutoSave: false).ConfigureAwait(false))
             {
                 return false;
             }
@@ -238,7 +302,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         }
 
         // Unlock only after the write succeeded, so a failed save never leaves the file unprotected.
-        await _dispatcherService.PostAsync(static store => { store.ReleaseAutoSaveLock(); return Task.CompletedTask; }, _stateStore);
+        _stateStore.ReleaseAutoSaveLock();
         return true;
     }
 
@@ -251,11 +315,17 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             throw new UnauthorizedAccessException("Default workspace storage is read-only.");
     }
 
-    private async Task<bool> TrySaveAsync(string targetPath)
+    private async Task<bool> TrySaveAsync(string targetPath, bool isAutoSave)
     {
         if (_stateStore.LifecycleState != WorkspaceLifecycleState.Ready)
         {
             _logger.LogWarning("Workspace save requested but LifecycleState is not Ready. Saving is suspended.");
+            return false;
+        }
+
+        if (isAutoSave && IsAutoSaveLocked)
+        {
+            _logger.LogDebug("Default workspace save rejected before capture. Automatic saving is locked: {Lock}", _stateStore.AutoSaveLock);
             return false;
         }
 
@@ -289,6 +359,12 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
         try
         {
+            if (isAutoSave && IsAutoSaveLocked)
+            {
+                _logger.LogDebug("Default workspace save rejected at commit admission. Automatic saving is locked: {Lock}", _stateStore.AutoSaveLock);
+                return false;
+            }
+
             // Reuse existing serialization service for atomic file replacement
             GuardExportDestination(targetPath);
             await _serializationService.SaveAsync(settings, targetPath).ConfigureAwait(false);
@@ -578,7 +654,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             // The screen may be half-applied and cannot be rolled back; keep it from ever being auto-saved over the default file.
             // No preserved copy: the file the user chose is theirs and is untouched.
             _logger.LogError(ex, "Applying the loaded workspace failed; automatic saving is locked.");
-            await LockAutoSaveAsync(WorkspaceRestoreIssueKind.RestoreFailed, null, warnings);
+            _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.RestoreFailed, null, warnings));
             throw;
         }
         finally
@@ -588,12 +664,12 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
         if (warnings.Any(w => w.Severity == WorkspaceWarningSeverity.Lossy))
         {
-            await LockAutoSaveAsync(WorkspaceRestoreIssueKind.PartialRestore, null, warnings);
+            _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.PartialRestore, null, warnings));
         }
         else
         {
             // The user replaced the state on purpose and nothing was lost: the screen is trustworthy again.
-            await _dispatcherService.PostAsync(static store => { store.ReleaseAutoSaveLock(); return Task.CompletedTask; }, _stateStore);
+            _stateStore.ReleaseAutoSaveLock();
         }
     }
 

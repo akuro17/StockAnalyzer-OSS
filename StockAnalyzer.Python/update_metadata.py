@@ -314,11 +314,23 @@ def _normalize_tag_series(series: pl.Series) -> pl.Series:
     return pl.Series("tag", [clean_tag], dtype=pl.String)
 
 
+def _validate_existing_metadata_version(df: pl.DataFrame, source_path: str | None = None) -> None:
+    """Reject writes over existing metadata files that declare an unsupported metadata_version."""
+    if "metadata_version" not in df.columns or df.height == 0:
+        return
+    version_val = df.get_column("metadata_version")[0]
+    if version_val is None:
+        return
+    if isinstance(version_val, bool) or not isinstance(version_val, int) or version_val not in (1, 2):
+        raise ValueError(f"Unsupported metadata_version {version_val!r} in {source_path or '<frame>'}; refusing write.")
+
+
 def preserve_user_columns(df: pl.DataFrame, existing_path: str | None, *, strict: bool = True) -> pl.DataFrame:
     """Preserve all non-provider user/strategy columns from ``existing_path`` while guaranteeing ``tag: pl.String``."""
     if existing_path and os.path.exists(existing_path):
         try:
             existing_df = pl.read_parquet(existing_path)
+            _validate_existing_metadata_version(existing_df, existing_path)
             if existing_df.height > 0:
                 user_cols = [c for c in existing_df.columns if c not in PROVIDER_MANAGED_COLUMNS]
                 for col_name in user_cols:
@@ -551,6 +563,8 @@ def _extract_metadata_updated_epoch_ns(df: pl.DataFrame) -> int | None:
 
 
 def _merge_metadata_frames(source_df: pl.DataFrame, source_path: str, target_df: pl.DataFrame, target_path: str) -> pl.DataFrame:
+    _validate_existing_metadata_version(source_df, source_path)
+    _validate_existing_metadata_version(target_df, target_path)
     src_updated = _extract_metadata_updated_epoch_ns(source_df)
     tgt_updated = _extract_metadata_updated_epoch_ns(target_df)
     src_mtime = os.stat(source_path).st_mtime_ns

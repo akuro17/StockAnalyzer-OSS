@@ -24,6 +24,12 @@ sealed class Program
         System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
         System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
 
+        if (Services.HistoryConsentHelperService.IsConsentHelperInvocation(args))
+        {
+            Environment.ExitCode = Services.HistoryConsentHelperService.RunConsentHelperProcess(args);
+            return;
+        }
+
         // Global crash logger for unhandled exceptions
         AppDomain.CurrentDomain.UnhandledException += (s, e) =>
         {

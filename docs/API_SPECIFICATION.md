@@ -4205,6 +4205,8 @@ definition:
     value: 'bool TryResolve(out string executablePath), never an exception; bool UsesConfiguredPath (default false) is true when the interpreter named by the settings is the only candidate. EmbeddedPythonExecutableResolver locates the embedded interpreter. ConfiguredPythonExecutableResolver(IOptions<PythonSettings>, fallback) uses Python:PythonPath when it is not blank (validated by static bool IsValidConfiguredPath(string?, Func<string, bool>?): no leading/trailing spaces, Path.IsPathFullyQualified, and exists on disk; otherwise false and no fallback) and the fallback while it is blank. Both sandbox registration and pre-sync validation use IsValidConfiguredPath.'
   - subject: Pre-Sync Environment Validation & Sync Contracts (2026-12-14)
     value: 'PythonSyncEnvironmentState (Ready, ConfiguredPythonPathInvalid, PythonExecutableMissing, MissingRequiredPackages, ProbeTimedOut, ProbeFailed) and PythonSyncEnvironmentStatus(State, ResolvedExecutablePath, ConfiguredPythonPath, MissingPackages, DiagnosticMessage; IsReady). IPythonService adds default-implemented CheckUpdatePipelineEnvironmentAsync(CancellationToken = default). SyncItemModel adds MaxErrorSummaryLength (180), MaxErrorTooltipLength (600), ErrorSummary, ErrorTooltip, MarkWaiting(), and sanitizes whitespace errors to "Unknown error". ITickerSyncService keeps 2-arg SyncSingleTickerAsync and adds SyncSingleTickerAsync(string, Func<Task>?, CancellationToken). IDialogService adds default-implemented ShowPythonSyncGuidanceAsync(PythonSyncEnvironmentStatus, bool tickerAlreadyRegistered = false, CancellationToken = default). IWorkspaceLayoutTarget adds default no-op InitializeDefaultPanelTabs().'
+  - subject: Sync Quarantine Diagnostics Propagation Contracts (L-01, 2026-12-30)
+    value: 'PythonSyncOutcomeException adds internal-set OhlcQuarantineEntry? QuarantinedEntry, attached by PythonService.GenerateTimeFramesCoreWithDiagnosticsAsync / CompleteUpdateOutcomeAsync when TimeFrameParquetGenerator fails for 1 ticker matching the single Published symbol. SyncItemModel adds QuarantinedEntry, MarkError(string error, OhlcQuarantineEntry? quarantine) (preserving 1-arg MarkError(string)), DefaultQuarantineUnknownDateText ("unknown date"), DefaultQuarantineSymbolReasonsPrefix ("symbol reasons: "), and static FormatQuarantineSummary(...); MarkWaiting(), MarkSyncing(), MarkComplete(), and MarkCanceled() clear QuarantinedEntry, and ImportError diagnostics keep FormatErrorSummary fallback instead of FormatQuarantineSummary. TickerSyncService and TickerListViewModel pass (ex as PythonSyncOutcomeException)?.QuarantinedEntry into MarkError.'
   - subject: PythonEnvironmentMissingException(bool configuredPath = false)
     value: 'ConfiguredPath distinguishes a set Python path that cannot be used from a missing embedded interpreter.'
   - subject: TrainingScriptsMissingException()
@@ -4956,7 +4958,7 @@ definition:
     - subject: CountUnmatched
       value: '`int CountUnmatched(primary, comparison, timeFrame, int startIndex[, out int firstUnmatchedIndex])`: primary bars from `startIndex` without a comparison bar.'
     - subject: CrossTickerAlignmentSettings
-      value: '`StockAnalyzer.Core.Models.Settings`, section `CrossTickerAlignment`, `MaxGapBars` (default 30, range 1..10000, outside it 30 and one logged warning). `AnalysisPipelineService`, `ScreenerService`, `BacktestRunPreparationService` and `ReadOnlyStockAnalyzerGateway` take `IOptions<CrossTickerAlignmentSettings>?`. Each executable reads the `appsettings.json` next to itself.'
+      value: '`StockAnalyzer.Core.Models.Settings`, section `CrossTickerAlignment`, `MaxGapBars` (default 30, inclusive range 1..10000, out-of-range values fall back to 30 without clamping). `AnalysisPipelineService`, `ScreenerService`, `BacktestRunPreparationService` and `ReadOnlyStockAnalyzerGateway` take `IOptions<CrossTickerAlignmentSettings>?`. Each executable reads the `appsettings.json` next to itself. See [configuration and per-process display](../OSS/01_appsettings_configuration.md#crosstickeralignment).'
     - subject: Loading comparison bars
       value: '`ScreenerSecondaryCandles.LoadAsync` / `LoadForSpellingsAsync` accept `int maxGapBars = 30` and `Action<string, Exception>? onSymbolError = null` (null: a failed read throws; otherwise that symbol is left out and the others are read; a cancellation always propagates). The chart reads the whole stored history of a comparison symbol; The Screener and Scatter loads also read the whole history (count 0); the MCP tools read up to `McpLimitsContract.ComparisonHistoryBars` (50000) bars, independently of `MaxCandlesPerRequest`. `IScreenerSecondaryCandles.MaxGapBars` is a default interface member (30).'
 ```
@@ -5608,7 +5610,7 @@ scope: 16. Drawing Tool Data Structures & Inspection API / IIconDrawingService
 definition:
   items:
   - subject: StockAnalyzer.Avalonia.Services.Drawing.IIconDrawingService
-  - value: Interface contract for discovering, grouping, decoding, and caching chart icons from `Data/Drawings/Icon`.
+  - value: Interface contract for discovering, grouping, decoding, and caching chart icons from `Data/Drawings/Icon`, with the development-only fallback in [Icons & Stamps](DRAWING_TOOLS_SPEC.md#icons--stamps).
   - subject: Supported file formats
     value: '`.ico`, `.icns`, `.png`, `.svg`.'
   - subject: IReadOnlyList<IconGroupInfo> GetGroups()
@@ -5716,7 +5718,7 @@ definition:
   - subject: SkiaColor
     value: '`SKColor` (derived from `FontColor` and `FontOpacity`).'
   - subject: Render(SKCanvas canvas, ICoordinateTransform transform)
-    value: ZeroAllocation Skia rendering using cached 256x256 `SKBitmap` resolved via `DrawingThemeContext.IconDrawingService`.
+    value: 'Renders a cached icon image or its missing-image outline. See [Icons & Stamps](DRAWING_TOOLS_SPEC.md#icons--stamps) for prepared development stamps and first-use loading.'
   - subject: HitTest(Point screenPoint, ICoordinateTransform transform, double tolerance)
     value: Rectangular hit-testing centered on `Points[0]` with tolerance.
   - subject: Translate(TimeSpan timeDelta, decimal priceDelta)
@@ -10004,6 +10006,15 @@ definition:
       value: '`IReadOnlyFundamentalsSource` (`ParquetFundamentalsSource`) and `ISplitDividendSource` (`ParquetSplitDividendSource`) read `Data/Fundamentals/` and daily price Parquet stores via `DuckDbParquetReadHelper`; `ParquetFundamentalsSource.ReadFactsAsync` fails closed (`FundamentalsReadResult.Unreadable`) if any row has `schema_version != FundamentalItemsCatalog.ExpectedSchemaVersion`, and corporate-action null fields MUST remain `null` and MUST NOT be coerced to `0`.'
     - subject: Offline Python Pipeline & Mapping v2
       value: '`sync_fundamentals_pipeline.py` orchestrates offline Path B extraction (`extract_fundamentals.py`, `mappingVersion: 2`, controlled ASR pattern `^jpcrp030000-asr_E\d{5}-\d{3}$`, `jpcrp_cor:RevenueIFRSSummaryOfBusinessResults` ordered before `jpigp_cor:NetSalesIFRS`, construction `...CNS` 3 tags, and `jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults` fallback) and Path A import (`import_fundamentals.py`) under ordered locks (`Data/Fundamentals/_state/.pipeline.lock` outer -> `.writer.lock` inner), checkpointing accepted filings in `_state/ingested_docs.json`, honoring strict `--dry-run` no-write isolation, and supporting `--ticker` scoping across EDINET and SEC `CIK<digits>` fast pre-filtering.'
+  offline_pipeline_failure:
+    clauses:
+    - fact: 'Pipeline CLI exit codes: 0 ok, 1 partial_failure (rejected work), 2 usage/input, 3 lock held; 4 is pipeline-only for an unexpected Exception after pipeline lock entry and UTC start capture, excluding lock release. The importer keeps codes 0 through 3. Interrupts and SystemExit propagate.'
+    - fact: 'Exact failure JSON example: {"schemaVersion":1,"status":"failed","startedAt":"2020-01-02T03:04:05Z","completedAt":"2020-01-02T03:04:12Z","dryRun":false,"stage":"report_write","errorType":"RuntimeError","stateWrite":"committed","reportWrite":"attempted","failureReportSaved":true}'
+    - fact: 'schemaVersion uses SCHEMA_VERSION. startedAt and completedAt are UTC (start and failure); dryRun is boolean, errorType is the primary exception class name only. No paths, input, messages or traceback appear in this failure JSON.'
+    - fact: 'stage is the last reached block: initial_progress, state_read, definitions, temp_create, edinet, edgar, jsonl, extract_write, import, aggregate, state_write, report_build, report_write, final_progress, cleanup. Skipped work does not advance it. Progress 20/50/80 belongs to the preceding reached stage; 100 belongs to final_progress. There is no extra completion signal after failure.'
+    - fact: 'stateWrite and reportWrite refer to the checkpoint and ordinary report respectively: not_started before the atomic writer is called, attempted on entry (durability unknown on exception), committed after normal return. No business operation is retried or rolled back. Accepted imports, a committed checkpoint and any existing report survive.'
+    - fact: 'Except in dry run, under the pipeline lock try once to save a fresh unique failure report with failureReportSaved=true. On persistence failure the returned flag is false; the pipeline attempts to write only the secondary class name to stderr. Dry run returns false without creating a persistent report, state or lock. No persistence guarantee after termination or on unwritable media.'
+    - fact: 'Only a normal ok/partial_failure exit after final progress can fail at cleanup. During abnormal unwinding, a secondary cleanup exception does not replace the primary stage/type, interrupt or handled return code; the pipeline attempts to write only its class name to stderr. A diagnostic write failure does not replace the primary outcome.'
   offline_delta_and_rollback:
     current_mapping_version: 2
     predicates:
@@ -10045,7 +10056,7 @@ definition:
     - subject: First-stage rebalance policy and date-based reconciliation
       value: 'Optional nullable policy: Equal weight with KeepCash (1/N) or RedistributeSelected (1/m unless empty), and a nonnegative ordinal buffer that favors actual eligible holdings within N+b before refilling to N. Zero selected targets all cash. Optional includePolicyDetails discloses returned evaluations only: E decision account and targets; sells before buys with fee-inclusive whole shares, actual fill dates, reference prices, signed cash deltas and costs; D is the final observed date through min(E+10d,endDate) and discloses account-wide daily ledger cash, positions and valuation after all deltas. Slippage is already in fill prices. Non-positive equity has null realized ratios. No end-of-fill redistribution. Defaults, existing public account/filter null refusal and ranking contracts unchanged. See docs/MCP/tools/sa_run_rebalance_backtest.md for field names and status meanings.'
     - subject: MCP Server Exposure
-      value: '`GetFundamentalsTool` (`sa_get_fundamentals`, `core` profile: 11->12) and `RunRebalanceBacktestTool` (`sa_run_rebalance_backtest`, `backtest` profile: 5->6) expose PIT fundamentals and rebalance backtesting read-only through `IReadOnlyStockAnalyzerGateway` (50 read-only tools total, 80 active domain tools with all opt-in write/execution/discussion flags), enforced by `McpLimits` and `tools/list` size contracts.'
+      value: '`GetFundamentalsTool` (`sa_get_fundamentals`, `core` profile) and `RunRebalanceBacktestTool` (`sa_run_rebalance_backtest`, `backtest` profile) expose PIT fundamentals and rebalance backtesting read-only through `IReadOnlyStockAnalyzerGateway`, enforced by `McpLimits` and `tools/list` size contracts. See the [registration count matrix](MCP/README.md#registration-count-matrix) for listed and callable counts by launch configuration.'
 verification:
 - 'Tests/StockAnalyzer.Core.Tests/Common/DataDirectoryLayoutTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Backtest/RebalanceBacktestTests.cs'
@@ -10408,4 +10419,37 @@ verification:
 - 'Tests/McpServer/RenderChartTypesTests.cs'
 - 'Tests/McpServer/ExportChartImagesToolTests.cs'
 - 'Tests/McpServer/DataToolsTests.cs'
+```
+
+## 53. History Inspection, Inline Edit/Restore & Storage Broker Authority API
+
+```yaml
+id: api_specification_0248
+kind: api
+scope: 'StockAnalyzer.Core (HistoryCorrection, Models/HistoryCorrection), StockAnalyzer.StorageBroker, StockAnalyzer.Avalonia'
+source:
+- 'StockAnalyzer.Core/Services/HistoryCorrection/IHistorySourceReader.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/HistorySourceReader.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/IHistoryCorrectionTransactionService.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/HistoryCorrectionTransactionService.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/HistoryBinary32Codec.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/HistoryDailyParquetStageWriter.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/StorageAuthorityDetector.cs'
+- 'StockAnalyzer.Core/Services/HistoryCorrection/HistoryTimeFrameRegenerationService.cs'
+- 'StockAnalyzer.StorageBroker/StorageBrokerEngine.cs'
+definition:
+  inspection_and_codec:
+    source_reader: '`IHistorySourceReader.LoadDailySnapshotAsync` reads raw Daily Parquet columns (`date, open, high, low, close, volume[, adj_close, dividends, stock_splits]`), checks `ReparsePoint` on resolved `.parquet` files while allowing directory junctions, preserves cell states (`Valid|Missing|NonFinite|Unconvertible`) and `RawFloat32Bits`, and pins `(Length, LastWriteTimeUtcTicks)` + SHA-256.'
+    binary32_codec: '`HistoryBinary32Codec.TryEncodeExactDecimalToBinary32` & `FormatExactBinary32Decimal` convert `decimal` <-> IEEE-754 `binary32` via `BigInteger` without `double` arithmetic intermediaries.'
+  authority_and_persistence:
+    authority_detector: '`StorageAuthorityDetector.Detect` classifies `StorageAuthorityMode` (`ManagedAvailable`, `ManagedUnavailable`, `Unmigrated`) from `StorageBrokerOptions`, `Data/Config/storage_authority.json`, and `IDataStorageState`; managed roots fail closed.'
+    transaction_service: '`IHistoryCorrectionTransactionService` exposes `CanSaveLocallyOrManaged()`, `HasUndoBackup(symbol)` (`Unmigrated && Writable`), `SaveInlineEditsAsync(symbol, edits)` (Class A broker commit when `ManagedAvailable`; atomic same-volume swap with sibling `.sa_undo` + `.sa_undo.json` atomic backup, `OhlcQuarantineStore.ReconcileSymbolAsync`, best-effort W1/MN1 regeneration, and `UserSeriesRegistry` update when `Unmigrated` and writable), `RestoreBackupAsync(symbol)` (ordered `SerializedPathGate` swaps removing backups only after all targets succeed, returning `ValidationFailed` on corrupt manifests), and Class A `SaveAsync(plan)`.'
+    shared_stage_writer: '`HistoryDailyParquetStageWriter.WriteAsync` is the Core SSoT for DuckDB 9-col/6-col temp-table Parquet staging, shared by `HistoryCorrectionTransactionService` and `StorageBrokerEngine`.'
+    regeneration: '`IHistoryTimeFrameRegenerationService.RegenerateAsync` performs clean-snapshot W1/MN1 regeneration via Class B broker IPC or local staged `ITimeFrameParquetGenerator.GenerateForSymbolAsync`.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionSourceReaderTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionRegenerationTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionBrokerTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionH03ContractTests.cs'
+- 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionCutoverAndIntegrationTests.cs'
 ```

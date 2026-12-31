@@ -103,4 +103,17 @@ public sealed class AtomicJsonFileSaveTests : IDisposable
         await AtomicJsonFile.SaveAsync(async, new Sample("same", 5), options);
         Assert.Equal(File.ReadAllBytes(async), File.ReadAllBytes(sync));
     }
+
+    /// <summary>T-AT-06: the shared writer keeps its contract (it overwrites an empty file and keeps the move fallback); only the separate StrictAtomicFile refuses.</summary>
+    [Fact]
+    public async Task SharedWriterStillOverwritesAnEmptyFile_WhileTheStrictWriterRefusesIt()
+    {
+        File.WriteAllBytes(File1, Array.Empty<byte>());
+        await Assert.ThrowsAsync<StrictWriteException>(() => StrictAtomicFile.WriteAllBytesAsync(File1, new byte[] { (byte)'1' }));
+        Assert.Empty(File.ReadAllBytes(File1));
+
+        AtomicJsonFile.Save(File1, new Sample("x", 1), preserveBackup: true);
+        Assert.Equal(new Sample("x", 1), JsonSerializer.Deserialize<Sample>(File.ReadAllText(File1)));
+        Assert.False(File.Exists(File1 + AtomicJsonFile.BackupSuffix));
+    }
 }

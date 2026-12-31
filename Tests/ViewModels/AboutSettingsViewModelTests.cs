@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.ViewModels.Dialogs;
 using StockAnalyzer.Core.Services;
@@ -165,6 +168,40 @@ public class AboutSettingsViewModelTests
         gate.SetResult(PythonEnvironmentSnapshot.NotInstalled);
         await first;
         Assert.Equal(1, probes);
+    }
+
+    [Theory]
+    [InlineData(null, 30)]
+    [InlineData("1", 1)]
+    [InlineData("10000", 10000)]
+    [InlineData("0", 30)]
+    public void AboutReportsTheProcessBoundValue(string? value, int expected)
+    {
+        using var provider = BuildAboutProvider(value);
+        Assert.Equal(expected, provider.GetRequiredService<AboutSettingsViewModel>().MaxGapBars);
+        Assert.False(typeof(AboutSettingsViewModel).GetProperty(nameof(AboutSettingsViewModel.MaxGapBars))!.CanWrite);
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("2147483648")]
+    public void MalformedAlignmentStillFailsBinding(string value)
+    {
+        using var provider = BuildAboutProvider(value);
+        var failure = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<AboutSettingsViewModel>());
+        Assert.Contains("CrossTickerAlignment:MaxGapBars", failure.Message, StringComparison.Ordinal);
+    }
+
+    private static ServiceProvider BuildAboutProvider(string? value)
+    {
+        var values = new Dictionary<string, string?>();
+        if (value is not null) values["CrossTickerAlignment:MaxGapBars"] = value;
+        var config = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var services = new ServiceCollection();
+        services.AddStockAnalyzerSettingsOptions(config);
+        services.AddSingleton<IPythonEnvironmentInspector>(new FakeInspector(_ => Task.FromResult(PythonEnvironmentSnapshot.NotInstalled)));
+        services.AddTransient<AboutSettingsViewModel>();
+        return services.BuildServiceProvider();
     }
 
     private sealed class FakeInspector : IPythonEnvironmentInspector
