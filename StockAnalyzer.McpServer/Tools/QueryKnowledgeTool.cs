@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -31,6 +32,60 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
     private const int DefaultLimit = 20;
     private const int MaxLimit = 100;
     private const int McpMaxHops = 3;
+
+    [Flags]
+    internal enum QueryMode
+    {
+        Relations = 1, Tags = 2, Entities = 4, SavedQueries = 8,
+        All = Relations | Tags | Entities | SavedQueries
+    }
+
+    internal static readonly FrozenDictionary<string, QueryMode> AllowedModes = new Dictionary<string, QueryMode>(StringComparer.Ordinal)
+    {
+        ["mode"] = QueryMode.All, ["offset"] = QueryMode.All, ["limit"] = QueryMode.All,
+        ["asOf"] = QueryMode.Relations | QueryMode.Tags, ["layerScope"] = QueryMode.Relations | QueryMode.Tags,
+        [McpResultHandleStore.StoreResultArgument] = QueryMode.Relations | QueryMode.Tags | QueryMode.Entities,
+        [McpResultHandleStore.SymbolsFromResultIdArgument] = QueryMode.Relations,
+        [McpResultHandleStore.ResultOffsetArgument] = QueryMode.Relations, [McpResultHandleStore.ResultLimitArgument] = QueryMode.Relations,
+        [ResolveUnregisteredSymbolsArgument] = QueryMode.Relations, [DetailsArgument] = QueryMode.Relations,
+        [EntityDetailsArgument] = QueryMode.Entities,
+        ["symbol"] = QueryMode.Relations | QueryMode.Tags | QueryMode.Entities, ["entityId"] = QueryMode.Relations | QueryMode.Entities,
+        ["relationTypes"] = QueryMode.Relations, ["direction"] = QueryMode.Relations, ["maxHops"] = QueryMode.Relations,
+        ["minValue"] = QueryMode.Relations, ["maxValue"] = QueryMode.Relations, ["valueUnit"] = QueryMode.Relations,
+        ["minConfidence"] = QueryMode.Relations | QueryMode.Tags,
+        ["axis"] = QueryMode.Tags, ["tagIds"] = QueryMode.Tags, ["sensitivitySign"] = QueryMode.Tags,
+        ["query"] = QueryMode.Entities | QueryMode.SavedQueries, ["isRegistered"] = QueryMode.Entities,
+        ["id"] = QueryMode.SavedQueries, ["includePresets"] = QueryMode.SavedQueries
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    internal static void ValidateModeArguments(JsonElement arguments, string mode, FrozenDictionary<string, QueryMode> allowedModes)
+    {
+        QueryMode selected = mode switch
+        {
+            "relations" => QueryMode.Relations, "tags" => QueryMode.Tags,
+            "entities" => QueryMode.Entities, "saved_queries" => QueryMode.SavedQueries,
+            _ => throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unsupported mode '{mode}'.", "mode")
+        };
+        string? first = null;
+        string? duplicate = null;
+        var admitted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in arguments.EnumerateObject())
+        {
+            string key = property.Name;
+            if (!allowedModes.TryGetValue(key, out var modes) || (modes & selected) == 0)
+            {
+                if (first is null || string.CompareOrdinal(key, first) < 0) first = key;
+            }
+            else if (!admitted.Add(key) && (duplicate is null || string.CompareOrdinal(key, duplicate) < 0))
+                duplicate = key;
+        }
+        if (first is not null)
+            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Argument '{first}' is not allowed for mode '{mode}'.", first);
+        if (duplicate is not null) throw DuplicateArgument(duplicate);
+    }
+
+    private static ToolException DuplicateArgument(string key) =>
+        new(ToolErrorCodes.InvalidArgument, $"Duplicate argument '{key}'.", key);
 
     private readonly IReadOnlyMarketDataSource _registeredTickerSource;
     private readonly IKnowledgeSnapshotProvider _snapshotProvider;
@@ -71,7 +126,7 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
     public string? OutputSchemaJson => null;
 
-    public string? CompactUsageHint => "Narrow mode filters, reduce limit, or use storeResult: true.";
+    public string? CompactUsageHint => "Narrow mode filters, reduce limit.";
 
     public string? ExampleArgumentsJson => "{\"mode\":\"saved_queries\",\"includePresets\":true}";
 
@@ -134,12 +189,20 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
     private async Task<PreparedResultHandleOutput> InvokeCoreAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
+        // A repeated selector has no unambiguous mode; do not read either value.
+        if (arguments.ValueKind == JsonValueKind.Object)
+        {
+            bool seenMode = false;
+            foreach (var property in arguments.EnumerateObject())
+                if (property.NameEquals("mode"u8))
+                {
+                    if (seenMode) throw DuplicateArgument("mode");
+                    seenMode = true;
+                }
+        }
         string mode = ToolArgs.String(arguments, "mode")
             ?? throw new ToolException(ToolErrorCodes.InvalidArgument, "Argument 'mode' is required.", "mode");
-        if (mode is not ("relations" or "tags" or "entities" or "saved_queries"))
-        {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, $"Unsupported mode '{mode}'.", "mode");
-        }
+        ValidateModeArguments(arguments, mode, AllowedModes);
 
         bool showDetails = false;
         if (ToolArgs.HasNonNullProperty(arguments, DetailsArgument, out var opt))
@@ -147,8 +210,6 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             if (opt.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a boolean.", DetailsArgument);
             showDetails = opt.GetBoolean();
-            if (showDetails && mode != "relations")
-                throw new ToolException(ToolErrorCodes.InvalidArgument, "Reached entity details require relations mode.", DetailsArgument);
         }
         bool showEntityDetails = false;
         if (ToolArgs.HasNonNullProperty(arguments, EntityDetailsArgument, out var entityOpt))
@@ -156,12 +217,9 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
             if (entityOpt.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new ToolException(ToolErrorCodes.InvalidArgument, "Expected a boolean.", EntityDetailsArgument);
             showEntityDetails = entityOpt.GetBoolean();
-            if (showEntityDetails && mode != "entities")
-                throw new ToolException(ToolErrorCodes.InvalidArgument, "Entity registration details require entities mode.", EntityDetailsArgument);
         }
         bool resolveUnregisteredSymbols = ToolArgs.Boolean(arguments, ResolveUnregisteredSymbolsArgument) ?? false;
-        if (resolveUnregisteredSymbols && (mode != "relations"
-            || ToolArgs.String(arguments, "symbol") is null
+        if (resolveUnregisteredSymbols && (ToolArgs.String(arguments, "symbol") is null
             || ToolArgs.String(arguments, "entityId") is not null
             || ToolArgs.String(arguments, McpResultHandleStore.SymbolsFromResultIdArgument) is not null))
         {
@@ -178,12 +236,6 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
         int offset = (int)rawOffset;
         string? inputHandle = ToolArgs.String(arguments, McpResultHandleStore.SymbolsFromResultIdArgument)?.Trim();
-        if (inputHandle is not null && mode != "relations")
-        {
-            throw new ToolException(ToolErrorCodes.InvalidArgument, "Input result handles only restrict relation traversal seeds.",
-                McpResultHandleStore.SymbolsFromResultIdArgument);
-        }
-
         (int seedOffset, int? seedLimit) = McpResultHandleStore.ReadSliceArguments(
             arguments, inputHandle, minLimit: 1, maxLimit: _limits.MaxFilterEvaluationSymbols);
 
@@ -192,11 +244,6 @@ internal sealed class QueryKnowledgeTool : IMcpTool, IPreparedResultHandleTool
 
         if (mode == "saved_queries")
         {
-            if (storeResult)
-            {
-                throw new ToolException(ToolErrorCodes.InvalidArgument, "'storeResult' is not allowed for mode 'saved_queries'.", McpResultHandleStore.StoreResultArgument);
-            }
-
             return new PreparedResultHandleOutput(
                 await HandleSavedQueriesAsync(arguments, offset, limit, cancellationToken).ConfigureAwait(false));
         }

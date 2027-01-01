@@ -2711,11 +2711,12 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     /// thread (<see cref="LoadDetailThreadAsync"/>). A missing entry (permanently deleted quoted Note)
     /// is simply absent from the result; <see cref="NoteTimelineItemViewModel.QuotedNoteWasDeleted"/>
     /// degrades gracefully from that, it is never treated as an error here.</summary>
-    private async Task<Dictionary<Guid, Note>> ResolveQuotedNotesAsync(IEnumerable<Note> notes, CancellationToken ct)
+    private async Task<Dictionary<Guid, Note>> ResolveQuotedNotesAsync(IEnumerable<Note> notes, CancellationToken ct, INoteQueryService? detailReader = null)
     {
         var quotedNoteIds = notes.Where(n => n.QuotedNoteId.HasValue).Select(n => n.QuotedNoteId!.Value).Distinct();
-        var quotedNotes = _noteQueryService is not null
-            ? await _noteQueryService.GetByIdsAsync(quotedNoteIds, ct).ConfigureAwait(false)
+        var query = detailReader ?? _noteQueryService;
+        var quotedNotes = query is not null
+            ? await query.GetByIdsAsync(quotedNoteIds, ct).ConfigureAwait(false)
             : await _noteRepository.GetByIdsAsync(quotedNoteIds, ct).ConfigureAwait(false);
         return quotedNotes.ToDictionary(n => n.Id);
     }
@@ -2923,10 +2924,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             _messenger.Send(new NotesChangedInAppMessage(_tabInstanceId, NoteInAppChangeKind.Updated, savedNote.Id));
         }
 
-        if (!_isDisposed && SelectedDetailItem is not null)
-        {
-            DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
-        }
+        _dispatcherService.Post(static self => self.RefreshOpenDetail(), this);
     }
 
     private async Task HandleTogglePinnedRequestedAsync(NoteTimelineItemViewModel item)
@@ -2958,6 +2956,14 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
             PublishObservedSchemaDegradation();
             return;
         }
+        // The committed deletion can invalidate a visible detail card or an in-flight detail read.
+        // Refresh only the currently selected page on the dispatcher; never reopen the deleted card.
+        await _dispatcherService.PostAsync(static self =>
+        {
+            self.RefreshOpenDetail();
+            return Task.CompletedTask;
+        }, this).ConfigureAwait(false);
+
         if (!string.IsNullOrWhiteSpace(item.Note.RelatedTicker))
         {
             await _cacheSynchronizer.RecalculateNotesCacheAsync(item.Note.RelatedTicker).ConfigureAwait(false);
@@ -2981,22 +2987,39 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     internal Task? DetailThreadLoadTask { get; private set; }
 
     private long _detailThreadGeneration;
-    private bool _isDetailThreadUnavailable;
+    private CancellationTokenSource? _detailThreadCts;
+    private enum DetailState { Closed, Loading, Ready, Incomplete, Unavailable }
+    private DetailState _detailState;
+    private NoteTraversalFlags _detailFlags;
+    // Navigation eligibility is independent of the last bounded read result.
+    private bool _detailEntryAllowsReply;
+    public bool IsDetailThreadLoading => _detailState == DetailState.Loading;
+    public bool HasDetailContent => _detailState is DetailState.Ready or DetailState.Incomplete;
+    public bool IsDetailThreadUnavailable => _detailState == DetailState.Unavailable;
+    public bool IsDetailDepthExceeded => (_detailFlags & NoteTraversalFlags.DepthExceeded) != 0;
+    public bool IsDetailCycle => (_detailFlags & NoteTraversalFlags.Cycle) != 0;
 
-    public bool IsDetailThreadUnavailable
+    private void SetDetailState(DetailState state, NoteTraversalFlags flags = NoteTraversalFlags.None)
     {
-        get => _isDetailThreadUnavailable;
-        private set => SetProperty(ref _isDetailThreadUnavailable, value);
+        _detailState = state;
+        _detailFlags = flags;
+        OnPropertyChanged(nameof(IsDetailThreadLoading));
+        OnPropertyChanged(nameof(HasDetailContent));
+        OnPropertyChanged(nameof(IsDetailThreadUnavailable));
+        OnPropertyChanged(nameof(IsDetailDepthExceeded));
+        OnPropertyChanged(nameof(IsDetailCycle));
     }
 
     private void ResetDetailThreadStatus()
     {
         Interlocked.Increment(ref _detailThreadGeneration);
-        IsDetailThreadUnavailable = false;
+        var old = Interlocked.Exchange(ref _detailThreadCts, null);
+        try { old?.Cancel(); } catch (ObjectDisposedException) { /* Prior reader already finished. */ }
+        SetDetailState(DetailState.Closed);
     }
 
-    private bool IsCurrentDetailThreadRequest(Guid noteId, long generation) =>
-        !_isDisposed && generation == Interlocked.Read(ref _detailThreadGeneration) && SelectedDetailItem?.Note.Id == noteId;
+    private bool IsCurrentDetailThreadRequest(Guid id, long generation) =>
+        !_isDisposed && generation == Interlocked.Read(ref _detailThreadGeneration) && SelectedDetailItem?.Note.Id == id;
 
     private void HandleOpenDetailRequested(NoteTimelineItemViewModel item) =>
         OpenDetail(item.Note, item.QuotedNotePreview, item.IsTombstone, item.CanReply);
@@ -3004,127 +3027,109 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     private void OpenDetail(Note note, Note? quotedNotePreview, bool isTombstone, bool canReply)
     {
         if (_isDisposed) return;
-        // sa_minimal_fix (bug-list item #3c): item is the exact same NoteTimelineItemViewModel
-        // instance rendered in the main timeline list, so its ConnectsDownToReplyCard/
-        // HasCollapsedRepliesBelow flags reflect that list's own layout (e.g. true for the head card
-        // of a collapsed thread, or a card directly above its reply). Assigning it to
-        // SelectedDetailItem unchanged carried those main-list-only flags into the detail page too,
-        // drawing a stray connector/dotted line under the focal card there. Build a fresh,
-        // detail-page-scoped view model for the same Note instead - mirroring how
-        // DetailAncestorChain/DetailReplies below are always built fresh via CreateItemViewModel's
-        // connectsDownToReplyCard/collapsedReplyCount defaults of false/0 - reusing item's
-        // already-resolved QuotedNotePreview since that part is independent of list-vs-detail context.
-        // IsTombstone/CanReply are reused the same way (sa_implement, Reply-Leaf Restriction &
-        // Deletion Tombstone): whichever list `item` came from (main timeline, or another detail
-        // page's own ancestor/reply chain) computed them from the same CollectPrunedSubtree-backed
-        // logic moments earlier against the same underlying data, so they're already correct for this
-        // Note - no need to block the synchronous SelectedDetailItem assignment on a fresh DB query.
-        ResetDetailThreadStatus();
-        var previousDetail = SelectedDetailItem;
+        // Navigate immediately, but do not display the cached body before the fresh read succeeds.
+        _detailEntryAllowsReply = canReply;
+        SetDetailState(DetailState.Loading);
+        var previous = SelectedDetailItem;
         SelectedDetailItem = CreateItemViewModel(note, GetExpandedState(note.Id), quotedNotePreview, isTombstone: isTombstone, canReply: canReply);
-        previousDetail?.Dispose();
-        ClearAndDispose(DetailAncestorChain);
-        ClearAndDispose(DetailReplies);
-
-        // Clear synchronously so a previous Note's thread never flashes underneath the newly
-        // selected one while LoadDetailThreadAsync's DB reads are still in flight (most visible when
-        // navigating between nested replies inside the detail page itself, spec section 6's "in-thread navigation").
-        DetailAncestorChain.Clear();
-        DetailReplies.Clear();
+        previous?.Dispose();
         DetailThreadLoadTask = LoadDetailThreadAsync(note);
     }
 
-    /// <summary>
-    /// Populates <see cref="DetailAncestorChain"/> and <see cref="DetailReplies"/> for the Note the
-    /// detail page is now showing (spec section 6: Reply Chain thread display, Task B7). Runs
-    /// fire-and-forget from <see cref="HandleOpenDetailRequested"/> rather than making
-    /// OpenDetailCommand itself async - SelectedDetailItem's assignment, and thus the page swap,
-    /// must stay instant; the ancestor/reply cards simply populate a beat later (same UX as each
-    /// card's own attachment-thumbnail load).
-    /// </summary>
+    private void RefreshOpenDetail()
+    {
+        if (!_isDisposed && SelectedDetailItem is { } item)
+            DetailThreadLoadTask = LoadDetailThreadAsync(item.Note);
+    }
+
+    // Called on the dispatcher. The result is published only while this exact request owns the selection.
     private async Task LoadDetailThreadAsync(Note note)
     {
-        long generation = Interlocked.Increment(ref _detailThreadGeneration);
+        ResetDetailThreadStatus();
+        long generation = Interlocked.Read(ref _detailThreadGeneration);
+        using var cts = new CancellationTokenSource();
+        _detailThreadCts = cts;
+        var ct = cts.Token;
+        ClearAndDispose(DetailAncestorChain);
+        ClearAndDispose(DetailReplies);
+        SetDetailState(DetailState.Loading);
         try
         {
-            await LoadDetailThreadCoreAsync(note, generation).ConfigureAwait(false);
-        }
-        catch (NoteDatabaseDegradedReadOnlyException)
-        {
-            // This is the existing legacy detail route being refused, not an empty/readable thread.
-            // Do not fall back to another connection, synthesize thread rows, or fault the UI command.
-            PublishObservedSchemaDegradation();
+            var query = _noteQueryService?.ForDetailReads;
+            var data = query is null ? null : await Task.Run(() => ReadDetailAsync(query, note.Id, ct), ct).ConfigureAwait(false);
             await _dispatcherService.PostAsync(static state =>
             {
-                var (self, noteId, requestGeneration) = state;
-                if (self.IsCurrentDetailThreadRequest(noteId, requestGeneration))
+                var (self, id, gen, data) = state;
+                if (!self.IsCurrentDetailThreadRequest(id, gen)) return Task.CompletedTask;
+                self.PublishObservedSchemaDegradation();
+                if (data is null)
                 {
-                    self.IsDetailThreadUnavailable = true;
-                    self._logger.LogWarning("The Notes detail thread could not be read in degraded read-only mode.");
+                    self.SetDetailState(DetailState.Unavailable);
+                    return Task.CompletedTask;
+                }
+                var (seed, ancestors, subtree, quotes, flags) = data;
+                var old = self.SelectedDetailItem!;
+                // An omitted boundary can change leaf eligibility. A partial thread is not evidence of an actual leaf.
+                bool complete = flags == NoteTraversalFlags.None;
+                self.SelectedDetailItem = self.CreateItemViewModel(seed, self.GetExpandedState(id), ResolveQuotedPreview(seed, quotes),
+                    isTombstone: seed.IsDeleted, canReply: complete && self._detailEntryAllowsReply && subtree.LeafNoteIds.Contains(id));
+                old.Dispose();
+                // Keep the ancestor occurrence in a corrupted cycle, but prune the full descendant graph
+                // first so a surviving non-duplicate branch below that occurrence is never lost.
+                var emitted = new HashSet<Guid> { id };
+                self.ReplaceAndDispose(self.DetailAncestorChain, ancestors.Where(a => emitted.Add(a.Id)).Select(a =>
+                    self.CreateItemViewModel(a, self.GetExpandedState(a.Id), ResolveQuotedPreview(a, quotes), isTombstone: a.IsDeleted, canReply: false)).ToList());
+                self.ReplaceAndDispose(self.DetailReplies, subtree.Notes.Skip(1).Where(r => emitted.Add(r.Id)).Select(r =>
+                    self.CreateItemViewModel(r, self.GetExpandedState(r.Id), ResolveQuotedPreview(r, quotes),
+                        isTombstone: subtree.TombstoneNoteIds.Contains(r.Id), canReply: complete && subtree.LeafNoteIds.Contains(r.Id))).ToList());
+                self.SetDetailState(flags == NoteTraversalFlags.None ? DetailState.Ready : DetailState.Incomplete, flags);
+                return Task.CompletedTask;
+            }, (this, note.Id, generation, data)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await _dispatcherService.PostAsync(static state =>
+            {
+                var (self, id, gen) = state;
+                if (self.IsCurrentDetailThreadRequest(id, gen)) self.ResetDetailThreadStatus();
+                return Task.CompletedTask;
+            }, (this, note.Id, generation)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            await _dispatcherService.PostAsync(static state =>
+            {
+                var (self, id, gen) = state;
+                if (self.IsCurrentDetailThreadRequest(id, gen))
+                {
+                    self.PublishObservedSchemaDegradation();
+                    self.SetDetailState(DetailState.Unavailable);
+                    self._logger.LogWarning("The Notes detail thread could not be read.");
                 }
                 return Task.CompletedTask;
             }, (this, note.Id, generation)).ConfigureAwait(false);
         }
+        finally { Interlocked.CompareExchange(ref _detailThreadCts, null, cts); }
     }
 
-    private async Task LoadDetailThreadCoreAsync(Note note, long generation)
+    private sealed record DetailRead(Note Seed, IReadOnlyList<Note> Ancestors, NoteThreadOrganizer.PrunedSubtree Subtree,
+        Dictionary<Guid, Note> Quotes, NoteTraversalFlags Flags);
+
+    private async Task<DetailRead?> ReadDetailAsync(INoteQueryService query, Guid id, CancellationToken ct)
     {
-        // sa_minimal_fix (bug-list item #3a/#3b) established that a detail page must show the whole
-        // connected thread, not just one level; sa_implement (Reply-Leaf Restriction & Deletion
-        // Tombstone) extends that to soft-deleted Notes: GetAncestorChainAsync already never
-        // filtered IsDeleted (a pre-existing gap - a deleted ancestor used to leak its real Body here
-        // unfiltered, fixed below by always rendering it as a tombstone instead), and
-        // GetDescendantRepliesIncludingDeletedAsync walks past a deleted reply instead of
-        // GetRepliesAsync's old behavior of dropping everything below it - in a single batched query
-        // (sa_constraint_check: the previous per-node recursive repository-call walk opened a new DB
-        // connection per descendant, an N+1 pattern).
-        var freshNote = await _noteRepository.GetByIdAsync(note.Id).ConfigureAwait(false) ?? note;
-        var ancestors = await _noteRepository.GetAncestorChainAsync(note.Id).ConfigureAwait(false);
-        var descendants = await _noteRepository.GetDescendantRepliesIncludingDeletedAsync(note.Id).ConfigureAwait(false);
-        var repliesByParentId = descendants
-            .Where(n => n.ParentNoteId.HasValue)
-            .GroupBy(n => n.ParentNoteId!.Value)
-            .ToDictionary(g => g.Key, g => g.OrderBy(n => n.CreatedAt).ToList());
-
-        // CollectPrunedSubtree treats `note` as its own "root" purely to reuse the same
-        // survives()/leaf computation the main timeline uses (Task 4) - its own tombstone/leaf status
-        // isn't used from here (SelectedDetailItem already carries the correct values, reused from
-        // whichever card was clicked to get here - see HandleOpenDetailRequested), only its pruned
-        // descendants are. The detail page never applies thread-collapse windowing (existing design:
-        // it's the "escape hatch" for a collapsed thread), so every surviving descendant renders.
-        var pruned = NoteThreadOrganizer.CollectPrunedSubtree(freshNote, repliesByParentId);
-        var replies = pruned.Notes.Skip(1).ToList();
-
-        var quotedNotesById = await ResolveQuotedNotesAsync(ancestors.Concat(replies), CancellationToken.None).ConfigureAwait(false);
-
-        // Static lambda + state tuple (sa_constraint_check, SA_RENDERING_PERFORMANCE.md "Dispatcher
-        // Synchronization") instead of a capturing closure - same pattern as RefreshCoreAsync's post above.
-        await _dispatcherService.PostAsync(static state =>
-        {
-            var (self, note, requestGeneration, freshNote, ancestors, replies, quotedNotesById, pruned) = state;
-
-            // Stale-response guard: if the user navigated to a different Note's detail page (or back
-            // to the list) while the DB reads above were in flight, SelectedDetailItem no longer
-            // matches this call's Note - applying the result now would flash the wrong thread onto
-            // whatever page is actually showing.
-            if (!self.IsCurrentDetailThreadRequest(note.Id, requestGeneration))
-            {
-                return Task.CompletedTask;
-            }
-
-            self.IsDetailThreadUnavailable = false;
-            var previousDetail = self.SelectedDetailItem!;
-            self.SelectedDetailItem = self.CreateItemViewModel(freshNote, self.GetExpandedState(freshNote.Id), previousDetail.QuotedNotePreview, isTombstone: freshNote.IsDeleted, canReply: previousDetail.CanReply);
-            previousDetail.Dispose();
-
-            self.ReplaceAndDispose(
-                self.DetailAncestorChain,
-                ancestors.Select(a => self.CreateItemViewModel(a, self.GetExpandedState(a.Id), ResolveQuotedPreview(a, quotedNotesById), isTombstone: a.IsDeleted, canReply: false)).ToList());
-            self.ReplaceAndDispose(
-                self.DetailReplies,
-                replies.Select(r => self.CreateItemViewModel(r, self.GetExpandedState(r.Id), ResolveQuotedPreview(r, quotedNotesById), isTombstone: pruned.TombstoneNoteIds.Contains(r.Id), canReply: pruned.LeafNoteIds.Contains(r.Id))).ToList());
-            return Task.CompletedTask;
-        }, (Self: this, Note: note, Generation: generation, FreshNote: freshNote, Ancestors: ancestors, Replies: replies, QuotedNotesById: quotedNotesById, Pruned: pruned)).ConfigureAwait(false);
+        var seed = await query.GetByIdAsync(id, ct).ConfigureAwait(false);
+        if (seed is null) return null;
+        var ancestors = await query.GetAncestorsWithStatusAsync(id, ct).ConfigureAwait(false);
+        var descendants = await query.GetDescendantsAsync(id, includeDeleted: true, ct).ConfigureAwait(false);
+        var flags = ancestors.Flags | descendants.Flags;
+        if ((flags & NoteTraversalFlags.Unsupported) != 0) return null;
+        var byParent = descendants.Items.Where(r => r.ParentNoteId.HasValue).GroupBy(r => r.ParentNoteId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+        var subtree = NoteThreadOrganizer.CollectPrunedSubtree(seed, byParent);
+        var quotes = await ResolveQuotedNotesAsync(ancestors.Items.Concat(subtree.Notes), ct, query).ConfigureAwait(false);
+        foreach (var deleted in quotes.Values.Where(q => q.IsDeleted).ToArray()) quotes.Remove(deleted.Id);
+        ct.ThrowIfCancellationRequested();
+        return new(seed, ancestors.Items, subtree, quotes, flags);
     }
 
     private void HandleQuoteRequested(NoteTimelineItemViewModel item)
@@ -3145,6 +3150,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     [RelayCommand]
     private void BackToList()
     {
+        _detailEntryAllowsReply = false;
         ResetDetailThreadStatus();
         var previousDetail = SelectedDetailItem;
         SelectedDetailItem = null;
@@ -3224,20 +3230,14 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
     {
         if (_isDisposed) return;
         _ = RefreshAsync(refreshMetadata: true);
-        if (SelectedDetailItem is not null)
-        {
-            DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
-        }
+        _dispatcherService.Post(static self => self.RefreshOpenDetail(), this);
     }
 
     private void OnNotesChangedInApp(NotesChangedInAppMessage message)
     {
         if (_isDisposed || message.SourceTabToken == _tabInstanceId) return;
         _ = RefreshAsync(refreshMetadata: true);
-        if (SelectedDetailItem is not null)
-        {
-            DetailThreadLoadTask = LoadDetailThreadAsync(SelectedDetailItem.Note);
-        }
+        _dispatcherService.Post(static self => self.RefreshOpenDetail(), this);
     }
 
     private void ReplaceAndDispose(BulkObservableCollection<NoteTimelineItemViewModel> target, IReadOnlyList<NoteTimelineItemViewModel> nextItems)
@@ -3273,6 +3273,7 @@ public partial class NoteTimelineViewModel : ViewModelBase, IDisposable, INoteSe
         }
 
         EditingNote = null;
+        _detailEntryAllowsReply = false;
         ResetDetailThreadStatus();
         _queryThreadInputs = Array.Empty<Note>();
         _acceptedMatchedIds.Clear();

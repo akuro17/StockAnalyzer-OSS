@@ -21,6 +21,7 @@
         ExtendClientAreaTitleBarHeightHint="-1">
 
     <Window.Resources>
+        <conv:FilterOperatorLabelConverter x:Key="OperatorLabels"/>
         <StreamGeometry x:Key="FilterIcon">M10,18h4v-2h-4V18z M3,6v2h18V6H3z M6,13h12v-2H6V13z</StreamGeometry>
         <StreamGeometry x:Key="AddIcon">M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z</StreamGeometry>
         <StreamGeometry x:Key="DeleteIcon">M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19V4Z M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z</StreamGeometry>
@@ -250,10 +251,18 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="dialogs:FilterRuleViewModel">
                                         <Border Margin="0,0,0,8" Padding="8" Background="{DynamicResource Brush.Background.Tertiary}" BorderBrush="{DynamicResource Brush.Border.Primary}" BorderThickness="1" CornerRadius="4">
-                                            <Grid ColumnDefinitions="140,150,Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="0">
+                                            <Grid RowDefinitions="Auto,Auto" Margin="0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="3*" MaxWidth="140"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
                                                 <!-- 1. 対象指標 (リスト) -->
                                                 <Button Grid.Column="0"
-                                                        Width="140"
+                                                        MinWidth="0"
+                                                        HorizontalContentAlignment="Stretch"
                                                         HorizontalAlignment="Stretch"
                                                         Height="32"
                                                         Background="{DynamicResource TextControlBackground}"
@@ -290,12 +299,38 @@
                                                 <ComboBox Grid.Column="1"
                                                           ItemsSource="{Binding OperatorsForField}"
                                                           SelectedItem="{Binding Operator, Mode=TwoWay}"
-                                                          ToolTip.Tip="{Binding OperatorHint}"
+                                                          ItemTemplate="{ReflectionBinding PopupTemplate, Source={StaticResource OperatorLabels}, Mode=OneTime}"
+                                                          HorizontalContentAlignment="Left"
                                                           HorizontalAlignment="Stretch"
-                                                          HorizontalContentAlignment="Center"
                                                           Height="32"
                                                           Margin="4,0"
-                                                          VerticalAlignment="Center"/>
+                                                          VerticalAlignment="Center">
+                                                    <ComboBox.Resources>
+                                                        <!-- Only the closed Fluent background has this minimum. -->
+                                                        <x:Double x:Key="ComboBoxThemeMinWidth">0</x:Double>
+                                                    </ComboBox.Resources>
+                                                    <ComboBox.SelectionBoxItemTemplate>
+                                                        <DataTemplate>
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <ContentPresenter Content="{Binding $parent[StackPanel].DataContext}"
+                                                                                  ContentTemplate="{ReflectionBinding SelectedTemplate, Source={StaticResource OperatorLabels}, Mode=OneTime}"/>
+                                                                <!-- Measure one digit in the inherited face; never draw or announce it. -->
+                                                                <TextBlock Opacity="0" IsHitTestVisible="False"
+                                                                           AutomationProperties.AccessibilityView="Raw">
+                                                                    <Run Text="0"/>
+                                                                </TextBlock>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </ComboBox.SelectionBoxItemTemplate>
+                                                    <ToolTip.Tip>
+                                                        <MultiBinding Converter="{StaticResource OperatorLabels}">
+                                                            <Binding Path="Operator"/>
+                                                            <ReflectionBinding Path="Revision" Source="{StaticResource OperatorLabels}"/>
+                                                            <Binding Path="OperatorHint"/>
+                                                            <Binding/>
+                                                        </MultiBinding>
+                                                    </ToolTip.Tip>
+                                                </ComboBox>
 
                                                 <!-- 3. 数値/テキスト/指標 (123 / Txt / Ind Toggle) -->
                                                 <Border Grid.Column="2"
@@ -405,6 +440,7 @@
                                                 <Button Grid.Column="3"
                                                         IsVisible="{Binding IsIndicatorMode}"
                                                         HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Stretch"
                                                         Height="32"
                                                         Background="{DynamicResource TextControlBackground}"
                                                         BorderBrush="{DynamicResource TextControlBorderBrush}"
@@ -482,7 +518,7 @@
                                                            Grid.ColumnSpan="5"
                                                            Text="{Binding ProblemText}"
                                                            IsVisible="{Binding HasProblem}"
-                                                           Foreground="{DynamicResource Brush.Semantic.Error}"
+                                                           Foreground="{DynamicResource Brush.Semantic.Warning}"
                                                            FontSize="{DynamicResource HelperFontSize}"
                                                            TextWrapping="Wrap"
                                                            Margin="4,4,4,0"/>

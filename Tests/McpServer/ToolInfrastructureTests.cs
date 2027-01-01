@@ -1172,7 +1172,7 @@ public sealed class ToolInfrastructureTests(Xunit.Abstractions.ITestOutputHelper
             using var busyResp = (await McpTestSupport.CallAsync(dispatcher, "sa_slow_epoch", id: 402))!;
             Assert.True(McpTestSupport.IsError(busyResp));
             Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(busyResp));
-            Assert.Contains("draining", busyResp.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("hint").GetString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(ToolExecutor.DegradedRestartHint, McpTestSupport.Structured(busyResp).GetProperty("hint").GetString());
         }
         finally
         {
@@ -1226,6 +1226,7 @@ public sealed class ToolInfrastructureTests(Xunit.Abstractions.ITestOutputHelper
             timeProvider.Advance(TimeSpan.FromSeconds(5));
             using var timeoutResp = (await callTask.WaitAsync(TimeSpan.FromSeconds(5)))!;
             Assert.Equal(ToolErrorCodes.ExecutionTimeout, McpTestSupport.ErrorCodeOf(timeoutResp));
+            Assert.Equal("Request less data or a narrower window.", McpTestSupport.Structured(timeoutResp).GetProperty("hint").GetString());
             Assert.Equal(1, executor.AbandonedCallCount);
             Assert.False(executor.IsDegradedDraining);
 
@@ -1234,7 +1235,7 @@ public sealed class ToolInfrastructureTests(Xunit.Abstractions.ITestOutputHelper
             using var normalBusy = (await McpTestSupport.CallAsync(dispatcher, probe.Name, id: 502))!;
             Assert.Equal(ToolErrorCodes.ServerBusy, McpTestSupport.ErrorCodeOf(normalBusy));
             Assert.Equal("Another tool call is still running.", McpTestSupport.Structured(normalBusy).GetProperty("message").GetString());
-            Assert.Equal("Retry in a moment.", McpTestSupport.Structured(normalBusy).GetProperty("hint").GetString());
+            Assert.Equal("action=retry_later; outcome=not_started; retry_after_seconds=none. Retry this rejected call later.", McpTestSupport.Structured(normalBusy).GetProperty("hint").GetString());
             output.WriteLine("1s before transition (age=29s): {0}", McpTestSupport.Structured(normalBusy).GetRawText());
 
             // Dispatch reaches the occupied turn synchronously. Keep this call queued across the transition.
@@ -1265,9 +1266,7 @@ public sealed class ToolInfrastructureTests(Xunit.Abstractions.ITestOutputHelper
                 output.WriteLine("Rejected id={0}: {1}", rejected.RootElement.GetProperty("id").GetInt32(), rejection.GetRawText());
             }
 
-            Assert.Contains("Reconnect after restart; reads can then be retried.", ToolExecutor.DegradedRestartHint);
-            Assert.Contains("Other in-flight or timed-out calls have unknown outcomes.", ToolExecutor.DegradedRestartHint);
-            Assert.Contains("Re-read state before deciding whether to retry a write.", ToolExecutor.DegradedRestartHint);
+            Assert.Equal("action=reconnect; outcome=not_started; retry_after_seconds=none. Reconnect after restart and retry reads, but re-read state before retrying writes because earlier calls may have unknown outcomes.", ToolExecutor.DegradedRestartHint);
             Assert.Equal(0, Volatile.Read(ref probeExecutions));
             output.WriteLine("Probe executions: {0}", probeExecutions);
         }

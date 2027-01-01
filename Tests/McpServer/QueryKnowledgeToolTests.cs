@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Xunit.Abstractions;
@@ -13,11 +14,15 @@ using System.Threading.Tasks;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Search;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Models.Templates;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services.Search.Knowledge;
 using StockAnalyzer.Core.Services.Search.Query;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.CommandLine;
+using StockAnalyzer.McpServer;
+using StockAnalyzer.McpServer.Protocol;
+using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
@@ -686,6 +691,313 @@ public sealed class QueryKnowledgeToolTests : IDisposable
         // and preloaded live master is reused without a duplicate gateway read.
         Assert.Equal(new[] { "AAA", "BBB", "CCC" }, handles.ResolveSymbols(ResultId(detailed), 0, 10));
         Assert.Equal(1, gateway.ReadCount);
+    }
+
+    private static readonly Dictionary<string, string> ModeFields = new(StringComparer.Ordinal)
+    {
+        ["relations"] = "asOf layerScope storeResult symbolsFromResultId resultOffset resultLimit resolveUnregisteredSymbols includeReachedEntityDetails symbol entityId relationTypes direction maxHops minValue maxValue valueUnit minConfidence",
+        ["tags"] = "asOf layerScope storeResult symbol axis tagIds sensitivitySign minConfidence",
+        ["entities"] = "storeResult includeEntityRegistrationDetails query symbol entityId isRegistered",
+        ["saved_queries"] = "id query includePresets"
+    };
+
+    private static (string[] Extra, string[] Missing) Differences(IEnumerable<string> schema, IEnumerable<string> allowed) =>
+        (schema.Except(allowed, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+         allowed.Except(schema, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
+
+    [Fact]
+    public void ModeContract_MatchesNativeSchemaAndEveryMembership()
+    {
+        using var provider = Fixture();
+        var tool = CreateTool(provider, new RegisteredGateway(), new McpResultHandleStore());
+        using var document = JsonDocument.Parse(tool.InputSchemaJson);
+        JsonElement props = document.RootElement.GetProperty("properties");
+        var schema = props.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(ModeFields.Keys.Order(StringComparer.Ordinal), props.GetProperty("mode").GetProperty("enum")
+            .EnumerateArray().Select(item => item.GetString()).Order(StringComparer.Ordinal));
+        string[] host = [McpEnvelopeOptions.ResponseFormatArgument, McpEnvelopeOptions.MaxResponseTokensArgument];
+        foreach (string key in host) Assert.DoesNotContain(key, schema);
+        Assert.True(schema.Remove("mode"));
+        schema.ExceptWith(host);
+        var union = QueryKnowledgeTool.AllowedModes.Keys.Where(key => key != "mode").ToHashSet(StringComparer.Ordinal);
+        var (extra, missing) = Differences(schema, union);
+        Assert.True(extra.Length == 0 && missing.Length == 0,
+            $"Schema only: {string.Join(", ", extra)}; allowlist only: {string.Join(", ", missing)}");
+        // Independent mutations on each side must yield the offending name and direction.
+        Assert.Equal(new[] { "futureField" }, Differences(schema.Append("futureField"), union).Extra);
+        Assert.Equal(new[] { "futureField" }, Differences(schema, union.Append("futureField")).Missing);
+        foreach (var (mode, fields) in ModeFields)
+        {
+            var expected = fields.Split(' ').Append("offset").Append("limit").Append("mode").ToHashSet(StringComparer.Ordinal);
+            foreach (string key in union.Append("mode").Concat(expected).Concat(host).Distinct(StringComparer.Ordinal))
+            {
+                var args = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = null });
+                void Check() => QueryKnowledgeTool.ValidateModeArguments(args, mode, QueryKnowledgeTool.AllowedModes);
+                if (expected.Contains(key)) Check();
+                else
+                {
+                    var error = Assert.Throws<ToolException>(Check);
+                    Assert.Equal(ToolErrorCodes.InvalidArgument, error.Code);
+                    Assert.Equal(key, error.Parameter);
+                    Assert.Equal($"Argument '{key}' is not allowed for mode '{mode}'.", error.Message);
+                }
+            }
+        }
+    }
+
+    // All dependencies fail the test immediately if validation reaches them.
+    public class UnexpectedRead : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            throw new InvalidOperationException($"Unexpected downstream call: {targetMethod?.Name}");
+    }
+
+    private static T NoReads<T>() where T : class => DispatchProxy.Create<T, UnexpectedRead>();
+
+    private static QueryKnowledgeTool NoReadTool(McpResultHandleStore handles) => new(
+        NoReads<IReadOnlyMarketDataSource>(), NoReads<IKnowledgeSnapshotProvider>(),
+        NoReads<IRelationGraphQueryService>(), NoReads<IStructuredTagQueryService>(),
+        NoReads<IReadOnlyTemplateSource>(), NoReads<IRelationPresetCatalog>(), handles, new McpLimits());
+
+    [Theory]
+    [InlineData("relations")]
+    [InlineData("tags")]
+    [InlineData("entities")]
+    [InlineData("saved_queries")]
+    public async Task DirectAndPreparedRejectEachMisplacedEnvelopeKeyWithoutReads(string mode)
+    {
+        var handles = new McpResultHandleStore();
+        var tool = NoReadTool(handles);
+        foreach (var (key, value) in new (string, object?)[]
+        {
+            (McpEnvelopeOptions.ResponseFormatArgument, "text-only"), (McpEnvelopeOptions.ResponseFormatArgument, null),
+            (McpEnvelopeOptions.MaxResponseTokensArgument, McpResponseTokenLimits.Minimum), (McpEnvelopeOptions.MaxResponseTokensArgument, null)
+        })
+        {
+            var args = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["mode"] = mode, [key] = value });
+            foreach (Func<Task> call in new Func<Task>[] { () => tool.InvokeAsync(args, default), () => tool.PrepareResultAsync(args, default) })
+            {
+                var error = await Assert.ThrowsAsync<ToolException>(call);
+                Assert.Equal(ToolErrorCodes.InvalidArgument, error.Code);
+                Assert.Equal(key, error.Parameter);
+                Assert.Equal($"Argument '{key}' is not allowed for mode '{mode}'.", error.Message);
+            }
+        }
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+    }
+
+    [Theory]
+    [InlineData("""{"mode":"saved_queries","storeResult":false,"asOf":null}""", "asOf")]
+    [InlineData("""{"mode":"saved_queries","asOf":"private","storeResult":false}""", "asOf")]
+    [InlineData("""{"mode":"tags","includeReachedEntityDetails":false}""", "includeReachedEntityDetails")]
+    [InlineData("""{"mode":"relations","query":""}""", "query")]
+    [InlineData("""{"mode":"entities","tagIds":[]}""", "tagIds")]
+    [InlineData("""{"mode":"entities","maxHops":0}""", "maxHops")]
+    [InlineData("""{"mode":"entities","layerScope":null}""", "layerScope")]
+    [InlineData("""{"mode":"entities","Symbol":"private"}""", "Symbol")]
+    [InlineData("""{"mode":"tags","unknown":"private"}""", "unknown")]
+    [InlineData("""{"mode":"relations","symbolsFromResultId":"res_missing","axis":"theme"}""", "axis")]
+    [InlineData("""{"mode":"BAD","asOf":false}""", "mode")]
+    public async Task ModeAndKeyPrecedeParsingHandlesAndAllSources(string raw, string key)
+    {
+        var handles = new McpResultHandleStore();
+        using var args = JsonDocument.Parse(raw);
+        var error = await Assert.ThrowsAsync<ToolException>(() => NoReadTool(handles).InvokeAsync(args.RootElement, default));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, error.Code);
+        Assert.Equal(key, error.Parameter);
+        if (key != "mode") Assert.Equal($"Argument '{key}' is not allowed for mode '{args.RootElement.GetProperty("mode").GetString()}'.", error.Message);
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+    }
+
+    [Theory]
+    [InlineData("""{"mode":"relations","offset":0,"offset":0}""", "offset", null)]
+    [InlineData("""{"mode":"tags","offset":0,"offset":0}""", "offset", null)]
+    [InlineData("""{"mode":"entities","offset":0,"offset":0}""", "offset", null)]
+    [InlineData("""{"mode":"saved_queries","offset":0,"offset":0}""", "offset", null)]
+    [InlineData("""{"mode":"saved_queries","includePresets":false,"includePresets":true}""", "includePresets", null)]
+    [InlineData("""{"mode":"saved_queries","includePresets":true,"includePresets":false}""", "includePresets", null)]
+    [InlineData("""{"mode":"saved_queries","includePresets":false,"includePresets":false}""", "includePresets", null)]
+    [InlineData("""{"mode":"saved_queries","includePresets":null,"includePresets":null}""", "includePresets", null)]
+    [InlineData("""{"mode":"saved_queries","incl\u0075dePresets":false,"includePresets":false,"includePresets":true}""", "includePresets", null)]
+    [InlineData("""{"mode":"entities","query":"","query":""}""", "query", null)]
+    [InlineData("""{"mode":"tags","tagIds":["x"],"tagIds":["x"]}""", "tagIds", null)]
+    [InlineData("""{"mode":"tags","mode":"tags"}""", "mode", null)]
+    [InlineData("""{"m\u006fde":"tags","mode":"entities"}""", "mode", null)]
+    [InlineData("""{"mode":"entities","mode":"tags","offset":0,"offset":0}""", "mode", null)]
+    [InlineData("""{"offset":0,"offset":0,"mode":"tags","mode":"entities"}""", "mode", null)]
+    [InlineData("""{"mode":"tags","offset":0,"offset":1,"limit":1,"limit":2}""", "limit", null)]
+    [InlineData("""{"mode":"tags","limit":1,"limit":2,"offset":0,"offset":1}""", "limit", null)]
+    [InlineData("""{"mode":"bad","offset":0,"offset":1}""", "mode", "Unsupported mode 'bad'.")]
+    [InlineData("""{"offset":0,"offset":1}""", "mode", "Argument 'mode' is required.")]
+    [InlineData("""{"mode":"saved_queries","includePresets":false,"includePresets":true,"symbol":"BBB","axis":"theme"}""", "axis", "Argument 'axis' is not allowed for mode 'saved_queries'.")]
+    [InlineData("""{"mode":"saved_queries","axis":"theme","symbol":"BBB","includePresets":false,"includePresets":true}""", "axis", "Argument 'axis' is not allowed for mode 'saved_queries'.")]
+    [InlineData("""{"mode":"saved_queries","IncludePresets":false,"includePresets":false}""", "IncludePresets", "Argument 'IncludePresets' is not allowed for mode 'saved_queries'.")]
+    public async Task DuplicateMembersUseDeterministicLocalPrecedenceWithoutReads(string raw, string key, string? otherError)
+    {
+        using var args = JsonDocument.Parse(raw);
+        var handles = new McpResultHandleStore();
+        var tool = NoReadTool(handles);
+        foreach (Func<Task> call in new Func<Task>[] { () => tool.InvokeAsync(args.RootElement, default), () => tool.PrepareResultAsync(args.RootElement, default) })
+        {
+            var error = await Assert.ThrowsAsync<ToolException>(call);
+            Assert.Equal(ToolErrorCodes.InvalidArgument, error.Code);
+            Assert.Equal(key, error.Parameter);
+            Assert.Equal(otherError ?? $"Duplicate argument '{key}'.", error.Message);
+        }
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DuplicateRuleIsTargetLocalAndPreservesHostSchemaPrecedence(bool proxy)
+    {
+        using var runtime = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(_tempDir),
+            new LogSink(new StringWriter(), quiet: true), progressiveDiscovery: proxy);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, default);
+        async Task<JsonDocument> Call(string target, string raw) => (await McpTestSupport.CallAsync(runtime.Dispatcher,
+            proxy ? InvokeToolProxyTool.ToolName : target, proxy ? "{\"toolName\":" + JsonSerializer.Serialize(target) + ",\"arguments\":" + raw + "}" : raw))!;
+        foreach (var (raw, key, message) in new[]
+        {
+            ("""{"mode":"saved_queries","includePresets":false,"includePresets":true}""", "includePresets", "Duplicate argument 'includePresets'."),
+            ("""{"mode":"tags","mode":"entities"}""", "mode", "Duplicate argument 'mode'."),
+            ("""{"mode":"entities","mode":"bad"}""", "mode", "Argument 'mode' has an unsupported value."),
+            ("""{"mode":"saved_queries","includePresets":false,"includePresets":"false"}""", "includePresets", "Argument 'includePresets' must be of type boolean."),
+            ("""{"mode":"tags","mode":"tags","bogus":0}""", "bogus", "Unknown argument 'bogus'.")
+        })
+        {
+            using var response = await Call(QueryKnowledgeTool.ToolName, raw);
+            Assert.True(McpTestSupport.IsError(response));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(response));
+            var error = McpTestSupport.Structured(response);
+            Assert.Equal((proxy ? "arguments." : "") + key, error.GetProperty("param").GetString());
+            Assert.Equal(message, error.GetProperty("message").GetString());
+        }
+        using var valid = await Call(QueryKnowledgeTool.ToolName, """{"mode":"saved_queries","includePresets":false}""");
+        Assert.False(McpTestSupport.IsError(valid));
+        Assert.Equal("saved_queries", McpTestSupport.Structured(valid).GetProperty("mode").GetString());
+        if (!proxy)
+        {
+            using var single = await Call("sa_get_capabilities", """{"includeIndicators":false,"includeExecutionContracts":false}""");
+            using var repeated = await Call("sa_get_capabilities", """{"includeIndicators":false,"includeExecutionContracts":false,"includeExecutionContracts":false}""");
+            Assert.False(McpTestSupport.IsError(single));
+            Assert.False(McpTestSupport.IsError(repeated));
+            Assert.Equal(McpTestSupport.Structured(single).GetRawText(), McpTestSupport.Structured(repeated).GetRawText());
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateItemsInsideTagArrayRemainValid()
+    {
+        using var provider = Fixture();
+        var tool = CreateTool(provider, new RegisteredGateway("BBB"), new McpResultHandleStore());
+        using var single = JsonDocument.Parse(await Invoke(tool, """{"mode":"tags","tagIds":["abc"]}"""));
+        using var repeated = JsonDocument.Parse(await Invoke(tool, """{"mode":"tags","tagIds":["abc","abc"]}"""));
+        Assert.Equal(single.RootElement.GetRawText(), repeated.RootElement.GetRawText());
+    }
+
+    [Fact]
+    public async Task ProxyEnvelopeOwnsItsOverridesAndRejectsNestedOnes()
+    {
+        using var runtime = McpServerComposition.Create(McpTestSupport.EmptyDataConfiguration(_tempDir),
+            new LogSink(new StringWriter(), quiet: true), progressiveDiscovery: true);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, default);
+        async Task<JsonDocument> Proxy(object args) =>
+            (await McpTestSupport.CallAsync(runtime.Dispatcher, InvokeToolProxyTool.ToolName, JsonSerializer.Serialize(args)))!;
+        using var valid = await Proxy(new { toolName = QueryKnowledgeTool.ToolName, arguments = new { mode = "saved_queries", includePresets = false },
+            responseFormat = "text-only", maxResponseTokens = McpResponseTokenLimits.Minimum });
+        Assert.False(McpTestSupport.IsError(valid));
+        var result = McpTestSupport.Result(valid);
+        Assert.False(result.TryGetProperty("structuredContent", out _));
+        using var body = JsonDocument.Parse(result.GetProperty("content")[0].GetProperty("text").GetString()!);
+        Assert.Equal("saved_queries", body.RootElement.GetProperty("mode").GetString());
+        foreach (var (key, value) in new (string, object)[] { ("responseFormat", "text-only"), ("maxResponseTokens", McpResponseTokenLimits.Minimum) })
+        {
+            using var invalid = await Proxy(new { toolName = QueryKnowledgeTool.ToolName,
+                arguments = new Dictionary<string, object> { ["mode"] = "saved_queries", [key] = value } });
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(invalid));
+            Assert.Equal("arguments." + key, McpTestSupport.Structured(invalid).GetProperty("param").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task SavedQueries_PageBoundsUseFilteredCountAndRetainOwningDefaults()
+    {
+        using var provider = Fixture();
+        var handles = new McpResultHandleStore();
+        var source = new FileReadOnlyTemplateSource(_tempDir, searchQueryDirectory: _tempDir);
+        var tool = new QueryKnowledgeTool(new RegisteredGateway(), provider, new RelationGraphQueryService(provider),
+            new StructuredTagQueryService(provider), source, new EmbeddedRelationPresetCatalog(), handles, new McpLimits());
+        foreach (int n in new[] { 3, 1, 2 })
+        {
+            var template = new SearchQueryTemplate { Id = new Guid(n, 0, 0, new byte[8]), Name = $"q{n}" };
+            await File.WriteAllTextAsync(Path.Combine(_tempDir, template.Id + ".json"), JsonSerializer.Serialize(template));
+        }
+        foreach (int offset in new[] { 1, 3 })
+        {
+            string input = JsonSerializer.Serialize(new { mode = "saved_queries", includePresets = false, offset, limit = 1 });
+            using var response = JsonDocument.Parse(await Invoke(tool, input));
+            _output.WriteLine($"{input} -> {response.RootElement.GetRawText()}");
+            JsonElement root = response.RootElement;
+            Assert.Equal(3, root.GetProperty("totalCount").GetInt32());
+            Assert.Equal(offset, root.GetProperty("offset").GetInt32());
+            Assert.Equal(1, root.GetProperty("limit").GetInt32());
+            Assert.Equal(offset == 1 ? 1 : 0, root.GetProperty("returnedCount").GetInt32());
+            Assert.Equal(offset == 1, root.GetProperty("hasMore").GetBoolean());
+            var page = root.GetProperty("items").EnumerateArray().ToArray();
+            if (offset == 1) Assert.Equal("00000002-0000-0000-0000-000000000000", Assert.Single(page).GetProperty("id").GetString());
+            else Assert.Empty(page);
+        }
+        Assert.Equal(await Invoke(tool, """{"mode":"saved_queries"}"""), await Invoke(tool, """{"mode":"saved_queries","includePresets":true,"offset":0,"limit":20}"""));
+        foreach (var (raw, key) in new[] { ("""{"mode":"saved_queries","offset":-1}""", "offset"), ("""{"mode":"saved_queries","limit":0}""", "limit") })
+        {
+            var error = await Assert.ThrowsAsync<ToolException>(() => Invoke(NoReadTool(handles), raw));
+            Assert.Equal(ToolErrorCodes.InvalidArgument, error.Code);
+            Assert.Equal(key, error.Parameter);
+        }
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+        Assert.Equal(0, provider.ReadCount);
+    }
+
+    [Fact]
+    public async Task SavedQueries_TokenLimitAdviceDoesNotRecommendAForbiddenField()
+    {
+        using var provider = Fixture();
+        var handles = new McpResultHandleStore();
+        var source = new FileReadOnlyTemplateSource(_tempDir, searchQueryDirectory: _tempDir);
+        var tool = new QueryKnowledgeTool(new RegisteredGateway(), provider, new RelationGraphQueryService(provider),
+            new StructuredTagQueryService(provider), source, new EmbeddedRelationPresetCatalog(), handles, new McpLimits());
+        string largeQuery = new('Q', 8 * McpResponseTokenLimits.Minimum);
+        var large = new SearchQueryTemplate { Id = new Guid(1, 0, 0, new byte[8]), Name = "large", QueryText = largeQuery };
+        var small = new SearchQueryTemplate { Id = new Guid(2, 0, 0, new byte[8]), Name = "small", QueryText = "short query" };
+        foreach (var template in new[] { large, small })
+            await File.WriteAllTextAsync(Path.Combine(_tempDir, template.Id + ".json"), JsonSerializer.Serialize(template));
+
+        const string args = """{"mode":"saved_queries","includePresets":false}""";
+        var normal = await McpTestSupport.InitializedAsync(new[] { tool });
+        using var complete = (await McpTestSupport.CallAsync(normal, QueryKnowledgeTool.ToolName, args))!;
+        Assert.False(McpTestSupport.IsError(complete));
+        Assert.Equal(largeQuery, McpTestSupport.Structured(complete).GetProperty("items")[0].GetProperty("queryText").GetString());
+
+        var constrained = await McpTestSupport.InitializedAsync(new[] { tool },
+            new McpLimits { MaxResponseTokens = McpResponseTokenLimits.Minimum });
+        using var refused = (await McpTestSupport.CallAsync(constrained, QueryKnowledgeTool.ToolName, args))!;
+        Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(refused));
+        JsonElement error = McpTestSupport.Structured(refused);
+        Assert.Contains($"limit of {McpResponseTokenLimits.Minimum} tokens", error.GetProperty("message").GetString());
+        string hint = error.GetProperty("hint").GetString()!;
+        Assert.Equal("Narrow mode filters, reduce limit.", hint);
+        Assert.DoesNotContain("storeResult", hint, StringComparison.Ordinal);
+        _output.WriteLine(error.GetRawText());
+
+        using var filtered = (await McpTestSupport.CallAsync(constrained, QueryKnowledgeTool.ToolName,
+            """{"mode":"saved_queries","includePresets":false,"query":"small"}"""))!;
+        Assert.False(McpTestSupport.IsError(filtered));
+        JsonElement item = Assert.Single(McpTestSupport.Structured(filtered).GetProperty("items").EnumerateArray());
+        Assert.Equal(small.Id.ToString("D"), item.GetProperty("id").GetString());
+        Assert.Equal(small.QueryText, item.GetProperty("queryText").GetString());
+        Assert.Empty(handles.SnapshotMostRecentFirst());
+        Assert.Equal(0, provider.ReadCount);
     }
 
     private QueryKnowledgeTool CreateTool(IKnowledgeSnapshotProvider provider, RegisteredGateway gateway, McpResultHandleStore handles) =>

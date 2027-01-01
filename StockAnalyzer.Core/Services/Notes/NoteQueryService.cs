@@ -43,6 +43,61 @@ public sealed class NoteQueryService : INoteQueryService
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _schemaState = schemaState;
         _logger = logger ?? NullLogger<NoteQueryService>.Instance;
+        var detailFactory = connectionFactory.ForDetailReads;
+        _detailReads = ReferenceEquals(detailFactory, connectionFactory) ? this : new NoteQueryService(detailFactory, schemaState, logger);
+    }
+
+    private readonly NoteQueryService _detailReads;
+    INoteQueryService INoteQueryService.ForDetailReads => _detailReads;
+
+    public Task<NoteTraversalResult> GetAncestorsWithStatusAsync(Guid noteId, CancellationToken cancellationToken = default) =>
+        _detailReads.TraverseAsync(noteId, ancestors: true, includeDeleted: true, cancellationToken);
+
+    public Task<NoteTraversalResult> GetDescendantsAsync(Guid noteId, bool includeDeleted, CancellationToken cancellationToken = default) =>
+        _detailReads.TraverseAsync(noteId, ancestors: false, includeDeleted, cancellationToken);
+
+    private async Task<NoteTraversalResult> TraverseAsync(Guid seed, bool ancestors, bool includeDeleted, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await using var lease = await _connectionFactory.AcquireAsync(ct).ConfigureAwait(false);
+        if (lease.Connection is not { } connection || lease.IsDatabaseMissing) return NoteTraversalResult.Empty;
+        await using var command = connection.CreateCommand();
+        // A single SELECT holds the same snapshot for the walk and every boundary edge.
+        // A node has one parent. Stopping the edge returning into this path also prevents duplicate output.
+        var join = ancestors ? "n.Id = w.ParentNoteId" : "n.ParentNoteId = w.Id";
+        command.CommandText = $"""
+            WITH RECURSIVE Walk(Id, ParentNoteId, Depth, Path, Stop) AS (
+                SELECT Id, ParentNoteId, 0, '|' || Id || '|', 0 FROM Notes WHERE Id = $seed
+                UNION ALL
+                SELECT n.Id, n.ParentNoteId, w.Depth + 1, w.Path || n.Id || '|',
+                       CASE WHEN instr(w.Path, '|' || n.Id || '|') > 0 THEN $cycle
+                            WHEN w.Depth >= $limit THEN $depth ELSE 0 END
+                FROM Walk w JOIN Notes n ON {join} WHERE w.Stop = 0
+            )
+            SELECT w.Depth, w.Stop, n.*
+            FROM Walk w LEFT JOIN Notes n ON w.Stop = 0 AND n.Id = w.Id AND ($includeDeleted OR n.IsDeleted = 0)
+            WHERE w.Depth > 0 AND (w.Stop <> 0 OR n.Id IS NOT NULL);
+            """;
+        command.Parameters.AddWithValue("$seed", seed.ToString("D"));
+        command.Parameters.AddWithValue("$cycle", (int)NoteTraversalFlags.Cycle);
+        command.Parameters.AddWithValue("$depth", (int)NoteTraversalFlags.DepthExceeded);
+        command.Parameters.AddWithValue("$limit", MaxRecursiveThreadDepth);
+        command.Parameters.AddWithValue("$includeDeleted", includeDeleted);
+        var rows = new List<(int Depth, Note Item)>();
+        var flags = NoteTraversalFlags.None;
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            var stop = (NoteTraversalFlags)reader.GetInt32(1);
+            flags |= stop;
+            if (stop == NoteTraversalFlags.None) rows.Add((reader.GetInt32(0), NoteRepository.MapNote(reader)));
+        }
+        ct.ThrowIfCancellationRequested();
+        // Order on mapped timestamps (v4 has no UTC-ticks column and can contain mixed offsets).
+        var ordered = ancestors ? rows.OrderByDescending(r => r.Depth) : rows.OrderBy(r => r.Depth)
+            .ThenBy(r => NoteRowCodec.ToUtcTicks(r.Item.CreatedAt)).ThenBy(r => r.Item.Id.ToString("D"), StringComparer.Ordinal);
+        return new(ordered.Select(r => r.Item).ToImmutableArray(), flags);
     }
 
     public async Task<NotePageResult> QueryPageAsync(

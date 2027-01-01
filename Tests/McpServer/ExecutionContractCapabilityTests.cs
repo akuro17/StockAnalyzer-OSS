@@ -117,6 +117,12 @@ public sealed class ExecutionContractCapabilityTests
         };
         JsonElement actual = dsl.GetProperty("limits");
         Keys(actual, expected.Keys.ToArray());
+        var shape = standard.GetGeneralMatrixShapeLimits();
+        int axis = actual.GetProperty("maxStandardMatrixDimension").GetInt32();
+        int length = actual.GetProperty("maxArrayLength").GetInt32();
+        int derived = Math.Min(axis, (int)Math.Sqrt(length));
+        Assert.Equal((shape.EffectiveMaxArrayLength, shape.MaxAxisLength, shape.MaxSquareDimension, 256L),
+            (length, axis, derived, (long)derived * derived));
         foreach (var (name, value) in expected)
         {
             Assert.Equal(value, actual.GetProperty(name).GetInt32());
@@ -399,6 +405,34 @@ public sealed class ExecutionContractCapabilityTests
         var refusal = Assert.Throws<ToolException>(() => McpExecutionContractSnapshot.AdvanceObservationSequence(ref sequence));
         Assert.Equal(ToolErrorCodes.DataUnavailable, refusal.Code);
         Assert.Equal(long.MaxValue, sequence);
+    }
+
+    [Fact]
+    public async Task GeneralMatrixFailuresRemainIsolatedAndDocumented()
+    {
+        using var args = JsonDocument.Parse("""
+            {"expressions":[{"name":"badmul","expression":"mat_mul([1],17,1,[1],1,1)"},
+             {"name":"badtranspose","expression":"mat_transpose([1],17,1)"},{"name":"ok","expression":"2+3"}]}
+            """);
+        using var json = JsonDocument.Parse(await new EvaluateExpressionsTool(new McpLimits()).InvokeAsync(args.RootElement, CancellationToken.None));
+        var rows = json.RootElement.GetProperty("results");
+        const string suffix = "requested=17x1, elements=17, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256";
+        foreach (int i in new[] { 0, 1 })
+        {
+            Assert.Equal("DOMAIN_ERROR", rows[i].GetProperty("errorCode").GetString());
+            Assert.EndsWith(suffix, rows[i].GetProperty("errorMessage").GetString());
+        }
+        Assert.Equal(5m, rows[2].GetProperty("value").GetDecimal());
+
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "StockAnalyzer.sln"))) root = root.Parent;
+        Assert.NotNull(root);
+        string reference = File.ReadAllText(Path.Combine(root!.FullName, "docs", "MCP", "tools", "sa_evaluate_expressions.md"));
+        string common = reference.Split("## Common Errors")[1].Split("\n## ")[0];
+        Assert.Contains(suffix, common, StringComparison.Ordinal);
+        Assert.Contains("General matrix functions", common, StringComparison.Ordinal);
+        Assert.DoesNotContain("Only `mat_mul`", common, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("future consideration", common, StringComparison.OrdinalIgnoreCase);
     }
 
     private const string TypedCall =

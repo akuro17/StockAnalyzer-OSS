@@ -8,6 +8,7 @@ using StockAnalyzer.Avalonia.Drawing;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Models;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Theme;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -67,6 +68,7 @@ public partial class MainWindowViewModel : ViewModelBase,
     private bool _isDisposed;
     private static int _chartInstanceCounter = 0;
     private static int _isCounterInitialized = 0; // 0: Uninitialized, 1: Initialized
+    private readonly IIndicatorFactory _indicatorFactory;
     private readonly ILayoutSaveScheduler _layoutSaveScheduler;
     private readonly IWorkspaceCoordinator _workspaceCoordinator;
     private readonly IWorkspaceSerializationService _serializationService;
@@ -283,8 +285,10 @@ public partial class MainWindowViewModel : ViewModelBase,
         IContainerRegistry? containerRegistry = null,
         StockAnalyzer.Core.Services.Backtest.Configuration.IBacktestColumnSettingsManager? backtestColumnSettingsManager = null,
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
-        StockAnalyzer.Avalonia.Services.IMcpServerProcessService? mcpServerProcessService = null)
+        StockAnalyzer.Avalonia.Services.IMcpServerProcessService? mcpServerProcessService = null,
+        IIndicatorFactory? indicatorFactory = null)
     {
+        _indicatorFactory = indicatorFactory ?? IndicatorFactory.Default;
         _mcpServerProcessService = mcpServerProcessService;
         _backtestColumnSettingsManager = backtestColumnSettingsManager;
         _sourceIndicatorService = sourceIndicatorService;
@@ -1024,6 +1028,11 @@ public partial class MainWindowViewModel : ViewModelBase,
         {
             try
             {
+                await _dispatcherService.PostAsync(() =>
+                {
+                    StatusBanner.Remove(UnavailableIndicatorsBannerId);
+                    return Task.CompletedTask;
+                });
                 var settings = await _serializationService.ImportPortableAsync(filePath);
                 if (settings == null)
                 {
@@ -1400,8 +1409,8 @@ public partial class MainWindowViewModel : ViewModelBase,
                     InformationHud = cvm.CaptureInformationHud(),
                     // Apply indicator fallback for internal panel charts too
                     Indicators = (cvm.Indicators.Count > 0 || !cvm.IsSyncEnabled)
-                        ? cvm.Indicators.Select(i => i.Clone()).ToList()
-                        : ChartViewModel.Indicators.Select(i => i.Clone()).ToList()
+                        ? cvm.Indicators.Select(i => i.Snapshot()).ToList()
+                        : ChartViewModel.Indicators.Select(i => i.Snapshot()).ToList()
                 };
                 settings.PanelCharts.Add(chartSettings);
             }
@@ -1555,7 +1564,8 @@ public partial class MainWindowViewModel : ViewModelBase,
                             cvm.Indicators.Clear();
                             foreach (var indicator in chartSettings.Indicators)
                             {
-                                StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
+                                if (!IndicatorAvailability.IsUnregistered(indicator, _indicatorFactory))
+                                    StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
                                 cvm.Indicators.Add(indicator);
                             }
                             cvm.ApplyInformationHud(chartSettings.InformationHud);
@@ -2282,7 +2292,7 @@ public partial class MainWindowViewModel : ViewModelBase,
             {
                 foreach (var indicator in indicators)
                 {
-                    var cloned = indicator.Clone();
+                    var cloned = indicator.Snapshot();
                     if (cloned != null)
                     {
                         settings.Indicators.Add(cloned);

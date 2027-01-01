@@ -593,7 +593,7 @@ public sealed class McpServerHostTests(Xunit.Abstractions.ITestOutputHelper test
             1 << 20, new LogSink(log), new CancellationToken(cancelled), new CancellationToken(draining), () => draining);
         Assert.Equal(0, exit);
         Assert.Contains("Input closed; exiting.", log.ToString());
-        Assert.DoesNotContain(StockAnalyzer.McpServer.Execution.ToolExecutor.DegradedRestartHint, log.ToString());
+        Assert.DoesNotContain(McpServerHost.DegradedExitHint, log.ToString());
         testOutput.WriteLine("cancelled={0}, draining={1}: exit={2}, stderr: {3}", cancelled, draining, exit, log.ToString());
     }
 
@@ -653,7 +653,7 @@ public sealed class McpServerHostTests(Xunit.Abstractions.ITestOutputHelper test
             int exitCode = await host.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(StockAnalyzer.McpServer.CommandLine.McpCommandLine.ExitDegradedRestart, exitCode);
             Assert.Equal(75, exitCode);
-            string exitLine = "Degraded draining active; exiting for restart. " + StockAnalyzer.McpServer.Execution.ToolExecutor.DegradedRestartHint;
+            string exitLine = "Degraded draining active; exiting for restart. action=reconnect; outcome=unknown; retry_after_seconds=none. Reconnect after restart and re-read state before retrying any unresolved write.";
             Assert.Contains("ERROR " + exitLine + Environment.NewLine, logWriter.ToString());
             testOutput.WriteLine("Controlled host exit={0}; stderr: {1}", exitCode, logWriter.ToString());
         }

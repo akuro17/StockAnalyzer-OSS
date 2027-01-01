@@ -83,9 +83,11 @@ internal sealed class AnalyzePortfolioRiskTool : IMcpTool
         Portfolio portfolio = read.Portfolio;
         Dictionary<string, LatestPrice> latest = await LatestPricesAsync(_gateway, portfolio.Positions.Values.Select(p => p.Ticker), cancellationToken).ConfigureAwait(false);
         IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates = PortfolioExchangeRates.ExtractLatest(portfolio.History);
-        PortfolioEvaluationResult evaluation = new PortfolioManager().Evaluate(
-            portfolio, latest.ToDictionary(p => p.Key, p => p.Value.Close, StringComparer.OrdinalIgnoreCase), rates, baseCurrency);
+        var marketRates = new Dictionary<string, (ExchangeRate? First, ExchangeRate? Second)>();
+        PortfolioEvaluationResult evaluation = new PortfolioManager().EvaluateWithMarketRates(
+            portfolio, latest.ToDictionary(p => p.Key, p => p.Value.Close, StringComparer.OrdinalIgnoreCase), rates, baseCurrency, marketRates);
 
+        var admittedRates = new Dictionary<(string Base, string Quote), ExchangeRate>();
         var exposures = new List<PortfolioExposure>();
         var excluded = new List<ExcludedSymbolInfo>();
         var candles = new Dictionary<string, IReadOnlyList<CandleData>>(StringComparer.OrdinalIgnoreCase);
@@ -105,6 +107,11 @@ internal sealed class AnalyzePortfolioRiskTool : IMcpTool
             }
 
             exposures.Add(new PortfolioExposure(position.Ticker, value));
+            if (marketRates.TryGetValue(key, out var legs))
+            {
+                AddObservedRate(admittedRates, legs.First);
+                AddObservedRate(admittedRates, legs.Second);
+            }
             if (!candles.ContainsKey(position.Ticker))
             {
                 (List<CandleData> bars, _) = await _loader.LoadAsync(position.Ticker, TimeFrame.D1, lookback, cancellationToken).ConfigureAwait(false);
@@ -203,8 +210,38 @@ internal sealed class AnalyzePortfolioRiskTool : IMcpTool
             }
 
             writer.WriteEndArray();
+            WriteObservedRates(writer, admittedRates.Values);
             writer.WriteEndObject();
         });
+    }
+
+    internal static void AddObservedRate(Dictionary<(string Base, string Quote), ExchangeRate> rates, ExchangeRate? leg)
+    {
+        if (leg is not { } rate) return;
+        var pair = (rate.BaseCurrency.Value, rate.QuoteCurrency.Value);
+        // ExtractLatest selects at most one rate per base. Conflicting observations would violate that contract.
+        if (!rates.TryAdd(pair, rate) && rates[pair] != rate)
+        {
+            throw new InvalidOperationException("Conflicting selected transaction rates for one directed currency pair.");
+        }
+    }
+
+    internal static void WriteObservedRates(Utf8JsonWriter writer, IEnumerable<ExchangeRate> rates)
+    {
+        writer.WriteString("exchangeRateSource", "transactions");
+        writer.WriteStartArray("exchangeRates");
+        foreach (ExchangeRate rate in rates.OrderBy(r => r.BaseCurrency.Value, StringComparer.Ordinal)
+                                           .ThenBy(r => r.QuoteCurrency.Value, StringComparer.Ordinal))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("currency", rate.BaseCurrency.Value);
+            writer.WriteString("quoteCurrency", rate.QuoteCurrency.Value);
+            writer.WriteNumber("rate", rate.Rate);
+            if (rate.AsOf == default) writer.WriteNull("asOf");
+            else writer.WriteString("asOf", ToolJson.FormatDate(rate.AsOf));
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
     }
 
     private static readonly string[] Definitions =

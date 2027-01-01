@@ -1,6 +1,8 @@
 {
  "generator": "compute_indicator_golden.py",
  "seed": 20261129,
+ "scriptSha256": "c2c8d8cc253cb4acba31ded2a25deb7af5f894db69ca461a4e302fba2b6603e9",
+ "caseVersion": 1,
  "tailWindow": 100,
  "datasets": {
   "50": {

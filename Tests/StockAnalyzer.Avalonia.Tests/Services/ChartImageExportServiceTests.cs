@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
@@ -602,6 +603,45 @@ public class ChartImageExportServiceTests
         Assert.Equal(290, smallBitmap.Height);
         Assert.Equal(480, largeBitmap.Width);
         Assert.Equal(290, largeBitmap.Height);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public async Task GaplessExport_UsesFullMapForPaddedSlice(int start)
+    {
+        var (source, layout, _, template) = CreateTestContext();
+        var bars = source.Candles;
+        var snapshot = new ChartDataSnapshot(coreCandles: bars, timeframe: "Daily",
+            startIndex: start, count: bars.Count - start, allCandles: bars);
+        var transform = ChartExportTransformHelper.CreateExportTransform(
+            layout, snapshot, ChartType.Candlestick, bars, false, true, PriceScaleType.Linear);
+        var times = bars.Select(c => c.Timestamp).ToArray();
+        var left = times[start].AddHours(-12);
+        Assert.Equal(StockAnalyzer.Core.Rendering.AiChartTimeAxis.BarPosition(times, left), transform.GetMinIndex(), 9);
+        double previous = double.NegativeInfinity;
+        foreach (var bar in snapshot.Candles)
+        {
+            double x = transform.GetXFromTime(bar.Timestamp);
+            Assert.InRange(x, 0, transform.ViewportWidth);
+            Assert.True(x > previous);
+            previous = x;
+        }
+
+        var theme = new ThemeManager();
+        var config = ((CandlestickRenderConfig)template) with
+        {
+            Transform = transform, ThemeManager = theme,
+            VisibleStartIndex = start, VisibleCandleCount = snapshot.Candles.Count
+        };
+        var png = await new ChartImageExportService().RenderChartImageAsync(
+            snapshot, layout, transform, DeterministicOptions, theme, new ChartObjectManager(),
+            new CandleStickRenderer(), config, ChartType.Candlestick, new RulerRenderer(),
+            new ChartImageMetadata { Symbol = "8306-T" });
+        using var bitmap = global::SkiaSharp.SKBitmap.Decode(png);
+        Assert.NotNull(bitmap);
+        Assert.Equal((int)layout.TotalBounds.Width, bitmap.Width);
+        Assert.Equal((int)layout.TotalBounds.Height, bitmap.Height);
     }
 
     [Fact]

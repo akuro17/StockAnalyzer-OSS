@@ -141,7 +141,6 @@ public sealed class AiChartTimeAxisParityTests
             .Concat(new[] { last.AddHours(7), last.AddDays(12), first.AddMinutes(1) })
             .Concat(map.Select(t => t.AddHours(30)))
             .Concat(map.Select(t => t.AddMinutes(-90)))
-            .Where(t => t > first)
             .Concat(new[] { first })
             .ToArray();
 
@@ -153,19 +152,53 @@ public sealed class AiChartTimeAxisParityTests
 
     [Theory]
     [MemberData(nameof(MapSizes))]
-    public void ForATimeBeforeTheFirstBar_TheImageGivesTheNegativePosition_TheInverseOfTheChartsOwnTimeFromIndex(int count)
+    public void BeforeFirstBar_ChartAndImageAgreeAndRoundTrip(int count)
     {
-        // GetFractionalIndex returns the mirrored (positive) value before the first bar (a sign slip, reported to the owner, not changed here); the image uses the inverse of GetTimeFromFractionalIndex.
         DateTime[] map = WeekdayBars(count);
         var transform = new GenericCoordinateTransform(ChartAxisMode.GaplessTime, 1000, 500);
         transform.SetTimeMap(map);
 
-        foreach (DateTime time in new[] { map[0].AddHours(-5), map[0].AddDays(-9), map[0].AddDays(-40) })
+        var probes = new[] { map[0].AddHours(-5), map[0].AddDays(-9), map[0].AddDays(-40) };
+        foreach (DateTime time in probes)
         {
             double position = AiChartTimeAxis.BarPosition(map, time);
             Assert.True(position < 0);
             Assert.InRange(Math.Abs((transform.GetTimeFromFractionalIndex(position) - time).TotalSeconds), 0, 1);
         }
+        Assert.True(probes.All(t => transform.GetFractionalIndex(t) < 0),
+            string.Join("; ", probes.Select(t => FormattableString.Invariant(
+                $"{t:O} chart={transform.GetFractionalIndex(t):R} image={AiChartTimeAxis.BarPosition(map, t):R}"))));
+        foreach (var time in probes)
+        {
+            double index = transform.GetFractionalIndex(time);
+            Assert.Equal(AiChartTimeAxis.BarPosition(map, time), index, 9);
+            Assert.InRange(Math.Abs((transform.GetTimeFromFractionalIndex(index) - time).TotalMilliseconds), 0, 1);
+        }
+    }
+
+    [Fact]
+    public void HalfDayBeforeTwoDailyBars_DoesNotAliasSecondBar()
+    {
+        var map = WeekdayBars(2);
+        Assert.Equal(-1d, Chart(map, map[0].AddHours(-12)));
+        Assert.Equal(0d, Chart(map, map[0]));
+        Assert.Equal(1d, Chart(map, map[1]));
+    }
+
+    [Theory]
+    [InlineData(1, 600, 600)]
+    [InlineData(2, 525, 675)]
+    [InlineData(3, 440, 760)]
+    [InlineData(120, 22.67667516011294, 1177.3233248398872)]
+    public void DailyFullRange_ProjectsBothEdgesInsidePlot(int count, double firstX, double lastX)
+    {
+        var map = Enumerable.Range(0, count).Select(i => new DateTime(2026, 1, 5).AddDays(i)).ToArray();
+        var transform = new GenericCoordinateTransform(ChartAxisMode.GaplessTime, 1200, 500);
+        transform.SetTimeMap(map);
+        // One daily interval on each side plus the half-interval transform padding.
+        transform.SetTimeRange(map[0].AddHours(-36), map[^1].AddHours(36));
+        Assert.Equal(firstX, transform.GetXFromTime(map[0]), 6);
+        Assert.Equal(lastX, transform.GetXFromTime(map[^1]), 6);
     }
 
     [Fact]
@@ -173,7 +206,7 @@ public sealed class AiChartTimeAxisParityTests
     {
         DateTime[] equal = { new(2026, 1, 5), new(2026, 1, 5), new(2026, 1, 5) };
 
-        foreach (DateTime time in new[] { new DateTime(2026, 1, 5), new DateTime(2026, 1, 8) })
+        foreach (DateTime time in new[] { equal[0].AddDays(-1), equal[0], equal[0].AddDays(3) })
         {
             Assert.Equal(Chart(equal, time), AiChartTimeAxis.BarPosition(equal, time), 9);
         }

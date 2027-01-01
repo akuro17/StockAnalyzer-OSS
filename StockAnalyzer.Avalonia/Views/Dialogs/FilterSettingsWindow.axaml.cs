@@ -12,6 +12,7 @@ namespace StockAnalyzer.Avalonia.Views.Dialogs
         public FilterSettingsWindow()
         {
             InitializeComponent();
+            Converters.FilterOperatorLabelConverter.BindLifetime(this);
             SubWindowKeys.BindEscape(this, () =>
             {
                 if (_vm is not null) _vm.CancelCommand.Execute(null);

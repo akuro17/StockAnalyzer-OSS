@@ -385,6 +385,13 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
                 continue;
             }
 
+            if (indicator == null && IndicatorAvailability.IsUnregistered(setting, _indicatorFactory))
+            {
+                setting.ErrorMessage = IndicatorAvailability.FailureText(setting.TypeEnum.Value);
+                result[setting.Id] = IndicatorResult.Failure(setting.ErrorMessage);
+                continue;
+            }
+
             if (indicator != null)
             {
                 try
@@ -703,6 +710,13 @@ public class AnalysisPipelineService : IAnalysisPipelineService, ICancellableInd
             {
                 _logger.LogError(ex, "[AnalysisPipelineService] IndicatorFactory.Create Failed for {IndicatorType}", setting.TypeEnum);
                 result[setting.Id] = IndicatorResult.Failure($"Init Error: {ex.Message}");
+                continue;
+            }
+
+            if (indicator == null && IndicatorAvailability.IsUnregistered(setting, _indicatorFactory))
+            {
+                setting.ErrorMessage = IndicatorAvailability.FailureText(setting.TypeEnum.Value);
+                result[setting.Id] = IndicatorResult.Failure(setting.ErrorMessage);
                 continue;
             }
 

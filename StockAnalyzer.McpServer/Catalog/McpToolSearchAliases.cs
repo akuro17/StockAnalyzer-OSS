@@ -1,8 +1,6 @@
 using System.Collections.Frozen;
 using StockAnalyzer.McpServer.Tools;
 
-using StockAnalyzer.McpServer.Tools;
-
 namespace StockAnalyzer.McpServer.Catalog;
 
 /// <summary>

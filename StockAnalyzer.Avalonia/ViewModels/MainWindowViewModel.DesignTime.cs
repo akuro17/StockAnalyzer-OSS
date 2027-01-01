@@ -22,6 +22,7 @@ public partial class MainWindowViewModel
     /// </summary>
     public MainWindowViewModel()
     {
+        _indicatorFactory = global::StockAnalyzer.Core.Models.Indicators.IndicatorFactory.Default;
 
 
         _detachedTabManager = new DesignTimeDetachedTabManager();

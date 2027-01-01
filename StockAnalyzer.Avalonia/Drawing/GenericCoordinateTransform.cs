@@ -205,7 +205,7 @@ public class GenericCoordinateTransform : ICoordinateTransform
 
         if (time <= _timeMap[0])
         {
-            return 0 - (time - _timeMap[0]).TotalMilliseconds / avgMs;
+            return (time - _timeMap[0]).TotalMilliseconds / avgMs;
         }
         if (time >= _timeMap[^1])
         {

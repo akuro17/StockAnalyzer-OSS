@@ -349,7 +349,7 @@ internal static partial class CalculatorFinanceFunctions
         int maxDim = CalculatorMatrixFunctions.GetMaxMatrixDim(in arena);
         if (!TryValidatePortfolioDimensions(wDec, covDec, position, name, maxDim, arena.EffectiveMaxArrayLength, out DslEvalOutcome errOutcome))
         {
-            return errOutcome;
+            return CalculatorMatrixFunctions.WithShapeIfExceeded(errOutcome, in arena, wDec.Length, wDec.Length);
         }
 
         int n = wDec.Length;
@@ -397,7 +397,7 @@ internal static partial class CalculatorFinanceFunctions
         int maxDim = CalculatorMatrixFunctions.GetMaxMatrixDim(in arena);
         if (!TryValidatePortfolioDimensions(wDec, covDec, position, name, maxDim, arena.EffectiveMaxArrayLength, out DslEvalOutcome errOutcome))
         {
-            return errOutcome;
+            return CalculatorMatrixFunctions.WithShapeIfExceeded(errOutcome, in arena, wDec.Length, wDec.Length);
         }
 
         int n = wDec.Length;
@@ -475,7 +475,8 @@ internal static partial class CalculatorFinanceFunctions
         long nnLong = (long)n * n;
         if (n < 1 || n > maxDim || nnLong > arena.EffectiveMaxArrayLength || nnLong != covDec.Length)
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return nnLong == covDec.Length ? CalculatorMatrixFunctions.WithShapeIfExceeded(failure, in arena, n, n) : failure;
         }
 
         long total = nnLong + n;

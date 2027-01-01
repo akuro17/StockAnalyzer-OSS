@@ -102,13 +102,18 @@ public sealed record CalculatorLimits
     public GeneralMatrixShapeLimits GetGeneralMatrixShapeLimits()
     {
         Validate();
-        int length = MaxArrayLength;
-        int axis = GetGeneralMatrixAxisGuard(ExpansionMode, length);
+        return GetGeneralMatrixShapeLimits(ExpansionMode, MaxArrayLength);
+    }
+
+    // The arena supplies the already resolved per-evaluation values on a cold failure path.
+    internal static GeneralMatrixShapeLimits GetGeneralMatrixShapeLimits(DslExpansionMode mode, int length)
+    {
+        int axis = GetGeneralMatrixAxisGuard(mode, length);
         long root = (long)Math.Sqrt(length);
         // Check the integer boundary before applying the independent axis guard.
         if (root * root > length) root--;
         else if ((root + 1L) * (root + 1L) <= length) root++;
-        return new(ExpansionMode, length, axis, Math.Min(axis, (int)root));
+        return new(mode, length, axis, Math.Min(axis, (int)root));
     }
 
     internal static int GetGeneralMatrixAxisGuard(DslExpansionMode mode, int effectiveMaxArrayLength)

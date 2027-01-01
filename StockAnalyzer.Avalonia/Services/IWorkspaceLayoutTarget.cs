@@ -7,6 +7,8 @@ using StockAnalyzer.Core.Models.Settings;
 
 namespace StockAnalyzer.Avalonia.Services;
 
+internal readonly record struct UnavailableIndicatorRow(int? PanelIndex, int? DetachedIndex, int IndicatorIndex, string Id, IndicatorType Type);
+
 /// <summary>
 /// Defines the layout targets and actions required for workspace restoration and state capturing.
 /// Fully decoupled from concrete view models (Dependency Inversion Principle).
@@ -50,6 +52,7 @@ public interface IWorkspaceLayoutTarget
     // Decoupled VM abstractions
     IReadOnlyList<CoreIndicatorSettings> GetIndicators();
     void ApplyIndicators(IEnumerable<CoreIndicatorSettings> indicators);
+    internal void ShowUnavailableIndicators(IReadOnlyList<UnavailableIndicatorRow> rows) { }
     void RefreshTickerListNodes();
     void SelectTickerListNodeById(Guid id);
     void RestoreChartSettings(WorkspaceSettings settings);

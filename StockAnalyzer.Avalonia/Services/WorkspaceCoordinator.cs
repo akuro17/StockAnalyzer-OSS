@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using StockAnalyzer.Core.Common;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.UI;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services;
@@ -17,6 +18,7 @@ namespace StockAnalyzer.Avalonia.Services;
 
 public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 {
+    private readonly IIndicatorFactory _indicatorFactory;
     private readonly LayoutStateStore _stateStore;
     private readonly IWorkspaceSerializationService _serializationService;
     private readonly IWatchlistManager _watchlistManager;
@@ -52,10 +54,12 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         IWorkspaceTolerantReader? tolerantReader = null,
         CorruptFilePreserver? filePreserver = null,
         IDataStorageState? dataStorageState = null,
-        WorkspaceWriteLease? workspaceLease = null)
+        WorkspaceWriteLease? workspaceLease = null,
+        IIndicatorFactory? indicatorFactory = null)
     {
         _dataStorageState = dataStorageState;
         _workspaceLease = workspaceLease;
+        _indicatorFactory = indicatorFactory ?? IndicatorFactory.Default;
         _tolerantReader = tolerantReader ?? new WorkspaceTolerantReader();
         _filePreserver = filePreserver ?? new CorruptFilePreserver();
         _stateStore = stateStore ?? throw new ArgumentNullException(nameof(stateStore));
@@ -100,6 +104,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
                 _stateStore.EngageStorageReadOnlyLock();
             }
 
+            await ClearUnavailableIndicatorsAsync().ConfigureAwait(false);
             // Stage 1: read the file without touching the screen. Stage 2: apply only what stage 1 produced.
             var read = await _tolerantReader.ReadAsync(targetPath).ConfigureAwait(false);
             await RestoreFromReadAsync(read, targetPath, preserveGuard).ConfigureAwait(false);
@@ -164,7 +169,8 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         }
 
         var settings = read.Settings!;
-        var warnings = read.Warnings.Concat(WorkspaceSettingsNormalizer.Normalize(settings)).ToList();
+        var unavailable = CollectUnavailableIndicators(settings);
+        var warnings = read.Warnings.Concat(WorkspaceSettingsNormalizer.NormalizeForGui(settings, _indicatorFactory)).ToList();
 
         try
         {
@@ -172,8 +178,9 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             await _dispatcherService.PostAsync(static s =>
             {
                 s.Coord.RestoreAll(s.Settings);
+                if (s.Unavailable.Count != 0) s.Coord._viewModel!.ShowUnavailableIndicators(s.Unavailable);
                 return Task.CompletedTask;
-            }, (Coord: this, Settings: settings)).ConfigureAwait(false);
+            }, (Coord: this, Settings: settings, Unavailable: unavailable)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -346,7 +353,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             {
                 foreach (var indicator in indicators)
                 {
-                    var cloned = indicator.Clone();
+                    var cloned = indicator.Snapshot();
                     if (cloned != null)
                     {
                         s.Snapshot.Add(cloned);
@@ -477,7 +484,8 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
 
                 try
                 {
-                    DefaultCoreIndicatorSettings.AutoHeal(indicator);
+                    if (!IndicatorAvailability.IsUnregistered(indicator, _indicatorFactory))
+                        DefaultCoreIndicatorSettings.AutoHeal(indicator);
                     healthyIndicators.Add(indicator);
                 }
                 catch (Exception ex)
@@ -636,18 +644,32 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         // A file without a watchlist section carries no watchlists; it must not wipe the ones the user has now.
         // Taken over as a NEW list (never the manager's own list) and BEFORE normalising, so the file's selected
         // watchlist is validated against the taken-over profiles.
-        settings.WatchlistProfiles ??= _watchlistManager.GetAllProfiles().ToList();
-        var warnings = WorkspaceSettingsNormalizer.Normalize(settings);
+        List<UnavailableIndicatorRow> unavailable;
+        IReadOnlyList<WorkspaceLoadWarning> warnings;
+        try
+        {
+            settings.WatchlistProfiles ??= _watchlistManager.GetAllProfiles().ToList();
+            unavailable = CollectUnavailableIndicators(settings);
+            warnings = WorkspaceSettingsNormalizer.NormalizeForGui(settings, _indicatorFactory);
+        }
+        catch
+        {
+            // No UI apply yet: retire the preceding notice, without turning a preparation failure into a restore lock.
+            await ClearUnavailableIndicatorsAsync();
+            throw;
+        }
 
         _stateStore.LifecycleState = WorkspaceLifecycleState.LoadingWorkspace;
 
         try
         {
+            await ClearUnavailableIndicatorsAsync();
             await _dispatcherService.PostAsync(static s =>
             {
                 s.Coord.RestoreAll(s.Settings);
+                if (s.Unavailable.Count != 0) s.Coord._viewModel!.ShowUnavailableIndicators(s.Unavailable);
                 return Task.CompletedTask;
-            }, (Coord: this, Settings: settings));
+            }, (Coord: this, Settings: settings, Unavailable: unavailable));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -673,6 +695,31 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
         }
     }
 
+    private Task ClearUnavailableIndicatorsAsync() => _dispatcherService.PostAsync(static target =>
+    {
+        target.ShowUnavailableIndicators(Array.Empty<UnavailableIndicatorRow>());
+        return Task.CompletedTask;
+    }, _viewModel!);
+
+    private List<UnavailableIndicatorRow> CollectUnavailableIndicators(WorkspaceSettings settings)
+    {
+        var rows = new List<UnavailableIndicatorRow>();
+        Append(settings.Indicators, null, null);
+        if (settings.PanelCharts is { } panels)
+            for (int i = 0; i < panels.Count; ++i) Append(panels[i]?.Indicators, i, null);
+        if (settings.DetachedTabs is { } tabs)
+            for (int i = 0; i < tabs.Count; ++i) Append(tabs[i]?.Indicators, null, i);
+        return rows;
+
+        void Append(List<CoreIndicatorSettings>? entries, int? panel, int? detached)
+        {
+            if (entries is null) return;
+            for (int i = 0; i < entries.Count; ++i)
+                if (entries[i] is { } row && IndicatorAvailability.IsUnregistered(row, _indicatorFactory))
+                    rows.Add(new(panel, detached, i, row.Id, row.TypeEnum!.Value));
+        }
+    }
+
     public async Task<WorkspaceSettings> CaptureCurrentWorkspaceAsync()
     {
         if (!_isBound || _viewModel == null)
@@ -690,7 +737,7 @@ public sealed class WorkspaceCoordinator : IWorkspaceCoordinator
             {
                 foreach (var indicator in indicators)
                 {
-                    var cloned = indicator.Clone();
+                    var cloned = indicator.Snapshot();
                     if (cloned != null)
                     {
                         s.Snapshot.Add(cloned);

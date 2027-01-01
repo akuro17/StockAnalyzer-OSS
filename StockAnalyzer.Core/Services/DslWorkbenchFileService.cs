@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -382,30 +383,8 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
         string[]? columnNames = null;
         List<decimal>[]? columns = null;
         long cumulativeElements = existingElementCounts.Values.Sum(static c => (long)c);
-        int lineNumber = 0;
-        long readBytesEstimate = 0;
-
-        string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
+        await foreach (var (lineNumber, rawCells) in ReadCsvRecordsAsync(reader, maxImportBytes, cancellationToken).ConfigureAwait(false))
         {
-            lineNumber++;
-            readBytesEstimate += Encoding.UTF8.GetByteCount(line) + Utf8NewlineEstimateBytes;
-            if (readBytesEstimate > maxImportBytes)
-            {
-                throw new InvalidDataException($"Line {lineNumber}: file byte stream exceeded working memory limit ({maxImportBytes:N0} bytes).");
-            }
-
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                if (columnNames is null)
-                {
-                    continue;
-                }
-
-                throw new InvalidDataException($"Line {lineNumber}, column 1: empty row is not a valid finite decimal.");
-            }
-
-            string[] rawCells = line.Split(',');
             if (columnNames is null)
             {
                 if (LooksLikeHeaderRow(rawCells))
@@ -451,7 +430,7 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
 
             if (rawCells.Length != columnNames.Length)
             {
-                throw new InvalidDataException($"Line {lineNumber}: expected {columnNames.Length} column(s), found {rawCells.Length}.");
+                throw new InvalidDataException($"Line {lineNumber}, column {Math.Min(rawCells.Length, columnNames.Length) + 1}: expected {columnNames.Length} column(s), found {rawCells.Length}.");
             }
 
             for (int c = 0; c < rawCells.Length; c++)
@@ -490,6 +469,88 @@ public sealed class DslWorkbenchFileService : IDslWorkbenchFileService
         }
 
         return result;
+    }
+
+    private enum CsvState : byte { Start, Bare, Quoted, Closed }
+
+    // ReadLineAsync consumes CR, CRLF or LF. Only a boundary inside a quoted field becomes data.
+    internal static async IAsyncEnumerable<(int StartLine, string[] Cells)> ReadCsvRecordsAsync(
+        StreamReader reader, long maxImportBytes, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        int physicalLine = 0, openingLine = 0, startLine = 1;
+        long readBytesEstimate = 0;
+        bool sawRecord = false, wasQuoted = false;
+        var cells = new List<string>();
+        var cell = new StringBuilder();
+        CsvState state = CsvState.Start;
+
+        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            physicalLine++;
+            readBytesEstimate += Encoding.UTF8.GetByteCount(line) + Utf8NewlineEstimateBytes;
+            if (readBytesEstimate > maxImportBytes)
+                throw new InvalidDataException($"Line {physicalLine}: file byte stream exceeded working memory limit ({maxImportBytes:N0} bytes).");
+
+            if (state == CsvState.Quoted) cell.Append('\n');
+            foreach (char ch in line)
+            {
+                if (ch == '"')
+                {
+                    switch (state)
+                    {
+                        case CsvState.Start:
+                            state = CsvState.Quoted;
+                            wasQuoted = true;
+                            openingLine = physicalLine;
+                            break;
+                        case CsvState.Quoted:
+                            state = CsvState.Closed;
+                            break;
+                        case CsvState.Closed:
+                            cell.Append('"');
+                            state = CsvState.Quoted;
+                            break;
+                        default:
+                            throw new InvalidDataException($"Line {physicalLine}, column {cells.Count + 1}: quote inside an unquoted field.");
+                    }
+                }
+                else if (ch == ',' && state != CsvState.Quoted)
+                {
+                    cells.Add(cell.ToString());
+                    cell.Clear();
+                    state = CsvState.Start;
+                }
+                else
+                {
+                    if (state == CsvState.Closed)
+                        throw new InvalidDataException($"Line {physicalLine}, column {cells.Count + 1}: text after a closing quote.");
+                    cell.Append(ch);
+                    if (state == CsvState.Start) state = CsvState.Bare;
+                }
+            }
+
+            if (state == CsvState.Quoted) continue;
+            cells.Add(cell.ToString());
+            if (!wasQuoted && cells.Count == 1 && string.IsNullOrWhiteSpace(cells[0]))
+            {
+                if (sawRecord)
+                    throw new InvalidDataException($"Line {startLine}, column 1: empty row is not a valid finite decimal.");
+            }
+            else
+            {
+                sawRecord = true;
+                yield return (startLine, cells.ToArray());
+            }
+
+            cells = new List<string>();
+            cell = new StringBuilder();
+            state = CsvState.Start;
+            wasQuoted = false;
+            startLine = physicalLine + 1;
+        }
+
+        if (state == CsvState.Quoted)
+            throw new InvalidDataException($"Line {openingLine}, column {cells.Count + 1}: unterminated quoted field.");
     }
 
     private static async Task<Dictionary<string, decimal[]>> ImportJsonArraysInternalAsync(

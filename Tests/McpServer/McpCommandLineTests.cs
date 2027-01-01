@@ -698,7 +698,7 @@ public sealed class McpCommandLineTests : IDisposable
     [Theory]
     [InlineData(PortfolioInitializeStatus.Initialized, 0, "Initialized the portfolio protocol marker in D:\\data.\n")]
     [InlineData(PortfolioInitializeStatus.AlreadyInitialized, 0, "The portfolio protocol marker already exists in D:\\data.\n")]
-    [InlineData(PortfolioInitializeStatus.DataRootMissing, 1, "The data folder does not exist: D:\\data\n")]
+    [InlineData(PortfolioInitializeStatus.DataRootMissing, 1, "The data folder does not exist: D:\\data\nThe data folder is located relative to the executable. Run --init-portfolio with the same executable your MCP client launches, or start the StockAnalyzer application once to create the Data folder.\n")]
     [InlineData(PortfolioInitializeStatus.LedgerExists, 1, "Portfolio files already exist. Start the StockAnalyzer application once instead.\n")]
     [InlineData(PortfolioInitializeStatus.MarkerUnsupported, 1, "The existing portfolio protocol marker is not supported and was not changed.\n")]
     [InlineData(PortfolioInitializeStatus.Busy, 1, "The portfolio ledger is locked by another process. Retry later.\n")]
@@ -809,7 +809,7 @@ public sealed class McpCommandLineTests : IDisposable
     [Fact]
     public async Task ChildProcess_InitPortfolio_WithAMissingDataFolderExitsWith1AndCreatesNothing()
     {
-        string missing = Path.Combine(Path.GetTempPath(), "McpInitMissing-" + Guid.NewGuid().ToString("N"));
+        string missing = Path.Combine(Path.GetTempPath(), "McpInit Missing-" + Guid.NewGuid().ToString("N"));
         using Process process = McpServerHostTests.StartIsolatedServer(missing, McpCommandLine.InitPortfolioToken);
         process.StandardInput.Close();
         using var cancellation = new CancellationTokenSource(ProcessTimeout);
@@ -819,7 +819,7 @@ public sealed class McpCommandLineTests : IDisposable
 
         Assert.Equal(1, process.ExitCode);
         Assert.Equal(string.Empty, await stdout);
-        Assert.Equal($"The data folder does not exist: {missing}\n", await stderr);
+        Assert.Equal($"The data folder does not exist: {missing}\nThe data folder is located relative to the executable. Run --init-portfolio with the same executable your MCP client launches, or start the StockAnalyzer application once to create the Data folder.\n", await stderr);
         Assert.False(Directory.Exists(missing));
     }
 

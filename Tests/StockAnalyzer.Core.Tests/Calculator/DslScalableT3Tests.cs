@@ -1,10 +1,14 @@
+#nullable enable annotations
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
+using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Settings;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StockAnalyzer.Core.Tests.Calculator;
 
@@ -14,7 +18,7 @@ public sealed class LargeBufferPoolSerialCollection
 }
 
 [Collection("LargeBufferPoolSerial")]
-public sealed class DslScalableT3Tests
+public sealed class DslScalableT3Tests(ITestOutputHelper output)
 {
     private static CalculatorLimits CreateExpandedLimits(
         int maxArrayLength = 524_288,
@@ -78,6 +82,132 @@ public sealed class DslScalableT3Tests
         }
 
         return x;
+    }
+
+    private static decimal CellTolerance(decimal expected) => Math.Max(1e-12m, 1e-9m * Math.Abs(expected));
+
+    private static string? CompareMatrix(decimal[]? expected, IReadOnlyList<decimal>? actual, out decimal maxError)
+    {
+        maxError = 0m;
+        if (expected is null || expected.Length == 0 || actual is null || actual.Count != expected.Length)
+            return string.Create(CultureInfo.InvariantCulture, $"expected length={expected?.Length.ToString(CultureInfo.InvariantCulture) ?? "null"}, actual length={actual?.Count.ToString(CultureInfo.InvariantCulture) ?? "null"}");
+
+        for (int i = 0; i < expected.Length; i++)
+        {
+            decimal bound = CellTolerance(expected[i]);
+            try
+            {
+                decimal error = Math.Abs(checked(actual[i] - expected[i]));
+                maxError = Math.Max(maxError, error);
+                if (error <= bound) continue;
+            }
+            catch (OverflowException)
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"index={i} expected={expected[i]} actual={actual[i]} bound={bound} (difference overflow)");
+            }
+
+            return string.Create(CultureInfo.InvariantCulture, $"index={i} expected={expected[i]} actual={actual[i]} bound={bound}");
+        }
+
+        return null;
+    }
+
+    [Fact]
+    public void MatrixComparator_RejectsMissingWrongShapeAndOverflow()
+    {
+        decimal[] expected = [0m];
+        Assert.NotNull(CompareMatrix(expected, null, out _));
+        Assert.NotNull(CompareMatrix(null, expected, out _));
+        Assert.NotNull(CompareMatrix(expected, [], out _));
+        Assert.NotNull(CompareMatrix([], [], out _));
+        Assert.NotNull(CompareMatrix(expected, [0m, 0m], out _));
+        Assert.NotNull(CompareMatrix([decimal.MaxValue], [decimal.MinValue], out _));
+        Assert.Null(CompareMatrix([0m, 100m], [1e-12m, 100.0000001m], out _));
+    }
+
+    [Fact]
+    public void ExpandedMatrixFunctions_MatchIndependentDecimalProductsInEveryCell()
+    {
+        checked
+        {
+            const int rows = 37, cols = 19, bCols = 23;
+            Assert.True(rows > 16 && cols > 16 && bCols > 16);
+            var x = new decimal[rows * cols];
+            var b = new decimal[cols * bCols];
+            var mean = new decimal[cols];
+            for (int j = 0; j < cols; j++)
+            {
+                for (int i = 0; i < rows; i++)
+                {
+                    x[i * cols + j] = ((i + 1) * (j + 3) + i * i + 3 * j) % 41 - 20;
+                    mean[j] += x[i * cols + j];
+                }
+                mean[j] /= rows;
+            }
+            for (int i = 0; i < cols; i++)
+                for (int j = 0; j < bCols; j++)
+                    b[i * bCols + j] = ((i + 2) * (j + 1) + j * j) % 29 - 14;
+
+            var s = new decimal[cols * cols];
+            for (int j = 0; j < cols; j++)
+            {
+                for (int k = 0; k < cols; k++)
+                    for (int i = 0; i < rows; i++)
+                        s[j * cols + k] += (x[i * cols + j] - mean[j]) * (x[i * cols + k] - mean[k]);
+                Assert.True(s[j * cols + j] > 0m, string.Create(CultureInfo.InvariantCulture, $"flat column {j}"));
+            }
+
+            var sample = new decimal[s.Length];
+            var population = new decimal[s.Length];
+            var correlation = new decimal[s.Length];
+            for (int j = 0; j < cols; j++)
+                for (int k = 0; k < cols; k++)
+                {
+                    int index = j * cols + k;
+                    sample[index] = s[index] / (rows - 1);
+                    population[index] = s[index] / rows;
+                    decimal? root = IndicatorCalculationHelper.ToDecimalOrNull(
+                        Math.Sqrt((double)(s[j * cols + j] * s[k * cols + k])));
+                    Assert.NotNull(root);
+                    correlation[index] = s[index] / root.Value;
+                }
+
+            var product = new decimal[rows * bCols];
+            for (int i = 0; i < rows; i++)
+                for (int j = 0; j < bCols; j++)
+                    for (int k = 0; k < cols; k++)
+                        product[i * bCols + j] += x[i * cols + k] * b[k * bCols + j];
+
+            var results = ExpressionCalculator.EvaluateBatch(
+                new Dictionary<string, decimal>(),
+                new Dictionary<string, IReadOnlyList<decimal>> { ["X"] = x, ["B"] = b },
+                [
+                    new("cov_default", "mat_cov_cols(X,37,19)"),
+                    new("cov_population", "mat_cov_cols(X,37,19,0)"),
+                    new("cov_sample", "mat_cov_cols(X,37,19,1)"),
+                    new("correlation", "mat_corr_cols(X,37,19)"),
+                    new("product", "mat_mul(X,37,19,B,19,23)"),
+                ], CreateExpandedLimits());
+
+            output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"mean[0]={mean[0]} mean[1]={mean[1]} S[0,0]={s[0]} S[0,1]={s[1]} S[1,1]={s[cols + 1]}"));
+            decimal[][] expected = [sample, population, sample, correlation, product];
+            Assert.Equal(expected.Length, results.Count);
+            for (int n = 0; n < results.Count; n++)
+            {
+                var result = results[n];
+                string shape = n == 4 ? "37x19 * 19x23 -> 37x23" : "37x19 -> 19x19";
+                Assert.True(result.IsOk, $"{result.Name} {shape}: {result.Error?.Message}");
+                var actual = result.ArrayValues;
+                string? difference = CompareMatrix(expected[n], actual, out decimal maxError);
+                Assert.True(difference is null, $"{result.Name} {shape}: {difference}");
+
+                var mutated = new List<decimal>(actual!);
+                mutated[1] += 2m * CellTolerance(expected[n][1]);
+                string? rejection = CompareMatrix(expected[n], mutated, out _);
+                Assert.StartsWith("index=1 ", rejection);
+                output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{result.Name} {shape} cells={actual!.Count} maxError={maxError} expected[1]={expected[n][1]} actual[1]={actual[1]}; mutation: {rejection}"));
+            }
+        }
     }
 
     [Fact]
@@ -182,6 +312,8 @@ public sealed class DslScalableT3Tests
                 new ExpressionCalculator.CalculatorBatchItem("one_row_cov_s", "mat_cov_cols(XOne, 1, 2, 1)"),
                 new ExpressionCalculator.CalculatorBatchItem("one_row_cov_p", "mat_cov_cols(XOne, 1, 2, 0)"),
                 new ExpressionCalculator.CalculatorBatchItem("one_row_corr", "mat_corr_cols(XOne, 1, 2)"),
+                new ExpressionCalculator.CalculatorBatchItem("negative_ddof", "mat_cov_cols(X, 4, 2, -1)"),
+                new ExpressionCalculator.CalculatorBatchItem("bad_product", "mat_mul(X, 4, 2, XOne, 1, 2)"),
             },
             expanded);
 
@@ -207,10 +339,17 @@ public sealed class DslScalableT3Tests
         Assert.Equal(CalculatorErrorCode.DomainError, results[9].Error!.Code);
 
         Assert.True(results[10].IsOk);
+        Assert.Equal(4, results[10].ArrayValues!.Count);
         Assert.All(results[10].ArrayValues!, v => Assert.Equal(0m, v));
 
         Assert.False(results[11].IsOk);
         Assert.Equal(CalculatorErrorCode.DomainError, results[11].Error!.Code);
+
+        Assert.False(results[12].IsOk);
+        Assert.Equal(CalculatorErrorCode.DomainError, results[12].Error!.Code);
+
+        Assert.False(results[13].IsOk);
+        Assert.Equal(CalculatorErrorCode.DimensionMismatch, results[13].Error!.Code);
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using StockAnalyzer.Core.Models.Screener;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.Services.Watchlist;
 using Xunit;
@@ -83,6 +84,30 @@ public sealed class FilterOperatorCatalogTests
                 Assert.Equal(aliasResult, canonicalResult);
             }
         }
+    }
+
+    [Fact]
+    public void LabelMetadata_UsesOnlyCanonicalOrdinalKeysAndPreservesEnumSymbols()
+    {
+        var labels = FilterOperatorCatalog.Labels;
+        var expected = AllFieldKinds().SelectMany(row => FilterOperatorCatalog.EditorOperatorsFor((FilterFieldKind)row[0]))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(16, labels.Count);
+        Assert.Equal(expected, labels.Keys.Order(StringComparer.Ordinal));
+        foreach (ComparisonOperator op in Enum.GetValues<ComparisonOperator>())
+        {
+            var meta = labels[op.ToSymbolString()];
+            Assert.Equal(op.ToSymbolString(), meta.Canonical);
+            Assert.Equal(meta.Canonical, meta.Symbol);
+            Assert.Equal("Filter_Operator_" + op, meta.LocaleKey);
+        }
+        foreach (var token in expected.Where(t => char.IsLetter(t[0])))
+        {
+            Assert.Null(labels[token].Symbol);
+            Assert.Equal("Filter_Operator_" + token, labels[token].LocaleKey);
+        }
+        Assert.False(labels.ContainsKey("between"));
+        Assert.False(labels.ContainsKey("="));
     }
 
     [Fact]

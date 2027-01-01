@@ -32,7 +32,7 @@ public sealed class CoreCupHandleIndicator : CorePatternFlagFullSeriesIndicatorB
         => Task.FromResult(CalculateGuarded(candles, (context as ICancellableExecutionContext)?.CancellationToken ?? CancellationToken.None));
 
     protected override IIndicatorResult CalculateSeriesCore(IReadOnlyList<decimal?> series, IReadOnlyList<decimal?>? dynamicPeriods = null)
-        => IndicatorResult.Failure(FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(IndicatorType.CupHandle));
+        => IndicatorResult.Failure("CupHandle requires OHLCV candles.");
 
     protected override IIndicatorResult CalculateCore(IReadOnlyList<CoreCandleData> candles, CancellationToken token)
     {
@@ -41,7 +41,7 @@ public sealed class CoreCupHandleIndicator : CorePatternFlagFullSeriesIndicatorB
         if (proof is not null)
         {
             if (!FullHistoryIndicatorInput<CoreCandleData>.IsExactSuffix(proof.Window, proof.History))
-                return IndicatorResult.Failure(FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(IndicatorType.CupHandle));
+                return IndicatorResult.Failure("CupHandle window must be an exact suffix of history.");
             candles = proof.History;
         }
         DateTime previous = default;
@@ -58,11 +58,10 @@ public sealed class CoreCupHandleIndicator : CorePatternFlagFullSeriesIndicatorB
         if (proof is { StartIndex: > 0 } && result.IsSuccessful)
         {
             result = proof.SliceResult(result, IndicatorType.CupHandle);
-            if (result.IsSuccessful)
-            {
-                _values.Clear();
-                _values.AddRange(result.MainValues);
-            }
+            if (!result.IsSuccessful)
+                return IndicatorResult.Failure("CupHandle result length differs from history.");
+            _values.Clear();
+            _values.AddRange(result.MainValues);
         }
         return result;
     }

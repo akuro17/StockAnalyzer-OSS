@@ -165,7 +165,7 @@ internal static partial class CalculatorMatrixFunctions
         if (!DslMathValidation.TryReadInt32InRange(args[1].Scalar, 1, maxDim, out int rows) ||
             !DslMathValidation.TryReadInt32InRange(args[2].Scalar, 1, maxDim, out int cols))
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return FailAxis(MathErrorCode.DimensionMismatch, position, name, in arena, args[1], args[2]);
         }
 
         int normKind = 2;
@@ -181,7 +181,7 @@ internal static partial class CalculatorMatrixFunctions
         long countLong = (long)rows * cols;
         if (countLong > arena.EffectiveMaxArrayLength || src.Length != countLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int count = (int)countLong;
@@ -220,7 +220,10 @@ internal static partial class CalculatorMatrixFunctions
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         if (!TryInferSquareDim(src.Length, 2, maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return TryInferSquareDim(src.Length, 2, int.MaxValue, out int requested)
+                ? WithShapeIfExceeded(failure, in arena, requested, requested)
+                : failure;
         }
 
         double tol = args.Length >= 2 ? (double)args[1].Scalar : DslLinearAlgebraMath.DefaultMatrixTolerance;
@@ -274,7 +277,10 @@ internal static partial class CalculatorMatrixFunctions
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         if (!TryInferSquareDim(src.Length, 2, maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return TryInferSquareDim(src.Length, 2, int.MaxValue, out int requested)
+                ? WithShapeIfExceeded(failure, in arena, requested, requested)
+                : failure;
         }
 
         double tol = args.Length == 2 ? (double)args[1].Scalar : DslLinearAlgebraMath.DefaultMatrixTolerance;
@@ -332,7 +338,10 @@ internal static partial class CalculatorMatrixFunctions
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         if (!TryInferSquareDim(src.Length, 1, maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return TryInferSquareDim(src.Length, 1, int.MaxValue, out int requested)
+                ? WithShapeIfExceeded(failure, in arena, requested, requested)
+                : failure;
         }
 
         bool requirePd = false;
@@ -381,7 +390,10 @@ internal static partial class CalculatorMatrixFunctions
         ReadOnlySpan<decimal> src = arena.GetSlice(args[0].Array);
         if (!TryInferSquareDim(src.Length, 1, maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return TryInferSquareDim(src.Length, 1, int.MaxValue, out int requested)
+                ? WithShapeIfExceeded(failure, in arena, requested, requested)
+                : failure;
         }
 
         long total = (long)src.Length * 2L;
@@ -446,7 +458,10 @@ internal static partial class CalculatorMatrixFunctions
             outLenLong > maxArrayLen ||
             src.Length != inLenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            // Observations (rows) are not variables and have no per-axis guard here.
+            if (cols > maxCols || inLenLong > maxArrayLen) return WithShapeIfExceeded(failure, in arena, rows, cols);
+            return outLenLong > maxArrayLen ? WithShapeIfExceeded(failure, in arena, cols, cols) : failure;
         }
 
         if (rows <= ddof)
@@ -517,7 +532,10 @@ internal static partial class CalculatorMatrixFunctions
             outLenLong > maxArrayLen ||
             src.Length != inLenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            // Observations (rows) are not variables and have no per-axis guard here.
+            if (cols > maxCols || inLenLong > maxArrayLen) return WithShapeIfExceeded(failure, in arena, rows, cols);
+            return outLenLong > maxArrayLen ? WithShapeIfExceeded(failure, in arena, cols, cols) : failure;
         }
 
         if (rows < 2)
@@ -604,7 +622,7 @@ internal static partial class CalculatorMatrixFunctions
         long ppLong = (long)p * p;
         if (p < 1 || p > maxDim || ppLong > arena.EffectiveMaxArrayLength || muDec.Length != p || covInvDec.Length != ppLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, p, p);
         }
 
         int pp = (int)ppLong;

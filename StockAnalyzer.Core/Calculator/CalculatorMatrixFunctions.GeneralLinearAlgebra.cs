@@ -140,6 +140,31 @@ internal static partial class CalculatorMatrixFunctions
     internal static int GetMaxMatrixDim(in DslArrayArena arena)
         => CalculatorLimits.GetGeneralMatrixAxisGuard(arena.ExpansionMode, arena.EffectiveMaxArrayLength);
 
+    // Call only at existing shape refusals. All successful evaluations retain their original guards.
+    internal static DslEvalOutcome WithShapeIfExceeded(DslEvalOutcome failure, in DslArrayArena arena, int rows, int cols)
+    {
+        long elements = (long)rows * cols;
+        int maxAxis = CalculatorLimits.GetGeneralMatrixAxisGuard(arena.ExpansionMode, arena.EffectiveMaxArrayLength);
+        if (rows <= 0 || cols <= 0 ||
+            (rows <= maxAxis && cols <= maxAxis && elements <= arena.EffectiveMaxArrayLength))
+            return failure;
+
+        var shape = CalculatorLimits.GetGeneralMatrixShapeLimits(arena.ExpansionMode, arena.EffectiveMaxArrayLength);
+        long squareElements = (long)shape.MaxSquareDimension * shape.MaxSquareDimension;
+        var error = failure.Error!;
+        string message = FormattableString.Invariant($"{error.Message} requested={rows}x{cols}, elements={elements}, maxAxis={shape.MaxAxisLength}, maxArrayElements={shape.EffectiveMaxArrayLength}, maxSquare={shape.MaxSquareDimension}, maxSquareElements={squareElements}");
+        return DslEvalOutcome.Fail(error.Code, error.Position, message, error.Token);
+    }
+
+    private static DslEvalOutcome FailAxis(MathErrorCode code, int position, string name, in DslArrayArena arena, DslValue row, DslValue col)
+    {
+        var failure = FailMath(code, position, name);
+        int maxAxis = CalculatorLimits.GetGeneralMatrixAxisGuard(arena.ExpansionMode, arena.EffectiveMaxArrayLength);
+        if (!TryReadDimension(row, int.MaxValue, out int r) || !TryReadDimension(col, int.MaxValue, out int c) ||
+            (r <= maxAxis && c <= maxAxis)) return failure;
+        return WithShapeIfExceeded(failure, in arena, r, c);
+    }
+
     internal static bool HasRemainingOpsFor(in DslExecutionBudget budget, long opCount)
     {
         long units = opCount <= 0L ? 1L : Math.Max(1L, opCount / DslExecutionBudget.CheapOperationsPerUnit);
@@ -303,14 +328,16 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long countLong = (long)rows * cols;
         if (countLong > arena.EffectiveMaxArrayLength || source.Length != countLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int count = (int)countLong;
@@ -355,9 +382,12 @@ internal static partial class CalculatorMatrixFunctions
 
         if (rowsA > maxDim || colsA > maxDim || rowsB > maxDim || colsB > maxDim)
         {
-            return arena.ExpansionMode == DslExpansionMode.StandardContract
+            var failure = arena.ExpansionMode == DslExpansionMode.StandardContract
                 ? DslEvalOutcome.Fail(CalculatorErrorCode.DomainError, position, $"'{name}' exceeds the standard matrix axis limit of {maxDim}.", name)
                 : FailMath(MathErrorCode.DomainError, position, name);
+            return rowsA > maxDim || colsA > maxDim
+                ? WithShapeIfExceeded(failure, in arena, rowsA, colsA)
+                : WithShapeIfExceeded(failure, in arena, rowsB, colsB);
         }
 
         ReadOnlySpan<decimal> sourceA = arena.GetSlice(args[0].Array);
@@ -372,7 +402,11 @@ internal static partial class CalculatorMatrixFunctions
             sourceA.Length != lenA ||
             sourceB.Length != lenB)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = FailMath(MathErrorCode.DimensionMismatch, position, name);
+            if (colsA != rowsB) return failure;
+            if (lenA > arena.EffectiveMaxArrayLength) return WithShapeIfExceeded(failure, in arena, rowsA, colsA);
+            if (lenB > arena.EffectiveMaxArrayLength) return WithShapeIfExceeded(failure, in arena, rowsB, colsB);
+            return WithShapeIfExceeded(failure, in arena, rowsA, colsB);
         }
 
         long total = lenA + lenB + lenC;
@@ -436,14 +470,16 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[1])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long nnLong = (long)n * n;
         if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, n, n);
         }
 
         int nn = (int)nnLong;
@@ -478,14 +514,16 @@ internal static partial class CalculatorMatrixFunctions
         bool isSolve = name == "mat_solve";
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n) || (isSolve && !args[2].IsArray))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray && (!isSolve || args[2].IsArray)
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[1])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long nnLong = (long)n * n;
         if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, n, n);
         }
 
         int nn = (int)nnLong;
@@ -572,7 +610,9 @@ internal static partial class CalculatorMatrixFunctions
             !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols) ||
             rows < cols)
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray && args[3].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -580,7 +620,7 @@ internal static partial class CalculatorMatrixFunctions
         long lenLong = (long)rows * cols;
         if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong || rhs.Length != rows)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int len = (int)lenLong;
@@ -622,7 +662,9 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols) || rows < cols)
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -630,7 +672,7 @@ internal static partial class CalculatorMatrixFunctions
         long rLenLong = (long)cols * cols;
         if (lenLong > arena.EffectiveMaxArrayLength || rLenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int len = (int)lenLong;
@@ -673,14 +715,16 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[1])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long nnLong = (long)n * n;
         if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, n, n);
         }
 
         int nn = (int)nnLong;
@@ -734,7 +778,9 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
@@ -747,7 +793,7 @@ internal static partial class CalculatorMatrixFunctions
             vtLenLong > arena.EffectiveMaxArrayLength ||
             source.Length != lenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int len = (int)lenLong;
@@ -853,14 +899,16 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[1])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long nnLong = (long)n * n;
         if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, n, n);
         }
 
         int nn = (int)nnLong;
@@ -921,14 +969,16 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[1])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long nnLong = (long)n * n;
         if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, n, n);
         }
 
         int nn = (int)nnLong;
@@ -972,7 +1022,9 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         if (args.Length >= 4 && (args[3].IsArray || args[3].Scalar < 0m))
@@ -987,7 +1039,7 @@ internal static partial class CalculatorMatrixFunctions
         long vtLenLong = (long)k * cols;
         if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         long total = (lenLong * 2L) + uLenLong + k + vtLenLong;
@@ -1062,7 +1114,9 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         if (args.Length >= 4 && (args[3].IsArray || args[3].Scalar < 0m))
@@ -1074,7 +1128,7 @@ internal static partial class CalculatorMatrixFunctions
         long lenLong = (long)rows * cols;
         if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int k = Math.Min(rows, cols);
@@ -1172,7 +1226,9 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int rows) || !TryReadDimension(args[2], maxDim, out int cols))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[2])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         int kind = 0;
@@ -1185,7 +1241,7 @@ internal static partial class CalculatorMatrixFunctions
         long lenLong = (long)rows * cols;
         if (lenLong > arena.EffectiveMaxArrayLength || source.Length != lenLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, rows, cols);
         }
 
         int len = (int)lenLong;
@@ -1284,14 +1340,16 @@ internal static partial class CalculatorMatrixFunctions
         int maxDim = GetMaxMatrixDim(in arena);
         if (!args[0].IsArray || !TryReadDimension(args[1], maxDim, out int n))
         {
-            return FailMath(MathErrorCode.DomainError, position, name);
+            return args[0].IsArray
+                ? FailAxis(MathErrorCode.DomainError, position, name, in arena, args[1], args[1])
+                : FailMath(MathErrorCode.DomainError, position, name);
         }
 
         ReadOnlySpan<decimal> source = arena.GetSlice(args[0].Array);
         long nnLong = (long)n * n;
         if (nnLong > arena.EffectiveMaxArrayLength || source.Length != nnLong)
         {
-            return FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return WithShapeIfExceeded(FailMath(MathErrorCode.DimensionMismatch, position, name), in arena, n, n);
         }
 
         int nn = (int)nnLong;

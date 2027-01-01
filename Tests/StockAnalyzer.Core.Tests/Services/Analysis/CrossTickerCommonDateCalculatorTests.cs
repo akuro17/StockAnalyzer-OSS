@@ -8,6 +8,7 @@ using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
 using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Analysis;
 using StockAnalyzer.Core.Tests.Backtest.Verification;
 using Xunit;
@@ -35,6 +36,70 @@ public sealed class CrossTickerCommonDateCalculatorTests
     public void AllEighteenTwoSymbolIndicatorsAreCovered() => Assert.Equal(18, TwoTickerTypes().Count());
 
     // ---- the confirmed examples ------------------------------------------------------------------------------------------------------
+
+    // These examples are also published in API_SPECIFICATION.md (aligned cross-ticker periods).
+    [Theory]
+    [InlineData(TimeFrame.W1, new[] { 108, 112 }, new[] { 109, 112 }, new[] { 108 }, new[] { 108 }, "1")]
+    [InlineData(TimeFrame.W1, new[] { 131, 202 }, new[] { 201 }, new[] { 129 }, new[] { 129 }, "1")]
+    [InlineData(TimeFrame.W1, new[] { 202, 209, 216 }, new[] { 202, 216 }, new[] { 129, 205, 212 }, new[] { 129, 212 }, "101")]
+    [InlineData(TimeFrame.MN1, new[] { 131, 202 }, new[] { 201 }, new[] { 201 }, new[] { 201 }, "1")]
+    public void PeriodStartExamplesSeparateKeysMembershipAndIndicatorValues(
+        TimeFrame frame, int[] aDates, int[] bDates, int[] aKeys, int[] bKeys, string mask)
+    {
+        static DateTime Date(int mmdd) => new(2024, mmdd / 100, mmdd % 100, 0, 0, 0, DateTimeKind.Utc);
+        var a = aDates.Prepend(102).Select(d => At(Date(d), 100m + d)).ToArray();
+        var b = bDates.Prepend(102).Select(d => At(Date(d), 200m + d)).ToArray();
+        var cache = new IndicatorTimeframeFrameCache(a);
+        var primary = cache.Get(frame)!.Candles;
+        var secondary = cache.GetSecondary(ComparisonSymbol, frame, b, a[^1].Timestamp)!;
+
+        Assert.Equal(aKeys.Prepend(101).Select(Date), TimeFrameAggregator.AggregateToPeriodStart(a, frame).Select(c => c.Timestamp));
+        Assert.Equal(bKeys.Prepend(101).Select(Date), TimeFrameAggregator.AggregateToPeriodStart(b, frame).Select(c => c.Timestamp));
+        Assert.Equal(aKeys.Select(Date), primary.Select(c => c.Timestamp));
+        Assert.Equal(bKeys.Select(Date), secondary.Select(c => c.Timestamp));
+        // Membership is independent of both the indicator warm-up and the tool's return-sample count.
+        Assert.Equal(mask, string.Concat(primary.Select(c =>
+            CrossTickerCommonDateCalculator.CountUnmatched(new[] { c }, secondary, frame, 0) == 0 ? "1" : "0")));
+        var spread = CrossTickerCommonDateCalculator.Calculate(Create(IndicatorType.PairSpread), primary, secondary, frame, DefaultGap);
+        Assert.True(spread.IsSuccessful, spread.ErrorMessage);
+        Assert.Equal(primary.Select((c, i) => mask[i] == '0' ? (decimal?)null
+            : c.Close - secondary.Single(s => s.Timestamp == c.Timestamp).Close), spread.MainValues);
+        var correlation = CrossTickerCommonDateCalculator.Calculate(
+            Create(IndicatorType.Correlation, p => ((CoreCorrelationParameter)p).Period = 3), primary, secondary, frame, DefaultGap);
+        Assert.True(correlation.IsSuccessful, correlation.ErrorMessage);
+        Assert.All(correlation.MainValues, v => Assert.Null(v));
+    }
+
+    [Theory]
+    [InlineData(0)] // Empty raw input.
+    [InlineData(1)] // Only the leading comparison period.
+    [InlineData(2)] // No comparison period at or before the cutoff.
+    public void NoComparisonPeriodAfterDroppingTheSeedMeansNullAtTheHelperAndZeroAtTheJoin(int input)
+    {
+        var seed = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        var a = new[] { At(seed, 10m), At(seed.AddDays(7), 11m) };
+        var cache = new IndicatorTimeframeFrameCache(a);
+        var raw = input switch { 0 => Array.Empty<CoreCandleData>(), 1 => new[] { a[0] }, _ => new[] { At(seed.AddDays(14), 99m) } };
+        var secondary = cache.GetSecondary(ComparisonSymbol, TimeFrame.W1, raw, a[^1].Timestamp);
+        Assert.Null(secondary);
+        var primary = cache.Get(TimeFrame.W1)!.Candles;
+        Assert.Single(primary);
+        Assert.Equal(primary.Length, CrossTickerCommonDateCalculator.CountUnmatched(primary, secondary, TimeFrame.W1, 0));
+        Assert.Throws<ArgumentNullException>(() => cache.GetSecondary(ComparisonSymbol, TimeFrame.W1, null!, a[^1].Timestamp));
+    }
+
+    [Fact]
+    public void AComparisonBarAfterTheInclusiveCutoffCannotChangeEvenTheSameWeeksClose()
+    {
+        var first = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        var cutoff = first.AddDays(7);
+        var a = new[] { At(first, 10m), At(cutoff, 11m) };
+        var b = new[] { At(first, 20m), At(cutoff, 21m), At(cutoff.AddDays(1), 999m), At(cutoff.AddDays(7), 1000m) };
+        var only = Assert.Single(new IndicatorTimeframeFrameCache(a).GetSecondary(ComparisonSymbol, TimeFrame.W1, b, cutoff)!);
+        Assert.Equal(new DateTime(2024, 1, 8), only.Timestamp);
+        Assert.Equal(21m, only.Close);
+        Assert.Equal(1000, only.Volume);
+    }
 
     [Fact]
     public void OnlySharedDatesEnterTheCalculation_AndAnUnsharedDateHasNoValue()

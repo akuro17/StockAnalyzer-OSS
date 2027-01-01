@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using StockAnalyzer.Core.Models.Screener;
@@ -136,6 +137,18 @@ public static class FilterOperatorCatalog
     {
         "*=", "!*=", "==", "!=", "StartsWith", "EndsWith", "IsEmpty", "IsNotEmpty", "In", "NotIn"
     });
+
+    internal const string LabelKeyPrefix = "Filter_Operator_";
+    internal readonly record struct LabelMetadata(string Canonical, string? Symbol, string LocaleKey);
+
+    // The storage/editor tokens remain the keys; no translation enters the Core evaluation path.
+    internal static readonly FrozenDictionary<string, LabelMetadata> Labels =
+        Enum.GetValues<ComparisonOperator>()
+            .Select(op => new LabelMetadata(op.ToSymbolString(), op.ToSymbolString(), LabelKeyPrefix + op))
+            .Concat(NumericEditorOperators.Concat(TextEditorOperators).Distinct(StringComparer.Ordinal)
+                .Where(token => char.IsLetter(token[0]))
+                .Select(token => new LabelMetadata(token, null, LabelKeyPrefix + token)))
+            .ToFrozenDictionary(meta => meta.Canonical, StringComparer.Ordinal);
 
     private static readonly IReadOnlyList<string> NumericBinaryEditorOperators = OnlyFieldComparisons(NumericEditorOperators);
     private static readonly IReadOnlyList<string> TextBinaryEditorOperators = OnlyFieldComparisons(TextEditorOperators);

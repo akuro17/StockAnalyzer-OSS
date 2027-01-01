@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+<!-- Release gate: A numerical change entry must name the affected outputs, triggering conditions, calculation change, and impact on saved settings and results. Do not release with an incomplete numerical disclosure. -->
+
+### Changed
+
+- Clarified the MACD Signal and Histogram behavior for the sequential MACD calculation noted in [1.0.261203-1](#10261203-1---2026-12-03):
+  - When `FastPeriod`, `SlowPeriod`, and `SignalPeriod` are positive and `FastPeriod <= SlowPeriod`, the first Signal is the average of the first `SignalPeriod` valid MACD values, at zero-based bar index `SlowPeriod + SignalPeriod - 2`.
+  - With positive periods and `FastPeriod > SlowPeriod`, the scheduled seed averages only the valid MACD values available by that bar, if any. If the first valid MACD value occurs after the scheduled seed index, Signal starts at that first MACD value.
+  - Signal and Histogram are `null` before Signal is initialized. Histogram is MACD minus Signal when both values exist; otherwise Histogram is `null`.
+  - Recalculating with unchanged settings can change early Signal and Histogram values and later values that depend on the initial Signal. No settings migration or automatic rewrite of saved results is introduced.
+
 ## [1.0.261209-2] - 2026-12-09
 
 ### Added

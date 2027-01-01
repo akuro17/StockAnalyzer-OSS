@@ -496,6 +496,7 @@ public sealed class DslWorkbenchViewModelTests
             Assert.Equal(ExpressionCalculator.Functions.Count, vm.FilteredFunctions.Count);
             Assert.Equal(DslExpansionMode.StandardContract, vm.EffectiveLimits.ExpansionMode);
             Assert.Contains("StandardContract", vm.LimitsSummaryText, StringComparison.Ordinal);
+            AssertDisplayedShape(vm);
 
             vm.FunctionSearchText = "mat_cov_cols";
             Assert.Contains(vm.FilteredFunctions, f => f.Name == "mat_cov_cols");
@@ -505,11 +506,34 @@ public sealed class DslWorkbenchViewModelTests
             await profileService.SelectProfileAsync(PerformanceProfile.BuiltInHighPerformanceId);
             Assert.Equal(DslExpansionMode.ProfileExpanded, vm.EffectiveLimits.ExpansionMode);
             Assert.Contains("ProfileExpanded", vm.LimitsSummaryText, StringComparison.Ordinal);
+            AssertDisplayedShape(vm);
         }
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    private static void AssertDisplayedShape(DslWorkbenchViewModel vm)
+    {
+        var limits = vm.EffectiveLimits.GetGeneralMatrixShapeLimits();
+        Assert.Contains(FormattableString.Invariant($"{limits.EffectiveMaxArrayLength:N0}"), vm.LimitsSummaryText);
+        Assert.Contains(FormattableString.Invariant($"{limits.MaxAxisLength:N0} |"), vm.LimitsSummaryText);
+        Assert.Contains(FormattableString.Invariant($"{limits.MaxSquareDimension:N0} × {limits.MaxSquareDimension:N0}"), vm.LimitsSummaryText);
+        Assert.Contains(FormattableString.Invariant($"{(long)limits.MaxSquareDimension * limits.MaxSquareDimension:N0}"), vm.LimitsSummaryText);
+    }
+
+    [Fact]
+    public async Task MatrixSizeRefusalIsVisibleAlongsideSuccessfulRow()
+    {
+        using var vm = new DslWorkbenchViewModel(new DslExecutionService());
+        vm.ExpressionRows.Clear();
+        vm.ExpressionRows.Add(new DslExpressionRowItem { Name = "bad", ExpressionText = "mat_transpose([1],17,1)" });
+        vm.ExpressionRows.Add(new DslExpressionRowItem { Name = "good", ExpressionText = "2+3" });
+        await vm.RunBatchCommand.ExecuteAsync(null);
+        Assert.False(vm.ExpressionRows[0].IsOk);
+        Assert.EndsWith("requested=17x1, elements=17, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256", vm.ExpressionRows[0].DetailText);
+        Assert.Equal(5m, vm.ExpressionRows[1].ScalarValue);
     }
 
     [Fact]

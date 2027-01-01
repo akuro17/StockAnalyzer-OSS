@@ -733,6 +733,129 @@ public sealed class NoteQueryServiceTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task P06_ReadOnlyTraversal_RealGraphBoundariesAndOrdering(bool v5)
+    {
+        if (v5)
+        {
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: _tempDir, pooling: false);
+            await new NoteSchemaInitializer(manager).InitializeAsync();
+        }
+        else await CreateV4DatabaseWithSampleNotesAsync();
+        var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var rows = new List<Note>();
+        Note[] Chain(int edges, bool ring = false, bool deleteBoundary = false)
+        {
+            var chain = Enumerable.Range(0, edges + 1).Select(_ => CreateNote("detail", stamp)).ToArray();
+            for (int i = 0; i < chain.Length; i++)
+                chain[i] = chain[i] with { ParentNoteId = i > 0 ? chain[i - 1].Id : ring ? chain[^1].Id : null,
+                    IsDeleted = deleteBoundary && i == 65 };
+            rows.AddRange(chain);
+            return chain;
+        }
+        var shortLeaf = Chain(63);
+        var limitLeaf = Chain(64);
+        var ring = Chain(64, ring: true);
+        var mixed = Chain(64, ring: true);
+        rows.Add(CreateNote("fresh 65", stamp, isDeleted: true, parentNoteId: mixed[^1].Id));
+        var deletedLeaf = Chain(65, deleteBoundary: true);
+        var bridge = Chain(66, deleteBoundary: true);
+        var self = Chain(0, ring: true);
+        var orderedSeed = Chain(0)[0];
+        var early = CreateNote("early", stamp.AddMinutes(-1), parentNoteId: orderedSeed.Id);
+        var lateId = CreateNote("b", stamp, parentNoteId: orderedSeed.Id, id: Guid.Parse("f0000000-0000-0000-0000-000000000001"));
+        var lowId = CreateNote("a", stamp, isDeleted: true, parentNoteId: orderedSeed.Id, id: Guid.Parse("10000000-0000-0000-0000-000000000001"));
+        var grandchild = CreateNote("through deleted", stamp.AddDays(-1), parentNoteId: lowId.Id);
+        var missing = Guid.NewGuid();
+        rows.AddRange([lateId, early, lowId, grandchild, CreateNote("orphan", stamp, parentNoteId: missing)]);
+        if (v5) await InsertV5NotesAsync(rows.ToArray());
+        else
+        {
+            await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _dbPath, Pooling = false }.ToString());
+            await db.OpenAsync();
+            using var tx = db.BeginTransaction();
+            foreach (var n in rows)
+            {
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO Notes(Id,Body,CreatedAt,UpdatedAt,ParentNoteId,IsDeleted) VALUES($id,$body,$at,$at,$parent,$deleted)";
+                cmd.Parameters.AddWithValue("$id", n.Id.ToString("D"));
+                cmd.Parameters.AddWithValue("$body", n.Body);
+                cmd.Parameters.AddWithValue("$at", n.CreatedAt.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$parent", (object?)n.ParentNoteId?.ToString("D") ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$deleted", n.IsDeleted);
+                await cmd.ExecuteNonQueryAsync();
+            }
+            tx.Commit();
+        }
+        var factory = new TraceDetailFactory(_dbPath);
+        var service = new NoteQueryService(factory);
+        var before = await File.ReadAllBytesAsync(_dbPath);
+        async Task AssertRead(Guid id, bool up, bool deleted, NoteTraversalFlags flags, IEnumerable<Note> expected)
+        {
+            factory.Statements.Clear();
+            var read = up ? await service.GetAncestorsWithStatusAsync(id) : await service.GetDescendantsAsync(id, deleted);
+            Assert.Equal(flags, read.Flags);
+            Assert.Equal(expected.Select(n => n.Id), read.Items.Select(n => n.Id));
+            Assert.StartsWith("WITH RECURSIVE", Assert.Single(factory.Statements).TrimStart());
+            _output.WriteLine($"v{(v5 ? 5 : 4)} {(up ? "up" : "down")} deleted={deleted} rows={read.Items.Count} flags={read.Flags} commands=1");
+        }
+        foreach (var chain in new[] { shortLeaf, limitLeaf })
+        {
+            await AssertRead(chain[0].Id, false, true, NoteTraversalFlags.None, chain.Skip(1));
+            await AssertRead(chain[^1].Id, true, true, NoteTraversalFlags.None, chain.SkipLast(1));
+        }
+        await AssertRead(ring[0].Id, false, true, NoteTraversalFlags.Cycle, ring.Skip(1));
+        await AssertRead(ring[0].Id, true, true, NoteTraversalFlags.Cycle, ring.Skip(1));
+        await AssertRead(self[0].Id, false, false, NoteTraversalFlags.Cycle, []);
+        await AssertRead(self[0].Id, true, true, NoteTraversalFlags.Cycle, []);
+        foreach (bool include in new[] { false, true })
+        {
+            await AssertRead(mixed[0].Id, false, include, NoteTraversalFlags.Cycle | NoteTraversalFlags.DepthExceeded, mixed.Skip(1));
+            foreach (var chain in new[] { deletedLeaf, bridge })
+                await AssertRead(chain[0].Id, false, include, NoteTraversalFlags.DepthExceeded, chain.Skip(1).Take(64));
+        }
+        await AssertRead(bridge[^1].Id, true, true, NoteTraversalFlags.DepthExceeded, bridge.Skip(2).Take(64));
+        await AssertRead(orderedSeed.Id, false, false, NoteTraversalFlags.None, [early, lateId, grandchild]);
+        await AssertRead(orderedSeed.Id, false, true, NoteTraversalFlags.None, [early, lowId, lateId, grandchild]);
+        await AssertRead(grandchild.Id, true, true, NoteTraversalFlags.None, [orderedSeed, lowId]);
+        await AssertRead(missing, false, true, NoteTraversalFlags.None, []);
+        await AssertRead(missing, true, true, NoteTraversalFlags.None, []);
+        Assert.Equal(before, await File.ReadAllBytesAsync(_dbPath));
+    }
+
+    private sealed class TraceDetailFactory(string path) : INoteReadConnectionFactory
+    {
+        private readonly ReadOnlyNoteConnectionFactory _inner = new(path);
+        public List<string> Statements { get; } = new();
+        public async ValueTask<NoteReadConnectionLease> AcquireAsync(CancellationToken ct = default)
+        {
+            var lease = await _inner.AcquireAsync(ct);
+            Assert.False(lease.IsWritable);
+            SQLitePCL.raw.sqlite3_trace(lease.Connection!.Handle!, (SQLitePCL.strdelegate_trace)((_, sql) => Statements.Add(sql)), null);
+            return lease;
+        }
+    }
+
+    [Fact]
+    public async Task P06_MissingDatabaseAndCancellationDoNotCreateDatabase()
+    {
+        var service = CreateReadOnlyQueryService();
+        var id = Guid.NewGuid();
+        foreach (var result in new[] { await service.GetAncestorsWithStatusAsync(id), await service.GetDescendantsAsync(id, true) })
+        {
+            Assert.Empty(result.Items);
+            Assert.Equal(NoteTraversalFlags.None, result.Flags);
+        }
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetDescendantsAsync(id, true, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetAncestorsWithStatusAsync(id, cts.Token));
+        Assert.Empty(Directory.GetFileSystemEntries(_tempDir));
+    }
+
     private NoteQueryService CreateReadOnlyQueryService() =>
         new(new ReadOnlyNoteConnectionFactory(_dbPath), new NoteSchemaState(), NullLogger<NoteQueryService>.Instance);
 

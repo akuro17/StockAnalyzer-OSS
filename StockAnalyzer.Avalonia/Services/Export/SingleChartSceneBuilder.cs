@@ -138,7 +138,8 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
             foreach (var item in enabled)
             {
                 string? reason = !supports ? "Indicator" :
-                    !scene.Results.TryGetValue(item.Id, out var result) || !result.IsSuccessful ? "Unavailable" : null;
+                    !scene.Results.TryGetValue(item.Id, out var result) || !result.IsSuccessful
+                        ? FailureReason(item.TypeEnum, scene.DailyProof, scene.FullProof) : null;
                 if (reason != null) exclusions.Add(Exclusion(item.DisplayName ?? item.Id, reason));
             }
             var calculation = new DrawingCalculationContext(snapshot.AllCandles, scene.Results, eligible, input.Symbol);
@@ -159,8 +160,22 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
     internal static string Exclusion(string name, string key) =>
         $"{name} — {LocalizationManager.Instance.Get("Dialog_ExportChartImage_Conversion_" + key)}";
 
+    internal enum ProofStatus { Absent, Ineligible, Pending, Proven, Mismatch, LoadFailed, VerificationFailed }
+
+    internal static string FailureReason(IndicatorType? type, ProofStatus daily, ProofStatus full)
+    {
+        if (type is null || !IndicatorTimeframePolicy.RequiresCanonicalDaily(type.Value)) daily = ProofStatus.Absent;
+        if (!ScreenerHistoryRequirements.NeedsVerifiedHistory(type)) full = ProofStatus.Absent;
+        if (daily == ProofStatus.LoadFailed || full == ProofStatus.LoadFailed) return "ProofLoadFailed";
+        if (daily == ProofStatus.Mismatch || full == ProofStatus.Mismatch) return "ProofMismatch";
+        if (daily == ProofStatus.VerificationFailed || full == ProofStatus.VerificationFailed) return "ProofVerificationFailed";
+        if (daily == ProofStatus.Ineligible || full == ProofStatus.Ineligible) return "ProofUnavailable";
+        return "Unavailable";
+    }
+
     private sealed record Data(ChartDataSnapshot Snapshot, decimal? Size, ReverseWatchCurveData? Reverse,
-        ComparisonAlignedData? Comparison, IReadOnlyDictionary<string, IIndicatorResult> Results);
+        ComparisonAlignedData? Comparison, IReadOnlyDictionary<string, IIndicatorResult> Results,
+        ProofStatus DailyProof, ProofStatus FullProof);
 
     private async Task<Data> BuildAsync(Inputs input, CoreCandleData[] raw, int start, ChartLayoutContext layout,
         PriceScaleType scale, CancellationToken token)
@@ -289,7 +304,7 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
             }
             waves = engine.Signals.ToArray();
         }
-        var indicators = await IndicatorsAsync(input, raw, token);
+        var (indicators, dailyProof, fullProof) = await IndicatorsAsync(input, raw, token);
         var snapshot = new ChartDataSnapshot(candles: bars, symbol: input.Symbol, timeframe: input.Frame.ToString(),
             indicatorResults: indicators, indicatorSettings: input.Indicators, startIndex: start, count: count,
             multiWaveSignals: waves,
@@ -300,13 +315,13 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
             overrideMaxPrice: max, visibleCandleCount: count, kagiColumnMap: columns, priceScale: scale, elementDates: dates)
         { UseExportColumnBounds = type == ChartType.Kagi };
         if (snapshot.Candles.Count == 0) throw new ExportConversionException("History");
-        return new(snapshot, size, reverse, comparison, indicators);
+        return new(snapshot, size, reverse, comparison, indicators, dailyProof, fullProof);
     }
 
-    private async Task<Dictionary<string, IIndicatorResult>> IndicatorsAsync(Inputs input,
+    private async Task<(Dictionary<string, IIndicatorResult>, ProofStatus, ProofStatus)> IndicatorsAsync(Inputs input,
         CoreCandleData[] raw, CancellationToken token)
     {
-        if (!input.Indicators.Any(i => i.IsEnabled)) return new();
+        if (!input.Indicators.Any(i => i.IsEnabled)) return (new(), ProofStatus.Absent, ProofStatus.Absent);
         var calculation = raw;
         if (input.Warmup > 0)
         {
@@ -340,10 +355,13 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
         }
         token.ThrowIfCancellationRequested();
         IReadOnlyList<CoreCandleData> calculationInput = calculation;
-        bool needDailyProof = input.CanProveDaily && input.Indicators.Any(i => i.IsEnabled && i.TypeEnum is { } t && IndicatorTimeframePolicy.RequiresCanonicalDaily(t));
-        bool needFullProof = input.CanProveFull && input.Indicators.Any(i => i.IsEnabled && ScreenerHistoryRequirements.NeedsVerifiedHistory(i.TypeEnum));
-        if ((needDailyProof || needFullProof) && calculation.Length > 0 && !string.IsNullOrEmpty(input.Symbol))
+        ProofStatus Initial(bool requested, bool canProve) => !requested ? ProofStatus.Absent :
+            canProve && calculation.Length > 0 && !string.IsNullOrEmpty(input.Symbol) ? ProofStatus.Pending : ProofStatus.Ineligible;
+        var dailyProof = Initial(input.Indicators.Any(i => i.IsEnabled && i.TypeEnum is { } t && IndicatorTimeframePolicy.RequiresCanonicalDaily(t)), input.CanProveDaily);
+        var fullProof = Initial(input.Indicators.Any(i => i.IsEnabled && ScreenerHistoryRequirements.NeedsVerifiedHistory(i.TypeEnum)), input.CanProveFull);
+        if (dailyProof == ProofStatus.Pending || fullProof == ProofStatus.Pending)
         {
+            var failure = ProofStatus.LoadFailed;
             try
             {
                 using IDisposable? scopeGuard = input.LookupSnapshot is not null
@@ -356,29 +374,36 @@ internal sealed class SingleChartSceneBuilder(IChartStrategyFactory strategies, 
                 DateTime cutoff = calculation[^1].Timestamp;
                 var full = history.Where(c => c.Timestamp <= cutoff)
                     .Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
-                if (needDailyProof)
+                failure = ProofStatus.VerificationFailed;
+                if (dailyProof == ProofStatus.Pending)
                 {
                     calculationInput = CanonicalDailyIndicatorInput<CoreCandleData>.FromLoadedHistory(calculationInput, full, input.Frame);
+                    dailyProof = calculationInput is CanonicalDailyIndicatorInput<CoreCandleData> ? ProofStatus.Proven : ProofStatus.Mismatch;
                 }
-                if (needFullProof)
+                if (fullProof == ProofStatus.Pending)
                 {
                     calculationInput = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(
                         calculationInput, full, (object?)timeFrameManager ?? dataService, input.Symbol, input.Frame, null);
+                    fullProof = calculationInput is FullHistoryIndicatorInput<CoreCandleData> ? ProofStatus.Proven : ProofStatus.Mismatch;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch { /* Leave calculationInput unproven when history cannot be verified. */ }
+            catch
+            {
+                if (dailyProof == ProofStatus.Pending) dailyProof = failure;
+                if (fullProof == ProofStatus.Pending) fullProof = failure;
+            }
         }
         var results = analysis is ICrossTickerTimeFrameCalculation cross
             ? await cross.CalculateIndicatorsAsync(calculationInput, input.Indicators, secondary, daily, input.Frame, null, token)
             : analysis is ITimeFrameAwareIndicatorCalculation framed
                 ? await framed.CalculateIndicatorsAsync(calculationInput, input.Indicators, secondary, input.Frame, token)
                 : await analysis.CalculateIndicatorsAsync(calculationInput, input.Indicators, secondary);
-        if (input.Warmup == 0) return new(results);
+        if (input.Warmup == 0) return (new(results), dailyProof, fullProof);
         var trimmed = new Dictionary<string, IIndicatorResult>();
         foreach (var (id, result) in results)
             trimmed[id] = new SlicedIndicatorResult(result, input.Warmup,
                 ExtendedLookbackHelper.CalculateRetainedCount(result, raw.Length, calculation.Length));
-        return trimmed;
+        return (trimmed, dailyProof, fullProof);
     }
 }

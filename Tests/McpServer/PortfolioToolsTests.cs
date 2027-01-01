@@ -315,6 +315,173 @@ public sealed class PortfolioToolsTests : IDisposable
         Assert.NotEqual(0, result.GetProperty("notes").GetArrayLength());
     }
 
+    private sealed class FixedPortfolioSource(Portfolio portfolio) : IReadOnlyPortfolioSource
+    {
+        public Task<PortfolioReadResult> LoadAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new PortfolioReadResult(true, portfolio));
+    }
+
+    private static Position FxPosition(string ticker, CurrencyCode currency, decimal quantity = 1m, bool isShort = false)
+        => new(ticker, quantity, 1m, isShort, new Money(1m, currency));
+
+    private static Portfolio FxPortfolio(Position[] positions, ExchangeRate[] rates,
+        CurrencyCode? cash = null, CurrencyCode? realized = null)
+        => new(0m, positions.ToDictionary(p => p.Ticker + (p.IsShort ? "_Short" : "")),
+            rates.Select((rate, i) => DepositAt(i, 0m, rate.BaseCurrency, rate)).ToArray(),
+            cashBalances: cash is { } c ? new Dictionary<CurrencyCode, decimal> { [c] = 100m } : null,
+            realizedPnLByCurrency: realized is { } z ? new Dictionary<CurrencyCode, decimal> { [z] = 2m } : null);
+
+    private static void AssertObservedRates(JsonElement result, params ExchangeRate[] expected)
+    {
+        Assert.Equal(new[] { "exchangeRateSource", "exchangeRates" }, result.EnumerateObject().TakeLast(2).Select(p => p.Name).ToArray());
+        Assert.Equal("transactions", result.GetProperty("exchangeRateSource").GetString());
+        JsonElement[] rates = result.GetProperty("exchangeRates").EnumerateArray().ToArray();
+        Assert.Equal(expected.Length, rates.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(new[] { "currency", "quoteCurrency", "rate", "asOf" }, rates[i].EnumerateObject().Select(p => p.Name).ToArray());
+            Assert.Equal(expected[i].BaseCurrency.Value, rates[i].GetProperty("currency").GetString());
+            Assert.Equal(expected[i].QuoteCurrency.Value, rates[i].GetProperty("quoteCurrency").GetString());
+            Assert.Equal(expected[i].Rate, rates[i].GetProperty("rate").GetDecimal());
+            if (expected[i].AsOf == default)
+                Assert.Equal(JsonValueKind.Null, rates[i].GetProperty("asOf").ValueKind);
+            else
+                Assert.Equal(expected[i].AsOf.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), rates[i].GetProperty("asOf").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Risk_AbsentAndSavedEmptyAppendOnlyTheNewFields()
+    {
+        // Pre-change JSON-RPC snapshot of the empty risk response, including its notes, ordering and nulls.
+        const string legacy = """{"portfolioFound":false,"baseCurrency":"JPY","periodUnit":"bars","lookbackBars":200,"confidenceLevel":0.95,"grossExposure":0,"netExposure":0,"commonDateCount":0,"valueAtRisk":null,"conditionalValueAtRisk":null,"portfolioVolatility":null,"contributions":[],"excludedSymbols":[],"unconvertedCurrencies":[],"definitions":["weight = signed market value in the base currency / gross exposure (sum of absolute values); a symbol held long and short is netted","portfolio return per bar = sum of weight x simple return of the symbol, on the dates every held symbol has a return","valueAtRisk = -(return at index k of the ascending-sorted portfolio returns), k = clamp(floor((1 - confidenceLevel) x commonDateCount), 0, commonDateCount - 1) (tailIndex)","conditionalValueAtRisk = -(mean of the k \u002B 1 worst portfolio returns); the tailComponentCVaR values sum to it","portfolioVolatility = sqrt(w\u0027 S w) with S the sample covariance (N-1) of the symbols\u0027 returns, per bar, not annualized; componentVolatility = weight x marginalVolatility, marginalVolatility = (S w) / portfolioVolatility"],"notes":["Sample covariance uses Bessel\u0027s correction (N-1 degrees of freedom).","Survival bias notice: calculations are performed on currently stored tickers.","The gross exposure is zero."]}""";
+        using JsonDocument before = JsonDocument.Parse(legacy);
+        foreach (bool found in new[] { false, true })
+        {
+            if (found) await SaveAsync();
+            McpMessageDispatcher dispatcher = await StartAsync();
+            using JsonDocument response = await CallAsync(dispatcher, "sa_analyze_portfolio_risk");
+            JsonElement result = McpTestSupport.Structured(response);
+            Assert.False(McpTestSupport.IsError(response));
+            AssertObservedRates(result);
+            var old = result.EnumerateObject().SkipLast(2).ToArray();
+            Assert.Equal(before.RootElement.EnumerateObject().Select(p => p.Name), old.Select(p => p.Name));
+            foreach (var property in old)
+            {
+                if (property.Name == "portfolioFound") Assert.Equal(found, property.Value.GetBoolean());
+                else Assert.Equal(before.RootElement.GetProperty(property.Name).GetRawText(), property.Value.GetRawText());
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("domestic", 12, 12)]
+    [InlineData("direct", 1800, 1800)]
+    [InlineData("inverse", 2400, 2400)]
+    [InlineData("cross", 2400, 2400)]
+    [InlineData("foreignNativeFallback", 12, 12)]
+    [InlineData("halfPathFallback", 12, 12)]
+    [InlineData("halfPathRejected", 0, 0)]
+    [InlineData("USDIdentity", 1920, 1920)]
+    [InlineData("sameSymbolLongShortAndDuplicateLeg", 12280, -3080)]
+    [InlineData("noPrice", 0, 0)]
+    [InlineData("cashOnly", 0, 0)]
+    [InlineData("realizedOnly", 0, 0)]
+    [InlineData("returnExcluded", 1800, 1800)]
+    [InlineData("defaultDate", 24, 24)]
+    public async Task Risk_ReportsOnlyObservedAdmittedMarketConversionLegs(string scenario, int expectedGross, int expectedNet)
+    {
+        var date = Day1.UtcDateTime;
+        CurrencyCode e = CurrencyCode.EUR, j = CurrencyCode.JPY, u = CurrencyCode.USD;
+        ExchangeRate ej = new(e, j, 150m, date), eu = new(e, u, 1.25m, date), ju = new(j, u, 0.00625m, date);
+        ExchangeRate je = new(j, e, 0.005m, date);
+        ExchangeRate noDate = new(e, j, 2m, default);
+        Position[] domestic = [FxPosition("MSFT", j)], foreign = [FxPosition("MSFT", e)];
+        var (book, expected) = scenario switch
+        {
+            "domestic" => (FxPortfolio(domestic, [ej]), Array.Empty<ExchangeRate>()),
+            "direct" => (FxPortfolio(foreign, [new(e, j, 145m, date.AddDays(-1)), ju, ej]), new[] { ej }),
+            "inverse" => (FxPortfolio(foreign, [je]), new[] { new ExchangeRate(e, j, 200m, date) }),
+            "cross" => (FxPortfolio(foreign, [eu, ju]), new[] { eu, ju }),
+            "foreignNativeFallback" => (FxPortfolio(foreign, []), Array.Empty<ExchangeRate>()),
+            "halfPathFallback" => (FxPortfolio(foreign, [eu]), Array.Empty<ExchangeRate>()),
+            "halfPathRejected" => (FxPortfolio(foreign, [eu], cash: j), Array.Empty<ExchangeRate>()),
+            "USDIdentity" => (FxPortfolio([FxPosition("MSFT", u)], [ju, eu]), new[] { ju }),
+            "sameSymbolLongShortAndDuplicateLeg" => (FxPortfolio([FxPosition("MSFT", e), FxPosition("MSFT", u, 4m, true), FxPosition("7203-T", e)], [ju, eu]), new[] { eu, ju }),
+            "noPrice" => (FxPortfolio([FxPosition("NOPRICE", e)], [ej]), Array.Empty<ExchangeRate>()),
+            "cashOnly" => (FxPortfolio([], [ej], cash: e), Array.Empty<ExchangeRate>()),
+            "realizedOnly" => (FxPortfolio([], [ej], realized: e), Array.Empty<ExchangeRate>()),
+            "returnExcluded" => (FxPortfolio(foreign, [ej]), new[] { ej }),
+            "defaultDate" => (FxPortfolio(foreign, [noDate]), new[] { noDate }),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+        };
+        // Exact closes make the independent exposure oracles unambiguous.
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory, "MSFT",
+            scenario == "returnExcluded" ? new[] { 12m } : new[] { 10m, 11m, 9m, 12m });
+        ParquetFixtureBuilder.SeedDailyOhlcvFromCloses(_fixture.DailyDirectory, "7203-T", new[] { 10m, 10m, 11m, 11m });
+        McpMessageDispatcher dispatcher = await StartAsync(new FixedPortfolioSource(book));
+        using JsonDocument response = await CallAsync(dispatcher, "sa_analyze_portfolio_risk");
+        JsonElement result = McpTestSupport.Structured(response);
+        Assert.False(McpTestSupport.IsError(response));
+        AssertObservedRates(result, expected);
+        Assert.Equal((decimal)expectedGross, result.GetProperty("grossExposure").GetDecimal());
+        Assert.Equal((decimal)expectedNet, result.GetProperty("netExposure").GetDecimal());
+        Assert.Equal(scenario == "halfPathRejected" ? new[] { "EUR" } : Array.Empty<string>(), CurrencyArray(result, "unconvertedCurrencies"));
+        if (scenario is "returnExcluded" or "noPrice" or "halfPathRejected")
+        {
+            string reason = scenario == "returnExcluded" ? "Fewer than 2 price bars" : scenario == "noPrice" ? "No stored price" : "No exchange rate to base currency";
+            Assert.Contains(result.GetProperty("excludedSymbols").EnumerateArray(), x => x.GetProperty("reason").GetString() == reason);
+        }
+    }
+
+    [Theory]
+    [InlineData("0.000000000000000000001", "0", "0", false)]
+    [InlineData("0.0000000001", "0.00000000000000000001", "0", true)]
+    [InlineData("1", "0.0000000001", "0.00000000000000000001", true)]
+    public async Task Risk_PositiveFloatPriceCanProduceLocalZeroOrConvertedZero(string closeText, string nativeText, string baseText, bool usesRate)
+    {
+        decimal Parse(string text) => decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+        decimal close = Parse(closeText);
+        var rate = new ExchangeRate(CurrencyCode.EUR, CurrencyCode.JPY, 0.0000000001m, Day1.UtcDateTime);
+        DateTime date = Day1.UtcDateTime;
+        ParquetFixtureBuilder.SeedDailyOhlcvBars(_fixture.DailyDirectory, "MSFT", (date, close, close, close, close, 1000));
+        Portfolio book = FxPortfolio([FxPosition("MSFT", CurrencyCode.EUR, 0.0000000001m)], [rate]);
+        McpMessageDispatcher dispatcher = await StartAsync(new FixedPortfolioSource(book));
+        using JsonDocument native = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"EUR"}""");
+        using JsonDocument valued = await CallAsync(dispatcher, "sa_get_portfolio_summary", """{"baseCurrency":"JPY"}""");
+        using JsonDocument risk = await CallAsync(dispatcher, "sa_analyze_portfolio_risk");
+        Assert.True(Position(native, "MSFT").GetProperty("priceAvailable").GetBoolean());
+        Assert.Equal(close, Position(native, "MSFT").GetProperty("latestPrice").GetDecimal());
+        Assert.Equal(Parse(nativeText), Position(native, "MSFT").GetProperty("marketValueInBase").GetDecimal());
+        Assert.Equal(Parse(baseText), Position(valued, "MSFT").GetProperty("marketValueInBase").GetDecimal());
+        Assert.Empty(CurrencyArray(McpTestSupport.Structured(valued), "unconvertedCurrencies"));
+        JsonElement result = McpTestSupport.Structured(risk);
+        Assert.Empty(CurrencyArray(result, "unconvertedCurrencies"));
+        Assert.Equal(Parse(baseText), result.GetProperty("grossExposure").GetDecimal());
+        Assert.Equal(Parse(baseText), result.GetProperty("netExposure").GetDecimal());
+        AssertObservedRates(result, usesRate ? [rate] : []);
+    }
+
+    [Fact]
+    public void Risk_CollectorOrdersDistinctQuotesAndRejectsConflictingObservations()
+    {
+        var day = Day1.UtcDateTime;
+        var uj = new ExchangeRate(CurrencyCode.USD, CurrencyCode.JPY, 150.25m, day);
+        var ue = new ExchangeRate(CurrencyCode.USD, CurrencyCode.EUR, 0.8m, day.AddDays(1));
+        var eu = new ExchangeRate(CurrencyCode.EUR, CurrencyCode.USD, 1.25m, default);
+        var rates = new Dictionary<(string Base, string Quote), ExchangeRate>();
+        foreach (ExchangeRate rate in new[] { uj, ue, uj, eu }) AnalyzePortfolioRiskTool.AddObservedRate(rates, rate);
+        string payload = ToolJson.Build(writer =>
+        {
+            writer.WriteStartObject();
+            AnalyzePortfolioRiskTool.WriteObservedRates(writer, rates.Values);
+            writer.WriteEndObject();
+        });
+        using var result = JsonDocument.Parse(payload);
+        AssertObservedRates(result.RootElement, eu, ue, uj);
+        Assert.Throws<InvalidOperationException>(() => AnalyzePortfolioRiskTool.AddObservedRate(rates, new ExchangeRate(uj.BaseCurrency, uj.QuoteCurrency, uj.Rate + 1m, uj.AsOf)));
+    }
+
     // ---- MP3: market FX valuation (spec 6.4) --------------------------------------------------------------------------------------
 
     private async Task<McpMessageDispatcher> StartWithFixtureAsync(

@@ -249,15 +249,49 @@ public sealed class CupHandleTests(ITestOutputHelper log)
         { var y = (CoreCandleData[])x.Clone(); y[42] = change; Assert.Null(Run(y)[60]); }
         Assert.Equal(1m, old.MainValues[^1]);
 
+        var fullRaw = Run(x).ToArray();
         foreach (var frame in new[] { TimeFrame.D1, TimeFrame.W1, TimeFrame.MN1, TimeFrame.M5 })
         {
             var proven = indicator.Calculate(Proof(x, frame));
             Assert.True(proven.IsSuccessful, proven.ErrorMessage);
+            Assert.Equal(fullRaw, proven.MainValues.ToArray());
             Assert.Equal(1m, proven.MainValues[^1]);
         }
         Assert.False(indicator.GetDefaultSettings().IsOverlay);
         Assert.Equal(typeof(CoreCupHandleParameter), indicator.GetDefaultSettings().ParameterObject.GetType());
         log.WriteLine("Core Main[60]=1 across timeframes; de-registered from IndicatorFactory and catalogs.");
+    }
+
+    [Fact]
+    public void AProofWhoseBackingHistoryChangedIsRejectedButAnUnprovenWindowCalculatesOnItsOwn()
+    {
+        var history = Positive(Start).ToList();
+        var window = history.TakeLast(1).ToList();
+        var proof = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window, history, this, "TEST", TimeFrame.D1, null);
+        Assert.NotSame(window, proof);
+        var valid = Create().Calculate(proof);
+        Assert.True(valid.IsSuccessful, valid.ErrorMessage);
+        Assert.Equal(1m, Assert.Single(valid.MainValues));
+
+        // Same timestamp, still valid OHLCV, but no longer the same complete overlapping record.
+        history[^1] = history[^1] with { Volume = history[^1].Volume + 1 };
+        var invalid = Create().Calculate(proof);
+        Assert.False(invalid.IsSuccessful);
+        Assert.Equal("CupHandle window must be an exact suffix of history.", invalid.ErrorMessage);
+
+        var unproven = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(window, history, this, "TEST", TimeFrame.D1, null);
+        Assert.Same(window, unproven);
+        var raw = Create().Calculate(unproven);
+        Assert.True(raw.IsSuccessful, raw.ErrorMessage);
+        Assert.Null(Assert.Single(raw.MainValues));
+    }
+
+    [Fact]
+    public void AScalarSeriesCannotStandInForOhlcvCandles()
+    {
+        var result = Create().CalculateSeries(new decimal?[] { 100m, 101m });
+        Assert.False(result.IsSuccessful);
+        Assert.Equal("CupHandle requires OHLCV candles.", result.ErrorMessage);
     }
 
     [Fact]

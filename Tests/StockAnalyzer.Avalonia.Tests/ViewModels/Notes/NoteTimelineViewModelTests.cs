@@ -2393,7 +2393,8 @@ public class NoteTimelineViewModelTests
             var timeline = new NoteTimelineViewModel(
                 noteRepository, schemaInitializer, cacheSynchronizer, EditorFactory, new FakeDialogService(),
                 new FakeWatchlistManager(), new FakeMarketDataProvider(), attachmentRepository, dispatcherService,
-                FakeTickerStateStore.FromProfiles(Enumerable.Empty<WatchlistProfile>()), orphanedHolder, new FakeNotesSettingsManager());
+                FakeTickerStateStore.FromProfiles(Enumerable.Empty<WatchlistProfile>()), orphanedHolder, new FakeNotesSettingsManager(),
+                noteQueryService: new NoteQueryService(new StorageAwareNoteReadConnectionFactory(connectionManager, new NoteSchemaState())));
 
             await timeline.RefreshAsync();
 
@@ -3666,7 +3667,333 @@ public class NoteTimelineViewModelTests
     }
 
     [Fact]
-    public async Task NDB02_LegacyDetailKnownDegradedRefusal_ReportsUnavailableWithoutChangingReadRoute()
+    public async Task P06_HealthyMissingDetailDatabaseDoesNotAcquireWriterOrCreateFile()
+    {
+        string directory = CreateIsolatedTempDirectory();
+        try
+        {
+            var manager = new NoteDatabaseConnectionManager(notesDirectoryOverride: directory, pooling: false);
+            INoteQueryService service = new NoteQueryService(new StorageAwareNoteReadConnectionFactory(manager, new NoteSchemaState()));
+            Guid id = Guid.NewGuid();
+            Assert.Null(await service.ForDetailReads.GetByIdAsync(id));
+            Assert.Empty(await service.ForDetailReads.GetByIdsAsync([id]));
+            Assert.Equal(NoteTraversalFlags.None, (await service.GetDescendantsAsync(id, true)).Flags);
+            Assert.Equal(NoteTraversalFlags.None, (await service.GetAncestorsWithStatusAsync(id)).Flags);
+            Assert.Empty(Directory.GetFileSystemEntries(directory));
+        }
+        finally { Directory.Delete(directory); }
+    }
+
+    [Theory]
+    [InlineData("no provider")]
+    [InlineData("missing seed")]
+    [InlineData("unsupported")]
+    [InlineData("cancel")]
+    public async Task P06_UnavailableOrCancelledDetailNeverFallsBackOrShowsCachedBody(string kind)
+    {
+        using var f = await Nt02Fixture.CreateAsync(useQueryService: kind != "no provider");
+        var seed = MakeNote("stale card", DateTime.UtcNow);
+        if (kind != "missing seed") await f.Repository.CreateAsync(seed);
+        if (kind == "unsupported") f.Query.Descendants = (_, _, _) => Task.FromResult(NoteTraversalResult.Unsupported);
+        if (kind == "cancel") f.Query.Seed = (_, _) => throw new OperationCanceledException();
+        f.Timeline.HandleOpenDetailForNote(seed);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.False(f.Timeline.IsDetailThreadLoading);
+        Assert.False(f.Timeline.HasDetailContent);
+        Assert.Equal(kind != "cancel", f.Timeline.IsDetailThreadUnavailable);
+        Assert.Empty(f.Timeline.DetailReplies);
+        Assert.Empty(f.Timeline.DetailAncestorChain);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task P06_CompleteDetailRestoresOnlyOriginalEntryReplyEligibility(bool entryAllowsReply)
+    {
+        var messenger = new WeakReferenceMessenger();
+        using var f = await Nt02Fixture.CreateAsync(messenger: messenger);
+        var leaf = MakeNote("verified leaf", DateTime.UtcNow);
+        await f.Repository.CreateAsync(leaf);
+        await f.Timeline.RefreshAsync();
+
+        void Open(bool allow)
+        {
+            if (allow)
+            {
+                var card = Assert.Single(f.Timeline.DisplayedNotes);
+                Assert.True(card.ReplyCommand.CanExecute(null));
+                card.OpenDetailCommand.Execute(null);
+            }
+            else f.Timeline.HandleOpenDetailForNote(leaf);
+        }
+        async Task AssertReady(bool expected)
+        {
+            await f.Timeline.DetailThreadLoadTask!;
+            Assert.True(f.Timeline.HasDetailContent);
+            Assert.False(f.Timeline.IsDetailDepthExceeded);
+            Assert.Equal(leaf.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+            Assert.Equal(expected, f.Timeline.SelectedDetailItem.ReplyCommand.CanExecute(null));
+        }
+
+        var original = f.Query.Descendants;
+        Open(entryAllowsReply);
+        await AssertReady(entryAllowsReply);
+        var firstLoad = f.Timeline.DetailThreadLoadTask;
+
+        // Test the read-status transition independently of graph construction; the complete reply
+        // result remains the real read-only SQLite result. Refresh via the production message entry.
+        f.Query.Descendants = async (id, includeDeleted, ct) =>
+            (await original(id, includeDeleted, ct)) with { Flags = NoteTraversalFlags.DepthExceeded };
+        messenger.Send(new NotesChangedInAppMessage(Guid.NewGuid(), NoteInAppChangeKind.Updated, leaf.Id));
+        Assert.NotSame(firstLoad, f.Timeline.DetailThreadLoadTask);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.True(f.Timeline.IsDetailDepthExceeded);
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.Equal(leaf.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+        Assert.False(f.Timeline.SelectedDetailItem.ReplyCommand.CanExecute(null));
+
+        f.Query.Descendants = original;
+        messenger.Send(new NotesChangedInAppMessage(Guid.NewGuid(), NoteInAppChangeKind.Updated, leaf.Id));
+        await AssertReady(entryAllowsReply);
+
+        f.Timeline.BackToListCommand.Execute(null);
+        Assert.Null(f.Timeline.SelectedDetailItem);
+        await f.Timeline.RefreshAsync();
+        Open(!entryAllowsReply);
+        await AssertReady(!entryAllowsReply);
+    }
+
+    [Fact]
+    public async Task P06_DepthBoundaryCannotReplyAndCompleteLeafKeepsExistingEligibility()
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 8);
+        var stamp = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var root = MakeNote("root", stamp);
+        var branch = MakeNote("independent leaf", stamp.AddMinutes(1)) with { ParentNoteId = root.Id };
+        var separate = MakeNote("complete separate root", stamp);
+        var leaf = MakeNote("complete leaf", stamp.AddMinutes(1)) with { ParentNoteId = separate.Id };
+        foreach (var n in new[] { root, branch, separate, leaf }) await f.Repository.CreateAsync(n);
+        var chain = new List<Note>();
+        var parent = root;
+        for (int depth = 1; depth <= 65; depth++)
+        {
+            var next = MakeNote($"depth {depth}", stamp.AddMinutes(depth + 1)) with { ParentNoteId = parent.Id };
+            await f.Repository.CreateAsync(next);
+            chain.Add(next);
+            parent = next;
+        }
+
+        f.Timeline.HandleOpenDetailForNote(root);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.True(f.Timeline.IsDetailDepthExceeded);
+        Assert.False(f.Timeline.IsDetailCycle);
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.Equal(65, f.Timeline.DetailReplies.Count); // 64 chain rows and independent child.
+        Assert.DoesNotContain(f.Timeline.DetailReplies, i => i.Note.Id == chain[64].Id);
+        Assert.Contains(f.Timeline.DetailReplies, i => i.Note.Id == chain[63].Id && !i.ReplyCommand.CanExecute(null));
+        Assert.Contains(f.Timeline.DetailReplies, i => i.Note.Id == branch.Id);
+        Assert.False(f.Timeline.SelectedDetailItem!.ReplyCommand.CanExecute(null));
+        Assert.All(f.Timeline.DetailReplies, i => Assert.False(i.ReplyCommand.CanExecute(null)));
+
+        f.Timeline.HandleOpenDetailForNote(separate);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.False(f.Timeline.IsDetailDepthExceeded);
+        var completeLeaf = Assert.Single(f.Timeline.DetailReplies);
+        Assert.Equal(leaf.Id, completeLeaf.Note.Id);
+        Assert.True(completeLeaf.ReplyCommand.CanExecute(null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task P06_CycleAncestorPrecedenceEmitsEachIdOnceWithoutDroppingSurvivingBranches(bool deletedAncestor)
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        var stamp = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var a = MakeNote("A", stamp);
+        var b = MakeNote("B body", stamp) with { ParentNoteId = a.Id, IsDeleted = deletedAncestor };
+        a = a with { ParentNoteId = b.Id };
+        var branch = MakeNote("reachable below B", stamp.AddMinutes(1)) with { ParentNoteId = b.Id };
+        foreach (var n in new[] { a, b, branch }) await f.Repository.CreateAsync(n);
+        f.Timeline.HandleOpenDetailForNote(a);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.True(f.Timeline.IsDetailCycle);
+        Assert.False(f.Timeline.IsDetailDepthExceeded);
+        var displayedAncestor = Assert.Single(f.Timeline.DetailAncestorChain);
+        Assert.Equal(b.Id, displayedAncestor.Note.Id);
+        Assert.Equal(deletedAncestor, displayedAncestor.IsTombstone);
+        var displayedReply = Assert.Single(f.Timeline.DetailReplies);
+        Assert.Equal(branch.Id, displayedReply.Note.Id);
+        Assert.Equal(a.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+        Assert.False(f.Timeline.SelectedDetailItem.ReplyCommand.CanExecute(null));
+        Assert.False(displayedAncestor.ReplyCommand.CanExecute(null));
+        Assert.False(displayedReply.ReplyCommand.CanExecute(null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task P06_InTabDeleteRefreshesCurrentDetailWithoutRetainingDeletedBody(bool focal)
+    {
+        using var f = await Nt02Fixture.CreateAsync(pageSize: 8);
+        var root = MakeNote("parent body", DateTime.UtcNow);
+        var child = MakeNote("reply body", root.CreatedAt.AddMinutes(1)) with { ParentNoteId = root.Id };
+        await f.Repository.CreateAsync(root);
+        await f.Repository.CreateAsync(child);
+        f.Timeline.HandleOpenDetailForNote(root);
+        await f.Timeline.DetailThreadLoadTask!;
+        var priorDetail = f.Timeline.DetailThreadLoadTask;
+        var target = focal ? f.Timeline.SelectedDetailItem! : Assert.Single(f.Timeline.DetailReplies);
+        Assert.True(target.DeleteCommand.CanExecute(null));
+        await target.DeleteCommand.ExecuteAsync(null);
+        Assert.NotSame(priorDetail, f.Timeline.DetailThreadLoadTask);
+        await f.Timeline.DetailThreadLoadTask!;
+
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.Equal(root.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+        Assert.Equal(focal, f.Timeline.SelectedDetailItem.IsTombstone);
+        Assert.True((await f.Repository.GetByIdAsync(target.Note.Id))!.IsDeleted);
+        if (focal)
+        {
+            Assert.Equal(child.Id, Assert.Single(f.Timeline.DetailReplies).Note.Id);
+            Assert.False(f.Timeline.SelectedDetailItem.ReplyCommand.CanExecute(null));
+        }
+        else Assert.Empty(f.Timeline.DetailReplies);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task P06_InTabDeletePublicationCannotReopenClosedOrSwitchedDetail(bool switchPage)
+    {
+        var dispatcher = new Nt02PublicationDispatcher();
+        using var f = await Nt02Fixture.CreateAsync(dispatcher: dispatcher);
+        var a = MakeNote("delete target", DateTime.UtcNow);
+        var b = MakeNote("other detail", a.CreatedAt);
+        await f.Repository.CreateAsync(a);
+        await f.Repository.CreateAsync(b);
+        f.Timeline.HandleOpenDetailForNote(a);
+        await f.Timeline.DetailThreadLoadTask!;
+        var target = f.Timeline.SelectedDetailItem!;
+        dispatcher.HoldNextPublication = true;
+        var delete = target.DeleteCommand.ExecuteAsync(null);
+        try
+        {
+            await dispatcher.Queued.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (switchPage)
+            {
+                f.Timeline.HandleOpenDetailForNote(b);
+                await f.Timeline.DetailThreadLoadTask!;
+            }
+            else f.Timeline.BackToListCommand.Execute(null);
+        }
+        finally { dispatcher.Release.TrySetResult(); }
+        await delete;
+        if (switchPage)
+        {
+            await f.Timeline.DetailThreadLoadTask!;
+            Assert.Equal(b.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+            Assert.True(f.Timeline.HasDetailContent);
+        }
+        else
+        {
+            Assert.Null(f.Timeline.SelectedDetailItem);
+            Assert.False(f.Timeline.IsDetailThreadLoading);
+            Assert.False(f.Timeline.HasDetailContent);
+        }
+        Assert.True((await f.Repository.GetByIdAsync(a.Id))!.IsDeleted);
+    }
+
+    [Fact]
+    public async Task P06_BothIncompleteReasonsSurvivePruningAndDeletedQuoteDoesNotLeak()
+    {
+        using var f = await Nt02Fixture.CreateAsync();
+        var hidden = MakeNote("deleted quote body", DateTime.UtcNow);
+        var focal = MakeNote("focal", hidden.CreatedAt) with { QuotedNoteId = hidden.Id };
+        var reply = MakeNote("deleted leaf", hidden.CreatedAt) with { ParentNoteId = focal.Id, IsDeleted = true };
+        await f.Repository.CreateAsync(hidden);
+        await f.Repository.CreateAsync(focal);
+        await f.Repository.SoftDeleteAsync(hidden.Id);
+        f.Query.Descendants = (id, deleted, _) =>
+        {
+            Assert.Equal(focal.Id, id);
+            Assert.True(deleted);
+            return Task.FromResult(new NoteTraversalResult([reply], NoteTraversalFlags.DepthExceeded | NoteTraversalFlags.Cycle));
+        };
+        f.Timeline.HandleOpenDetailForNote(focal with { Body = "obsolete" });
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.Equal("focal", f.Timeline.SelectedDetailItem!.Note.Body);
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.True(f.Timeline.IsDetailDepthExceeded);
+        Assert.True(f.Timeline.IsDetailCycle);
+        Assert.Empty(f.Timeline.DetailReplies);
+        Assert.True(f.Timeline.SelectedDetailItem.QuotedNoteWasDeleted);
+        Assert.Empty(f.Timeline.SelectedDetailItem.QuotedNotePreviewExcerpt);
+    }
+
+    [Fact]
+    public async Task P06_ABARejectsOlderPublicationAndCancelsOlderReader()
+    {
+        var dispatcher = new Nt02PublicationDispatcher();
+        using var f = await Nt02Fixture.CreateAsync(dispatcher: dispatcher);
+        var a = MakeNote("A", DateTime.UtcNow);
+        var b = MakeNote("B", a.CreatedAt);
+        await f.Repository.CreateAsync(a);
+        await f.Repository.CreateAsync(b);
+        var seedRead = f.Query.Seed;
+        var tokenReceived = new TaskCompletionSource<System.Threading.CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Query.Seed = (id, ct) => { tokenReceived.TrySetResult(ct); return seedRead(id, ct); };
+        f.Query.Descendants = (_, _, _) => Task.FromResult(new NoteTraversalResult([], NoteTraversalFlags.Cycle));
+        dispatcher.HoldNextPublication = true;
+        f.Timeline.HandleOpenDetailForNote(a);
+        var stale = f.Timeline.DetailThreadLoadTask!;
+        try
+        {
+            await dispatcher.Queued.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(f.Timeline.IsDetailThreadLoading);
+            Assert.False(f.Timeline.HasDetailContent);
+            f.Query.Descendants = (_, _, _) => Task.FromResult(NoteTraversalResult.Empty);
+            f.Timeline.HandleOpenDetailForNote(b);
+            await f.Timeline.DetailThreadLoadTask!;
+            Assert.Equal(b.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+            Assert.True((await tokenReceived.Task).IsCancellationRequested);
+            f.Timeline.HandleOpenDetailForNote(a);
+            await f.Timeline.DetailThreadLoadTask!;
+        }
+        finally { dispatcher.Release.TrySetResult(); }
+        await stale;
+        Assert.Equal(a.Id, f.Timeline.SelectedDetailItem!.Note.Id);
+        Assert.True(f.Timeline.HasDetailContent);
+        Assert.False(f.Timeline.IsDetailCycle);
+        Assert.False(f.Timeline.IsDetailThreadLoading);
+    }
+
+    [Fact]
+    public async Task P06_ReadableDegradedDetailRetainsHealthyRowsWithoutWriter()
+    {
+        using var f = await Nt02Fixture.CreateAsync(managerChecksSchema: true);
+        var root = MakeNote("parent", DateTime.UtcNow);
+        var quote = MakeNote("fresh quote", root.CreatedAt);
+        var reply = MakeNote("reply", root.CreatedAt) with { ParentNoteId = root.Id, QuotedNoteId = quote.Id };
+        await f.Repository.CreateAsync(root);
+        await f.Repository.CreateAsync(quote);
+        await f.Repository.CreateAsync(reply);
+        f.Timeline.HandleOpenDetailForNote(root);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.Equal(quote.Id, Assert.Single(f.Timeline.DetailReplies).QuotedNotePreview?.Id);
+        f.Schema.MarkDegradedReadOnly("test read-only route");
+        Assert.False(f.Manager.IsAvailable);
+        f.Timeline.HandleOpenDetailForNote(root);
+        await f.Timeline.DetailThreadLoadTask!;
+        Assert.False(f.Timeline.IsDetailThreadUnavailable);
+        Assert.Equal(quote.Id, Assert.Single(f.Timeline.DetailReplies).QuotedNotePreview?.Id);
+        Assert.False(f.Timeline.IsStorageWritable);
+    }
+
+    [Fact]
+    public async Task NDB02_DetailQueryFailureInDegradedMode_ReportsUnavailableWithoutChangingReadRoute()
     {
         var warnings = new List<string>();
         var dispatcher = new Nt02PublicationDispatcher();
@@ -3686,7 +4013,8 @@ public class NoteTimelineViewModelTests
 
         int notifications = 0;
         f.Timeline.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(f.Timeline.IsStorageWritable)) notifications++; };
-        f.Schema.MarkDegradedReadOnly("synthetic known degraded state before legacy detail read");
+        f.Schema.MarkDegradedReadOnly("synthetic known degraded state before detail query failure");
+        f.Query.Seed = (_, _) => throw new IOException("isolated read failure");
         Assert.False(f.Manager.IsAvailable);
         card.OpenDetailCommand.Execute(null);
         await f.Timeline.DetailThreadLoadTask!;
@@ -3725,6 +4053,7 @@ public class NoteTimelineViewModelTests
         await f.Timeline.RefreshAsync();
         var card = Assert.Single(f.Timeline.DisplayedNotes);
         f.Schema.MarkDegradedReadOnly("synthetic known degraded state");
+        f.Query.Seed = (_, _) => throw new IOException("isolated queued failure");
         dispatcher.HoldNextPublication = true;
         card.OpenDetailCommand.Execute(null);
         var stale = f.Timeline.DetailThreadLoadTask!;
@@ -4356,8 +4685,12 @@ public class NoteTimelineViewModelTests
         public Task<NotePageResult> QueryPageAsync(NoteQueryCriteria c, System.Threading.CancellationToken ct = default) => Page(c, ct);
         public Task<NotePageResult> QueryRealPageAsync(NoteQueryCriteria c, System.Threading.CancellationToken ct = default) => inner.QueryPageAsync(c, ct);
         public Func<System.Threading.CancellationToken, Task<IReadOnlyList<Note>>> DeletedParents { get; set; } = inner.GetDeletedNotesReferencedAsParentAsync;
-        public Task<Note?> GetByIdAsync(Guid id, System.Threading.CancellationToken ct = default) => inner.GetByIdAsync(id, ct);
-        public Task<IReadOnlyList<Note>> GetByIdsAsync(IEnumerable<Guid> ids, System.Threading.CancellationToken ct = default) => inner.GetByIdsAsync(ids, ct);
+        public Func<Guid, System.Threading.CancellationToken, Task<Note?>> Seed { get; set; } = inner.ForDetailReads.GetByIdAsync;
+        public Func<Guid, bool, System.Threading.CancellationToken, Task<NoteTraversalResult>> Descendants { get; set; } = inner.ForDetailReads.GetDescendantsAsync;
+        public Task<Note?> GetByIdAsync(Guid id, System.Threading.CancellationToken ct = default) => Seed(id, ct);
+        public Task<NoteTraversalResult> GetDescendantsAsync(Guid id, bool includeDeleted, System.Threading.CancellationToken ct = default) => Descendants(id, includeDeleted, ct);
+        public Task<NoteTraversalResult> GetAncestorsWithStatusAsync(Guid id, System.Threading.CancellationToken ct = default) => inner.ForDetailReads.GetAncestorsWithStatusAsync(id, ct);
+        public Task<IReadOnlyList<Note>> GetByIdsAsync(IEnumerable<Guid> ids, System.Threading.CancellationToken ct = default) => inner.ForDetailReads.GetByIdsAsync(ids, ct);
         public Task<int> CountDeletedAsync(System.Threading.CancellationToken ct = default) => inner.CountDeletedAsync(ct);
         public Task<IReadOnlyList<Note>> GetAncestorChainAsync(Guid id, System.Threading.CancellationToken ct = default) => inner.GetAncestorChainAsync(id, ct);
         public Task<IReadOnlyList<Note>> GetDeletedNotesReferencedAsParentAsync(System.Threading.CancellationToken ct = default) => DeletedParents(ct);

@@ -50,7 +50,9 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <views:NoteCardView DataContext="{Binding SelectedDetailItem}"/>
+            <Panel IsVisible="{Binding HasDetailContent}">
+                <views:NoteCardView DataContext="{Binding SelectedDetailItem}"/>
+            </Panel>
 
             <!-- Direct replies (spec section 6), oldest-first (NoteRepository.GetRepliesAsync's own
                  ordering) so the thread reads as a conversation below the selected Note. -->

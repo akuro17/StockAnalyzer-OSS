@@ -17,6 +17,32 @@ namespace StockAnalyzer.Core.Tests.Services;
 /// <summary>Stage 1 normalisation (D-3', Run B / W2). Pure function over a settings instance.</summary>
 public sealed class WorkspaceSettingsNormalizerTests
 {
+    [Fact]
+    public void GuiProtectsUnregisteredOnlyAndDoesNotChangeLegacyNormalization()
+    {
+        var factory = StockAnalyzer.Core.Models.Indicators.IndicatorFactory.Default;
+        var archive = new CoreIndicatorSettings { Id = "u", TypeEnum = IndicatorType.CupHandle, Timeframe = IndicatorTimeframe.Weekly,
+            ParameterObject = new CoreCupHandleParameter { MinCupBars = 19 }, DisplayName = "kept", SourceIndicatorId = "s" };
+        var source = Indicator("s"); source.Timeframe = IndicatorTimeframe.Weekly;
+        var model = new WorkspaceSettings { Indicators = [archive,source] };
+        string expected = Json(archive);
+        var warnings = WorkspaceSettingsNormalizer.NormalizeForGui(model,factory);
+        Assert.Equal(expected,Json(archive));
+        Assert.Equal(IndicatorTimeframe.SameAsChart,source.Timeframe);
+        Assert.DoesNotContain(warnings,w=>w.Severity==WorkspaceWarningSeverity.Lossy);
+        var legacy = new WorkspaceSettings { Indicators = [archive.Snapshot()] };
+        WorkspaceSettingsNormalizer.Normalize(legacy);
+        Assert.NotEqual(expected,Json(legacy.Indicators[0]));
+        foreach (var pair in new (IndicatorType type, CoreIndicatorParameterBase param)[] {
+            (IndicatorType.Rectangle,new CoreCupHandleParameter()), (IndicatorType.RisingWedge,new CoreFailedSwingZoneParameter()),
+            (IndicatorType.FallingWedge,new CoreDailyAmdParameter()) })
+        {
+            var conflict = new WorkspaceSettings { Indicators=[new CoreIndicatorSettings {TypeEnum=pair.type,ParameterObject=pair.param}] };
+            Assert.Equal(WorkspaceWarningSeverity.Lossy,Assert.Single(WorkspaceSettingsNormalizer.NormalizeForGui(conflict,factory)).Severity);
+            Assert.Empty(conflict.Indicators);
+        }
+    }
+
     private static string Json(object value) => JsonSerializer.Serialize(value, WorkspaceSerializationService.SharedJsonOptions);
 
     private static CoreIndicatorSettings Indicator(string id) => new()

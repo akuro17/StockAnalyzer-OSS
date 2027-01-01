@@ -32,13 +32,18 @@ public static class WorkspaceSettingsNormalizer
     /// everything else is <see cref="WorkspaceWarningSeverity.Cosmetic"/>.
     /// </returns>
     /// <exception cref="ArgumentNullException">When <paramref name="settings"/> is null.</exception>
-    public static IReadOnlyList<WorkspaceLoadWarning> Normalize(WorkspaceSettings settings)
+    public static IReadOnlyList<WorkspaceLoadWarning> Normalize(WorkspaceSettings settings) => NormalizeCore(settings, null);
+
+    internal static IReadOnlyList<WorkspaceLoadWarning> NormalizeForGui(WorkspaceSettings settings, IIndicatorFactory factory)
+        => NormalizeCore(settings, factory);
+
+    private static IReadOnlyList<WorkspaceLoadWarning> NormalizeCore(WorkspaceSettings settings, IIndicatorFactory? factory)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var warnings = new List<WorkspaceLoadWarning>();
 
         CleanTopLevelLists(settings, warnings);
-        HealIndicators(settings.Indicators, IndicatorsMember, warnings);
+        HealIndicators(settings.Indicators, IndicatorsMember, warnings, factory);
         NormalizeInformationHud(settings.InformationHud, nameof(WorkspaceSettings.InformationHud), warnings);
 
         for (var i = 0; i < settings.PanelCharts.Count; i++)
@@ -46,7 +51,7 @@ public static class WorkspaceSettingsNormalizer
             var panel = settings.PanelCharts[i];
             var path = $"{nameof(WorkspaceSettings.PanelCharts)}[{i}].{IndicatorsMember}";
             panel.Indicators = CleanNestedList(panel.Indicators, path, warnings);
-            HealIndicators(panel.Indicators, path, warnings);
+            HealIndicators(panel.Indicators, path, warnings, factory);
             NormalizeInformationHud(panel.InformationHud, $"{nameof(WorkspaceSettings.PanelCharts)}[{i}].{nameof(PanelChartSettings.InformationHud)}", warnings);
         }
 
@@ -55,7 +60,7 @@ public static class WorkspaceSettingsNormalizer
             var tab = settings.DetachedTabs[i];
             var path = $"{nameof(WorkspaceSettings.DetachedTabs)}[{i}].{IndicatorsMember}";
             tab.Indicators = CleanNestedList(tab.Indicators, path, warnings);
-            HealIndicators(tab.Indicators, path, warnings);
+            HealIndicators(tab.Indicators, path, warnings, factory);
             NormalizeDetachedGeometry(tab, $"{nameof(WorkspaceSettings.DetachedTabs)}[{i}]", warnings);
             NormalizeInformationHud(tab.InformationHud, $"{nameof(WorkspaceSettings.DetachedTabs)}[{i}].{nameof(DetachedTabInfo.InformationHud)}", warnings);
         }
@@ -125,13 +130,19 @@ public static class WorkspaceSettingsNormalizer
     // ---- indicators -----------------------------------------------------------------------------------------
 
     /// <summary>Heals each indicator on its own; one that cannot be healed is removed so it cannot abort the restore.</summary>
-    private static void HealIndicators(List<CoreIndicatorSettings> indicators, string path, List<WorkspaceLoadWarning> warnings)
+    private static void HealIndicators(List<CoreIndicatorSettings> indicators, string path, List<WorkspaceLoadWarning> warnings, IIndicatorFactory? factory)
     {
         var healthy = new List<CoreIndicatorSettings>(indicators.Count);
         for (var i = 0; i < indicators.Count; i++)
         {
             try
             {
+                if (factory != null && IndicatorAvailability.IsUnregistered(indicators[i], factory))
+                {
+                    healthy.Add(indicators[i]);
+                    continue;
+                }
+
                 // AutoHeal resets an invalid or unsupported time frame silently; the change is reported here by comparing before and after.
                 var timeframeBefore = indicators[i].Timeframe;
                 DefaultCoreIndicatorSettings.AutoHeal(indicators[i]);
@@ -163,20 +174,21 @@ public static class WorkspaceSettingsNormalizer
             indicators.AddRange(healthy);
         }
 
-        ResetChainedTimeframes(indicators, path, warnings);
+        ResetChainedTimeframes(indicators, path, warnings, factory);
     }
 
     /// <summary>
     /// An indicator that reads another indicator's output (Source Indicator / Dynamic Period Driver) or is read by one must stay on the chart's own time frame:
     /// the chain is calculated on one bar series. Positions are those of the healed list.
     /// </summary>
-    private static void ResetChainedTimeframes(List<CoreIndicatorSettings> indicators, string path, List<WorkspaceLoadWarning> warnings)
+    private static void ResetChainedTimeframes(List<CoreIndicatorSettings> indicators, string path, List<WorkspaceLoadWarning> warnings, IIndicatorFactory? factory)
     {
         // The one definition of "part of a chain" (reads another indicator or is read by one) is shared with the pipeline.
         HashSet<string>? chainParticipants = null;
         foreach (var indicator in indicators)
         {
             if (indicator.Timeframe == IndicatorTimeframe.SameAsChart
+                || (factory != null && IndicatorAvailability.IsUnregistered(indicator, factory))
                 || (indicator.TypeEnum is { } type && IndicatorTimeframePolicy.RequiresCanonicalDaily(type)))
             {
                 continue;

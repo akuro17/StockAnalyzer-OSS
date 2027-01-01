@@ -9647,12 +9647,19 @@ def atomic_write_text(target: Path, content: str):
         raise
 
 
+def normalized_script_sha256(source):
+    """Hash the original bytes, treating each CRLF (and only CRLF) as LF."""
+    return hashlib.sha256(source.replace(b"\r\n", b"\n")).hexdigest()
+
+
 def build_document():
-    """Construct the complete serializable snapshot without accessing any files."""
+    """Construct the complete serializable snapshot and record its generator provenance."""
     datasets, cases, records = build()
     return {
         "generator": "compute_indicator_golden.py",
         "seed": SEED,
+        "scriptSha256": normalized_script_sha256(Path(__file__).read_bytes()),
+        "caseVersion": 1,
         "tailWindow": TAIL_WINDOW,
         "datasets": {
             str(count): {key: [format(v, "f") for v in values] for key, values in inp.items()} for count, inp in datasets.items()

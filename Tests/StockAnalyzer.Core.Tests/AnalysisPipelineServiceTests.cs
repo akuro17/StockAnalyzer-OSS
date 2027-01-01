@@ -9,6 +9,7 @@ using StockAnalyzer.Core.Services.Analysis;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace StockAnalyzer.Core.Tests;
@@ -20,6 +21,83 @@ namespace StockAnalyzer.Core.Tests;
 /// </summary>
 public class AnalysisPipelineServiceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefinedUnregisteredOnly_UsesActualRegistryAndKeepsExistingPrecedence(bool asynchronous)
+    {
+        var candles = CreateTestCandles(24);
+        var factory = IndicatorFactory.Default;
+        async Task<Dictionary<string, IIndicatorResult>> Run(IIndicatorFactory f, params CoreIndicatorSettings[] rows)
+        {
+            var pipe = new AnalysisPipelineService(indicatorFactory: f);
+            return asynchronous ? await pipe.CalculateIndicatorsAsync(candles, rows) : pipe.CalculateIndicators(candles, rows);
+        }
+        var missing = Enum.GetValues<IndicatorType>().Distinct().Where(type => !factory.IsRegistered(type)).ToArray();
+        Assert.Contains(missing, type => type.ToString() == "CupHandle");
+        var rows = missing.SelectMany(type => new[] { false, true }.Select(enabled =>
+            new CoreIndicatorSettings { Id = $"{type}-{enabled}", TypeEnum = type, IsEnabled = enabled })).ToArray();
+        var control = CreateSetting("registered", IndicatorType.SMA);
+        var normal = await Run(factory, control);
+        var mixed = await Run(factory, rows.Append(control).ToArray());
+        Assert.Equal(normal[control.Id].MainValues, mixed[control.Id].MainValues);
+        foreach (var row in rows)
+        {
+            var expected = ScreenerHistoryRequirements.NeedsVerifiedHistory(row.TypeEnum)
+                ? FullHistoryIndicatorInput<CoreCandleData>.RequiredFor(row.TypeEnum)
+                : IndicatorTimeframePolicy.RequiresCanonicalDaily(row.TypeEnum!.Value)
+                    ? IndicatorTimeframePolicy.CanonicalDailyRequired : $"Indicator unavailable (unregistered): {row.TypeEnum}.";
+            Assert.False(mixed[row.Id].IsSuccessful);
+            Assert.Equal(expected, row.ErrorMessage);
+            Assert.Equal(expected, mixed[row.Id].ErrorMessage);
+        }
+        if (asynchronous)
+        {
+            var proof = FullHistoryIndicatorInput<CoreCandleData>.FromLoadedHistory(candles,candles,this,"fixture",TimeFrame.D1,null);
+            var gated = rows.Where(r=>ScreenerHistoryRequirements.NeedsVerifiedHistory(r.TypeEnum)).ToArray();
+            var admitted = await new AnalysisPipelineService().CalculateIndicatorsAsync(proof,gated,null,TimeFrame.D1,CancellationToken.None);
+            Assert.NotEmpty(gated);
+            foreach(var r in gated) Assert.Equal($"Indicator unavailable (unregistered): {r.TypeEnum}.",admitted[r.Id].ErrorMessage);
+        }
+        var filtered=await Run(factory,rows.Where(r=>r.IsEnabled).ToArray());
+        Assert.All(rows.Where(r=>!r.IsEnabled),r=>Assert.False(filtered.ContainsKey(r.Id)));
+
+        var alternate = new Mock<IIndicatorFactory>();
+        var type = IndicatorType.EMA;
+        var alternateRow = CreateSetting("alternate", type);
+        alternate.Setup(f=>f.IsRegistered(type)).Returns(false);
+        Assert.Equal("Indicator unavailable (unregistered): EMA.", (await Run(alternate.Object, alternateRow))[alternateRow.Id].ErrorMessage);
+        alternate.Setup(f=>f.IsRegistered(type)).Returns(true);
+        Assert.Empty(await Run(alternate.Object, CreateSetting("known-null", type)));
+        alternate.Setup(f=>f.IsRegistered(type)).Throws(new InvalidOperationException("registry inaccessible"));
+        Assert.Empty(await Run(alternate.Object, CreateSetting("unknown-status", type)));
+        alternate.Setup(f=>f.IsRegistered(type)).Throws(new OperationCanceledException("no caller token is passed to IsRegistered"));
+        Assert.Empty(await Run(alternate.Object,CreateSetting("unavailable-registry",type)));
+        alternate.Setup(f=>f.Create(type, It.IsAny<CoreIndicatorParameterBase?>())).Throws(new InvalidOperationException("factory fault"));
+        Assert.Equal("Init Error: factory fault", (await Run(alternate.Object, CreateSetting("fault", type)))["fault"].ErrorMessage);
+        Assert.Empty(await Run(factory, new CoreIndicatorSettings { Id="null-type" }, CreateSetting("undefined", (IndicatorType)int.MaxValue)));
+        // A previously rejected profile-bound parameter must still reach ConfigureUnchecked and actual calculation.
+        var retry = new Mock<IIndicatorFactory>();
+        var profile = new Mock<IPerformanceProfileService>();
+        static ResourceValueWithSource<T> Res<T>(T value) => new(value,EffectiveResourceSource.PerformanceProfile);
+        var resources = new ResolvedPerformanceResources("fixture","fixture",Res(1),Res(67108864L),Res(0L),Res(false),Res(100000),Res(64),
+            Res(4096),Res(512),Res(100),Res(10000),Res(1024));
+        profile.Setup(p=>p.ResolveEffectiveResources(null)).Returns(resources);
+        var param=new CoreEntropyParameter();
+        retry.Setup(f=>f.Create(IndicatorType.Entropy,param)).Throws(new ArgumentOutOfRangeException());
+        retry.Setup(f=>f.Create(IndicatorType.Entropy,null)).Returns(()=>factory.Create(IndicatorType.Entropy));
+        var retryService=new AnalysisPipelineService(indicatorFactory:retry.Object,performanceProfileService:profile.Object);
+        var entropy = new CoreIndicatorSettings{Id="retry",TypeEnum=IndicatorType.Entropy,ParameterObject=param,IsEnabled=true};
+        var retried=asynchronous?await retryService.CalculateIndicatorsAsync(candles,[entropy]):retryService.CalculateIndicators(candles,[entropy]);
+        Assert.True(retried[entropy.Id].IsSuccessful,retried[entropy.Id].ErrorMessage);
+        retry.Verify(f=>f.Create(IndicatorType.Entropy,null),Times.Once);
+        retry.Verify(f=>f.IsRegistered(It.IsAny<IndicatorType>()),Times.Never);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        if (asynchronous)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>new AnalysisPipelineService().CalculateIndicatorsAsync(candles,rows,null,canceled.Token));
+    }
+
     private static List<CoreCandleData> CreateTestCandles(int count = 10)
     {
         var startDate = DateTime.Today;

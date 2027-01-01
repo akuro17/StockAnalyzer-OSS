@@ -18,6 +18,30 @@ def document():
                         o.result_entry("OLD", "NoUpdate"), o.result_entry("BBB", "Published")]}
 
 
+def test_daily_cli_terminal_keeps_reasons_from_unlogged_rows(tmp_path, monkeypatch):
+    from datetime import date
+    import update_daily as daily
+    from test_update_daily_ohlc_check import _provider_frame
+
+    root = tmp_path / "Daily"
+    root.mkdir()
+    path = tmp_path / "result.json"
+    provider = Mock()
+    rows = [(date(2026, 1, day), 10, 11, 9, 12, 1) for day in range(1, 6)]
+    rows.append((date(2026, 1, 6), 10, 11, 9, 10, -1))
+    provider.get_daily_data.return_value = _provider_frame(rows[::-1])
+    monkeypatch.setattr(daily, "StockDataProvider", lambda: provider)
+    monkeypatch.setattr(daily, "DATA_ROOT", str(root))
+    monkeypatch.setattr(sys, "argv", ["daily", "--ticker", "BAD", "--result-path", str(path),
+                                      "--invocation-id", "test"])
+    with pytest.raises(SystemExit) as result:
+        daily.main()
+    assert result.value.code == 1
+    assert o.read_report(path, "test", ["BAD"], 1)["results"] == [
+        {"symbol": "BAD", "status": o.REJECTION, "invalidCount": 6, "reasons": ["HighBelowClose", "NegativeVolume"]}]
+    assert list(root.iterdir()) == []
+
+
 def test_complete_mixed_and_all_rejected_roundtrip(tmp_path):
     p = tmp_path / "report.json"
     d = document()

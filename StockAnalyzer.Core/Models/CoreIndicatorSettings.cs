@@ -268,7 +268,7 @@ public partial class CoreIndicatorSettings : ObservableObject
     /// </summary>
     public ObservableCollection<SeriesColorConfig> SeriesColors { get; set; } = new();
 
-    [System.Text.Json.Serialization.JsonIgnore]
+    [property: System.Text.Json.Serialization.JsonIgnore]
     [ObservableProperty]
     private string? _errorMessage;
 

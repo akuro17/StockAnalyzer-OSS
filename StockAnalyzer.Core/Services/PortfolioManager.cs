@@ -424,11 +424,20 @@ public class PortfolioManager : IPortfolioManager
         IReadOnlyDictionary<string, decimal> latestPrices,
         IReadOnlyDictionary<CurrencyCode, ExchangeRate> latestRates,
         CurrencyCode targetBaseCurrency)
+        => EvaluateWithMarketRates(portfolio, latestPrices, latestRates, targetBaseCurrency);
+
+    /// <summary>Optionally records the selected market-value conversion legs by the exact position key.</summary>
+    internal PortfolioEvaluationResult EvaluateWithMarketRates(
+        Portfolio portfolio,
+        IReadOnlyDictionary<string, decimal> latestPrices,
+        IReadOnlyDictionary<CurrencyCode, ExchangeRate> latestRates,
+        CurrencyCode targetBaseCurrency,
+        Dictionary<string, (ExchangeRate? First, ExchangeRate? Second)>? marketRates = null)
     {
         var positionValues = new Dictionary<string, decimal>();
         var positionPLs = new Dictionary<string, decimal>();
         var unconverted = new HashSet<CurrencyCode>();
-        var metrics = Calculate(portfolio, latestPrices, latestRates, targetBaseCurrency, positionValues, positionPLs, unconverted);
+        var metrics = Calculate(portfolio, latestPrices, latestRates, targetBaseCurrency, positionValues, positionPLs, unconverted, marketRates);
 
         return new PortfolioEvaluationResult(
             metrics,
@@ -513,21 +522,23 @@ public class PortfolioManager : IPortfolioManager
         CurrencyCode targetBaseCurrency,
         Dictionary<string, decimal>? positionValues,
         Dictionary<string, decimal>? positionPLs,
-        ISet<CurrencyCode>? unconverted = null)
+        ISet<CurrencyCode>? unconverted = null,
+        Dictionary<string, (ExchangeRate? First, ExchangeRate? Second)>? marketRates = null)
     {
         // A holding that cannot be converted is left out of every total (and reported in 'unconverted') instead of being
         // added at 1x. The one exception is a portfolio that holds a single currency: nothing is mixed, so its amounts stay native.
         var heldCurrencies = CollectHeldCurrencies(portfolio);
         var isSingleCurrency = heldCurrencies.Count == 1;
 
-        bool TryAmount(Money money, out decimal amount)
+        bool TryAmount(Money money, out decimal amount, out (ExchangeRate? First, ExchangeRate? Second) legs, bool observe = false)
         {
+            legs = default;
             if (money.Amount == 0m)
             {
                 amount = 0m;
                 return true;
             }
-            if (TryConvertToTarget(money, targetBaseCurrency, latestRates, out amount)) return true;
+            if (TryConvertToTarget(money, targetBaseCurrency, latestRates, out amount, out legs, observe)) return true;
             if (isSingleCurrency)
             {
                 amount = money.Amount;
@@ -567,8 +578,8 @@ public class PortfolioManager : IPortfolioManager
                 : position.Quantity * (currentPriceLocal - position.AverageCostPerUnit);
 
             // Convert to target base currency
-            if (!TryAmount(new Money(marketValueLocal, assetCurrency), out var marketValueBase)
-                || !TryAmount(new Money(plLocal, assetCurrency), out var plBase))
+            if (!TryAmount(new Money(marketValueLocal, assetCurrency), out var marketValueBase, out var legs, marketRates != null)
+                || !TryAmount(new Money(plLocal, assetCurrency), out var plBase, out _))
             {
                 continue;
             }
@@ -578,13 +589,14 @@ public class PortfolioManager : IPortfolioManager
 
             if (positionValues != null) positionValues[key] = marketValueBase;
             if (positionPLs != null) positionPLs[key] = plBase;
+            if (legs.First.HasValue || legs.Second.HasValue) marketRates![key] = legs;
         }
 
         // Calculate Cash in target base currency
         decimal totalCashInBase = 0;
         foreach (var kvp in portfolio.CashBalances)
         {
-            if (TryAmount(new Money(kvp.Value, kvp.Key), out var cashBase))
+            if (TryAmount(new Money(kvp.Value, kvp.Key), out var cashBase, out _))
             {
                 totalCashInBase += cashBase;
             }
@@ -600,13 +612,13 @@ public class PortfolioManager : IPortfolioManager
         {
             foreach (var realized in portfolio.RealizedPnLByCurrency)
             {
-                if (TryAmount(new Money(realized.Value, realized.Key), out var realizedBase))
+                if (TryAmount(new Money(realized.Value, realized.Key), out var realizedBase, out _))
                 {
                     totalRealizedPLInBase += realizedBase;
                 }
             }
         }
-        else if (TryAmount(new Money(portfolio.TotalRealizedPnL, CurrencyCode.USD), out var realizedUsdBase))
+        else if (TryAmount(new Money(portfolio.TotalRealizedPnL, CurrencyCode.USD), out var realizedUsdBase, out _))
         {
             totalRealizedPLInBase = realizedUsdBase;
         }
@@ -676,8 +688,11 @@ public class PortfolioManager : IPortfolioManager
         Money money,
         CurrencyCode target,
         IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates,
-        out decimal converted)
+        out decimal converted,
+        out (ExchangeRate? First, ExchangeRate? Second) legs,
+        bool observe)
     {
+        legs = default;
         if (money.Currency == target)
         {
             converted = money.Amount;
@@ -689,12 +704,15 @@ public class PortfolioManager : IPortfolioManager
             && direct.QuoteCurrency == target)
         {
             converted = direct.Convert(money).Amount;
+            if (observe) legs = (direct, null);
             return true;
         }
 
-        if (TryGetRateToUsd(money.Currency, rates, out var fromRate) && TryGetRateToUsd(target, rates, out var toRate))
+        if (TryGetRateToUsd(money.Currency, rates, out var fromRate, out var fromLeg)
+            && TryGetRateToUsd(target, rates, out var toRate, out var toLeg))
         {
             converted = money.Amount * fromRate / toRate;
+            if (observe) legs = (fromLeg, toLeg);
             return true;
         }
 
@@ -702,8 +720,9 @@ public class PortfolioManager : IPortfolioManager
         return false;
     }
 
-    private static bool TryGetRateToUsd(CurrencyCode currency, IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates, out decimal rateToUsd)
+    private static bool TryGetRateToUsd(CurrencyCode currency, IReadOnlyDictionary<CurrencyCode, ExchangeRate> rates, out decimal rateToUsd, out ExchangeRate? leg)
     {
+        leg = null;
         if (currency == CurrencyCode.USD)
         {
             rateToUsd = 1m;
@@ -712,6 +731,7 @@ public class PortfolioManager : IPortfolioManager
         if (rates.TryGetValue(currency, out var rate) && rate.BaseCurrency == currency && rate.QuoteCurrency == CurrencyCode.USD)
         {
             rateToUsd = rate.Rate;
+            leg = rate;
             return true;
         }
         rateToUsd = 0m;

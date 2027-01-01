@@ -17,6 +17,7 @@ namespace StockAnalyzer.Avalonia.Services
 {
     public sealed class DetachedTabManager : IDetachedTabManager, IRecipient<RegisterDetachedTabMessage>, IRecipient<ChartSymbolChangedMessage>
     {
+        private readonly IIndicatorFactory _indicatorFactory;
         private readonly IMessenger _messenger;
         private readonly IWindowManagementService _windowManagementService;
         private readonly Func<ChartViewModel> _chartViewModelFactory;
@@ -29,8 +30,10 @@ namespace StockAnalyzer.Avalonia.Services
             IWindowManagementService windowManagementService,
             Func<ChartViewModel> chartViewModelFactory,
             IDispatcherService dispatcherService,
-            ILogger<DetachedTabManager>? logger = null)
+            ILogger<DetachedTabManager>? logger = null,
+            IIndicatorFactory? indicatorFactory = null)
         {
+            _indicatorFactory = indicatorFactory ?? IndicatorFactory.Default;
             _messenger = messenger ?? throw new ArgumentNullException(nameof(messenger));
             _windowManagementService = windowManagementService ?? throw new ArgumentNullException(nameof(windowManagementService));
             _chartViewModelFactory = chartViewModelFactory ?? throw new ArgumentNullException(nameof(chartViewModelFactory));
@@ -146,7 +149,8 @@ namespace StockAnalyzer.Avalonia.Services
                                 foreach (var indicator in det.Indicators)
                                 {
                                     if (indicator == null) continue;
-                                    StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
+                                    if (!IndicatorAvailability.IsUnregistered(indicator, _indicatorFactory))
+                                        StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
                                     cvm.Indicators.Add(indicator);
                                 }
                             }
@@ -193,7 +197,8 @@ namespace StockAnalyzer.Avalonia.Services
                                 foreach (var indicator in det.Indicators)
                                 {
                                     if (indicator == null) continue;
-                                    StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
+                                    if (!IndicatorAvailability.IsUnregistered(indicator, _indicatorFactory))
+                                        StockAnalyzer.Core.Models.DefaultCoreIndicatorSettings.AutoHeal(indicator);
                                     cvm.Indicators.Add(indicator);
                                 }
                             }
@@ -340,7 +345,7 @@ namespace StockAnalyzer.Avalonia.Services
                         {
                             if (indicator != null)
                             {
-                                info.Indicators.Add(indicator.Clone());
+                                info.Indicators.Add(indicator.Snapshot());
                             }
                         }
                     }

@@ -1619,7 +1619,7 @@ internal static class McpCommandLine
     {
         PortfolioInitializeStatus.Initialized => $"Initialized the portfolio protocol marker in {dataRoot}.\n",
         PortfolioInitializeStatus.AlreadyInitialized => $"The portfolio protocol marker already exists in {dataRoot}.\n",
-        PortfolioInitializeStatus.DataRootMissing => $"The data folder does not exist: {dataRoot}\n",
+        PortfolioInitializeStatus.DataRootMissing => $"The data folder does not exist: {dataRoot}\nThe data folder is located relative to the executable. Run --init-portfolio with the same executable your MCP client launches, or start the StockAnalyzer application once to create the Data folder.\n",
         PortfolioInitializeStatus.LedgerExists => "Portfolio files already exist. Start the StockAnalyzer application once instead.\n",
         PortfolioInitializeStatus.MarkerUnsupported => "The existing portfolio protocol marker is not supported and was not changed.\n",
         PortfolioInitializeStatus.Busy => "The portfolio ledger is locked by another process. Retry later.\n",

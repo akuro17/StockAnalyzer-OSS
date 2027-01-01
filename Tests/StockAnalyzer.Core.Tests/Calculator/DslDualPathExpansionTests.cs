@@ -53,6 +53,7 @@ public class DslDualPathExpansionTests
     [InlineData(false, 512, 16, 16)]
     [InlineData(true, 1, 1, 1)]
     [InlineData(true, 250000, 500, 500)]
+    [InlineData(true, 251000, 1, 251000)]
     [InlineData(true, 251000, 500, 502)]
     [InlineData(true, 251001, 501, 501)]
     public void GeneralShape_TransposeRunsAtReportedBoundary(bool expanded, int length, int rows, int cols)
@@ -118,6 +119,116 @@ public class DslDualPathExpansionTests
         Assert.Equal(CalculatorErrorCode.BudgetExceeded, result.Error?.Code);
         _output.WriteLine($"trace={results[0].ScalarValue}; kron=[{string.Join(",",kron)}]; multiply=[{string.Join(",",results[2].ArrayValues!)}]; expectedMultiply=[19,22,43,50]; delta=0");
         _output.WriteLine($"expr={expr}; S=32; perArray=1024; doubleScratch=3*1024=3072 (not peak); executionOps=32; actual={result.Error}");
+    }
+
+    [Theory]
+    [InlineData("mat_mul([1],21,1,[1],17,21)", "21x1", 21L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_mul([1],1,2,[1],21,3)", "21x3", 63L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_mul([1],5,5,[1],5,6)", "5x5", 25L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_mul([1],1,5,[1],5,6)", "5x6", 30L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_mul([1],5,1,[1],1,6)", "5x6", 30L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_mul([1],5,5,[1],4,6)", null, 0L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_mul([1],21,1,[1],0,3)", null, 0L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_mul([1],1,2,[1],2,1)", null, 0L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_transpose([1],2147483647,2147483647)", "2147483647x2147483647", 4611686014132420609L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_transpose([1],2147483648,1)", null, 0L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_transpose([1],1.5,21)", null, 0L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_transpose(1,21,1)", null, 0L, CalculatorErrorCode.DomainError)]
+    [InlineData("mat_transpose([1],5,5)", "5x5", 25L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_det([1],5)", "5x5", 25L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_cov_cols([1],2,5)", "5x5", 25L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_corr_cols([1],2,5)", "5x5", 25L, CalculatorErrorCode.DimensionMismatch)]
+    [InlineData("mat_validate_cov(arr_ones(19))", null, 0L, CalculatorErrorCode.DimensionMismatch)]
+    public void ProfileErrorsRespectExistingPriorityAndPositiveInt32Arithmetic(
+        string expression, string requested, long elements, CalculatorErrorCode code)
+    {
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(true, 20));
+        var r = Assert.Single(ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(),
+            new Dictionary<string, IReadOnlyList<decimal>>(), new[] { new ExpressionCalculator.CalculatorBatchItem("result", expression) }, limits));
+        Assert.Equal(code, r.Error?.Code);
+        if (requested is null)
+            Assert.DoesNotContain("requested=", r.Error!.Message, StringComparison.Ordinal);
+        else
+            Assert.EndsWith(FormattableString.Invariant($"requested={requested}, elements={elements}, maxAxis=20, maxArrayElements=20, maxSquare=4, maxSquareElements=16"), r.Error!.Message, StringComparison.Ordinal);
+    }
+
+    // A general matrix may pass the axis check but exceed the element ceiling.
+    // Each positive control also exercises that evaluator with a fitting, nonsingular shape.
+    public static IEnumerable<object[]> ExpandedProductGuardCases()
+    {
+        foreach (string name in new[] { "mat_transpose", "mat_qr_q", "mat_qr_r", "mat_svd_s", "mat_svd_u", "mat_svd_vt",
+                     "mat_pinv", "mat_rank", "mat_norm", "mat_cond", "mat_rcond" })
+            yield return [name, $"{name}([1],5,5)", $"{name}([1],2,2)", $"{name}([1,0,0,1],2,2)"];
+        // T*K exceeds L, but K*K fits; distinguish input from output refusal.
+        foreach (string name in new[] { "mat_cov_cols", "mat_corr_cols" })
+            yield return [name, $"{name}([1],7,3)", $"{name}([1],2,2)", $"{name}([1,0,0,1],2,2)"];
+        foreach (string name in new[] { "mat_det", "mat_inv", "mat_chol", "mat_eig_sym_vals", "mat_eig_sym_vecs",
+                     "mat_lu_l", "mat_lu_u", "mat_lu_p", "mat_eig_re", "mat_eig_im", "mat_expm" })
+            yield return [name, $"{name}([1],5)", $"{name}([1],2)", $"{name}([1,0,0,1],2)"];
+        yield return ["mat_solve", "mat_solve([1],5,[1,1,1,1,1])", "mat_solve([1],2,[1,1])", "mat_solve([1,0,0,1],2,[1,1])"];
+        yield return ["mat_lstsq", "mat_lstsq([1],5,5,[1,1,1,1,1])", "mat_lstsq([1],2,2,[1,1])", "mat_lstsq([1,0,0,1],2,2,[1,1])"];
+        foreach (string name in new[] { "mvnorm_logpdf", "mahalanobis" })
+            yield return [name, $"{name}([1,1,1,1,1],[1,1,1,1,1],[1])", $"{name}([1,1],[1,1],[1])", $"{name}([1,1],[1,1],[1,0,0,1])"];
+        foreach (string name in new[] { "port_variance", "port_vol", "port_mrc", "port_crc" })
+            yield return [name, $"{name}([1,1,1,1,1],[1])", $"{name}([1,1],[1])", $"{name}([1,1],[1,0,0,1])"];
+    }
+
+    [Theory]
+    [MemberData(nameof(ExpandedProductGuardCases))]
+    public void ExpandedProductGuardPreservesOriginalErrorAndValidControl(
+        string name, string oversize, string wrongLength, string valid)
+    {
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(true, 20));
+        var results = ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(), new Dictionary<string, IReadOnlyList<decimal>>(),
+            new[] { new ExpressionCalculator.CalculatorBatchItem("over", "  " + oversize),
+                    new ExpressionCalculator.CalculatorBatchItem("length", "  " + wrongLength),
+                    new ExpressionCalculator.CalculatorBatchItem("ok", valid) }, limits);
+
+        string suffix = name is "mat_cov_cols" or "mat_corr_cols"
+            ? "requested=7x3, elements=21, maxAxis=20, maxArrayElements=20, maxSquare=4, maxSquareElements=16"
+            : "requested=5x5, elements=25, maxAxis=20, maxArrayElements=20, maxSquare=4, maxSquareElements=16";
+        string original = $"Dimension mismatch in '{name}' at position 2.";
+        Assert.Equal(new CalculatorError(CalculatorErrorCode.DimensionMismatch, 2, original + " " + suffix), results[0].Error);
+        Assert.Equal(new CalculatorError(CalculatorErrorCode.DimensionMismatch, 2, original), results[1].Error);
+        Assert.True(results[2].IsOk, results[2].Error?.Message);
+        _output.WriteLine($"{oversize}: {results[0].Error}; {wrongLength}: {results[1].Error}; {valid}: ok={results[2].IsOk}; delta=0");
+    }
+
+    [Theory]
+    [InlineData("mat_cov_cols")]
+    [InlineData("mat_corr_cols")]
+    public void ColumnStatisticsKeepObservationRowsOutsideTheGeneralAxisRule(string name)
+    {
+        // A=16,L=512. T=17 observations of two perfectly correlated nonconstant variables.
+        var values = new decimal[34];
+        for (int row = 0; row < 17; row++)
+        {
+            values[2 * row] = row;
+            values[2 * row + 1] = row;
+        }
+        var variables = new Dictionary<string, IReadOnlyList<decimal>> { ["observations"] = values };
+        var results = ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(), variables,
+            new[] { new ExpressionCalculator.CalculatorBatchItem("ok", $"{name}(observations,17,2)"),
+                    new ExpressionCalculator.CalculatorBatchItem("length", $"  {name}([1],17,2)") }, CalculatorLimits.Default);
+        Assert.True(results[0].IsOk, results[0].Error?.Message);
+        decimal expected = name == "mat_cov_cols" ? 25.5m : 1m;
+        Assert.Equal(new[] { expected, expected, expected, expected }, results[0].ArrayValues);
+        Assert.Equal(new CalculatorError(CalculatorErrorCode.DimensionMismatch, 2, $"Dimension mismatch in '{name}' at position 2."), results[1].Error);
+        _output.WriteLine($"{name}: rows=17 columns=2 elements=34; expected={expected}; actual={string.Join(",", results[0].ArrayValues!)}; lengthOnly={results[1].Error}; delta=0");
+    }
+
+    [Theory]
+    [InlineData("mat_cov_cols")]
+    [InlineData("mat_corr_cols")]
+    public void ColumnStatisticsReportTheSquareOutputWhenOnlyItExceedsTheCeiling(string name)
+    {
+        var limits = CalculatorLimits.CreateFromResources(CreateDslBudget(true, 20));
+        var results = ExpressionCalculator.EvaluateBatch(new Dictionary<string, decimal>(), new Dictionary<string, IReadOnlyList<decimal>>(),
+            new[] { new ExpressionCalculator.CalculatorBatchItem("over", $"  {name}([1,2,3,4,5,6,7,8,9,10],2,5)"),
+                    new ExpressionCalculator.CalculatorBatchItem("ok", $"{name}([1,0,0,1],2,2)") }, limits);
+        const string suffix = "requested=5x5, elements=25, maxAxis=20, maxArrayElements=20, maxSquare=4, maxSquareElements=16";
+        Assert.Equal(new CalculatorError(CalculatorErrorCode.DimensionMismatch, 2, $"Dimension mismatch in '{name}' at position 2. {suffix}"), results[0].Error);
+        Assert.True(results[1].IsOk, results[1].Error?.Message);
     }
 
     private static ResolvedPerformanceResources CreateDslBudget(

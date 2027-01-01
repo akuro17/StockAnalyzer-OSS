@@ -62,7 +62,7 @@ public sealed class DecimalPlacesChartAndRiskToolsTests : IDisposable
         await repository.SavePortfolioAsync(portfolio);
     }
 
-    private async Task<McpMessageDispatcher> StartAsync()
+    private async Task<McpMessageDispatcher> StartAsync(bool compactDefaults = false)
     {
         var values = new Dictionary<string, string?>
         {
@@ -75,7 +75,8 @@ public sealed class DecimalPlacesChartAndRiskToolsTests : IDisposable
         McpServerRuntime runtime = McpServerComposition.Create(
             new ConfigurationBuilder().AddInMemoryCollection(values).Build(),
             new LogSink(new StringWriter()),
-            portfolioSource: new FileReadOnlyPortfolioSource(Path.Combine(_portfolioRoot, "Portfolios"), _database));
+            portfolioSource: new FileReadOnlyPortfolioSource(Path.Combine(_portfolioRoot, "Portfolios"), _database),
+            compactDefaults: compactDefaults);
         _runtimes.Add(runtime);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         return runtime.Dispatcher;
@@ -223,6 +224,39 @@ public sealed class DecimalPlacesChartAndRiskToolsTests : IDisposable
         int changed = DecimalPlacesAnalysisToolsTests.AssertRoundedCopy(calculated, rounded, int.Parse(places), asDouble: false, echoedAsSent: new HashSet<string> { "$.confidenceLevel" });
         Assert.True(changed > 0);
         Assert.Equal("0.9", rounded.GetProperty("confidenceLevel").GetRawText());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PortfolioRisk_ObservedRateIsNeverRounded(bool compactDefaults)
+    {
+        const decimal selectedRate = 149.123456789m;
+        var usd = CurrencyCode.USD;
+        var jpy = CurrencyCode.JPY;
+        var rate = new ExchangeRate(usd, jpy, selectedRate, Day1.UtcDateTime);
+        Transaction deposit = new(Day1, TransactionType.Deposit, null, 0m, 0m, 10000m, price: new Money(0m, usd), appliedRate: rate);
+        Transaction trade = new(Day1.AddDays(1), TransactionType.Long, "MSFT", 2m, 100m, 0m, price: new Money(100m, usd), commission: new Money(0m, usd));
+        Portfolio portfolio = new PortfolioManager().RebuildPortfolio(0m, new[] { deposit, trade });
+        using (var repository = new UserPortfolioRepository(_portfolioRoot))
+            await repository.SavePortfolioAsync(portfolio);
+
+        McpMessageDispatcher dispatcher = await StartAsync(compactDefaults);
+        JsonElement full = await OkAsync(dispatcher, RiskTool, RiskArguments + "}");
+        JsonElement rounded = await OkAsync(dispatcher, RiskTool, RiskArguments + Places("0") + "}");
+        JsonElement leg = Assert.Single(full.GetProperty("exchangeRates").EnumerateArray());
+        Assert.Equal(selectedRate, leg.GetProperty("rate").GetDecimal());
+        Assert.Equal("USD", leg.GetProperty("currency").GetString());
+        Assert.Equal("JPY", leg.GetProperty("quoteCurrency").GetString());
+        Assert.Equal("2024-01-02", leg.GetProperty("asOf").GetString());
+        Assert.Equal(full.GetProperty("exchangeRates").GetRawText(), rounded.GetProperty("exchangeRates").GetRawText());
+        Assert.NotEqual(full.GetProperty("grossExposure").GetDecimal(), rounded.GetProperty("grossExposure").GetDecimal());
+        if (!compactDefaults)
+        {
+            int changed = DecimalPlacesAnalysisToolsTests.AssertRoundedCopy(full, rounded, 0, asDouble: false,
+                echoedAsSent: new HashSet<string> { "$.confidenceLevel", "$.exchangeRates" });
+            Assert.True(changed > 0);
+        }
     }
 
     // ---- sa_project_price_path --------------------------------------------------------------------------------------------------

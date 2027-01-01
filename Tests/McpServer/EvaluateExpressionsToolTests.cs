@@ -25,10 +25,10 @@ public sealed class EvaluateExpressionsToolTests
 
 
     [Theory]
-    [InlineData("mat_mul([1],17,1,[1],1,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
-    [InlineData("mat_mul([1],1,17,[1],1,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
-    [InlineData("mat_mul([1],1,1,[1],17,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
-    [InlineData("mat_mul([1],1,1,[1],1,17)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16.")]
+    [InlineData("mat_mul([1],17,1,[1],1,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16. requested=17x1, elements=17, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256")]
+    [InlineData("mat_mul([1],1,17,[1],1,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16. requested=1x17, elements=17, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256")]
+    [InlineData("mat_mul([1],1,1,[1],17,1)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16. requested=17x1, elements=17, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256")]
+    [InlineData("mat_mul([1],1,1,[1],1,17)", "DOMAIN_ERROR", "'mat_mul' exceeds the standard matrix axis limit of 16. requested=1x17, elements=17, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256")]
     [InlineData("mat_mul([1],17,1,1,1,1)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
     [InlineData("mat_mul([1],17,0,[1],1,1)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]
     [InlineData("mat_mul([1],17,1,[1],1,1.5)", "DOMAIN_ERROR", "Domain error in 'mat_mul' at position 0.")]

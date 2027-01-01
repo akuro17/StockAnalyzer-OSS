@@ -112,6 +112,66 @@ def test_normalization_keeps_existing_null_fill_and_drops_null_date_close(root):
     assert [stored[c][0] for c in ("open", "high", "low", "close", "volume")] == [11, 11, 11, 11, 0]
 
 
+HIGH_BELOW_CLOSE = (10, 11, 9, 12, 1)
+NEGATIVE_VOLUME = (10, 11, 9, 10, -1)
+
+
+@pytest.mark.parametrize("count", [0, 1, 5, 6, 7])
+def test_admission_reasons_cover_all_rows_but_detail_warnings_stop_at_five(count, caplog):
+    rows = [(D(2026, 1, day), *(HIGH_BELOW_CLOSE if day <= 5 else NEGATIVE_VOLUME))
+            for day in range(1, count + 1)]
+    # Keep the Date schema for the empty candidate, and reverse only the nonempty input.
+    frame = _storage_frame(rows[::-1]) if rows else _storage_frame([GOOD]).clear()
+    if not count:
+        assert daily.admit_vendor_frame("AAA", frame) is None
+        assert caplog.messages == []
+        return
+    with pytest.raises(daily.InvalidVendorDataError) as error:
+        daily.admit_vendor_frame("AAA", frame)
+    assert error.value.invalid_count == count
+    assert error.value.reasons == (["HighBelowClose", "NegativeVolume"] if count > 5 else ["HighBelowClose"])
+    expected = [f"AAA: invalid vendor bar {date} (Close 12 > High 11); candidate refused"
+                for date, *_ in rows[:5]]
+    if count > 5:
+        expected.append(f"AAA: {count - 5} more invalid bar(s) omitted (total {count}); candidate refused")
+    assert caplog.messages == expected
+
+
+@pytest.mark.parametrize("earlier", [0, 4])
+@pytest.mark.parametrize("volume_first", [False, True])
+def test_admission_equal_date_rows_keep_source_order(earlier, volume_first, caplog):
+    tied = (NEGATIVE_VOLUME, HIGH_BELOW_CLOSE) if volume_first else (HIGH_BELOW_CLOSE, NEGATIVE_VOLUME)
+    rows = [(D(2026, 1, 5), *bar) for bar in tied]
+    rows += [(D(2026, 1, day), *HIGH_BELOW_CLOSE) for day in range(earlier, 0, -1)]
+    with pytest.raises(daily.InvalidVendorDataError) as error:
+        daily.admit_vendor_frame("AAA", _storage_frame(rows))
+    assert error.value.invalid_count == earlier + 2
+    assert error.value.reasons == (["NegativeVolume", "HighBelowClose"] if volume_first and not earlier
+                                   else ["HighBelowClose", "NegativeVolume"])
+    text = "Volume -1 < 0" if volume_first else "Close 12 > High 11"
+    assert caplog.messages[earlier] == f"AAA: invalid vendor bar 2026-01-05 ({text}); candidate refused"
+    if earlier:
+        assert len(caplog.messages) == 6
+        assert caplog.messages[-1] == "AAA: 1 more invalid bar(s) omitted (total 6); candidate refused"
+
+
+def test_admission_multiple_new_codes_on_one_row_count_once():
+    rows = [(D(2026, 1, 1), 10, 11, 9, 12, -1)]
+    with pytest.raises(daily.InvalidVendorDataError) as error:
+        daily.admit_vendor_frame("AAA", _storage_frame(rows))
+    assert error.value.invalid_count == 1
+    assert error.value.reasons == ["HighBelowClose", "NegativeVolume"]
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_admission_malformed_columns_keep_candidate_count(count):
+    frame = _storage_frame([GOOD] * count).drop("open")
+    with pytest.raises(daily.InvalidVendorDataError) as error:
+        daily.admit_vendor_frame("AAA", frame)
+    assert error.value.invalid_count == max(1, count)
+    assert error.value.reasons == ["MalformedColumns"]
+
+
 @pytest.mark.parametrize("symbol", ["AAA", "CL=F"])
 @pytest.mark.parametrize("price", [float("nan"), float("inf"), float("-inf"), None])
 def test_nonrepresentable_normalized_prices_never_exempt(root, symbol, price):

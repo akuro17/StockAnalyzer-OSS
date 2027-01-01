@@ -25,8 +25,10 @@ public class WorkspaceCoordinatorTests : IDisposable
     private readonly IOptions<WorkspaceCoordinatorOptions> _options;
     private readonly WorkspaceCoordinator _coordinator;
 
-    public WorkspaceCoordinatorTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public WorkspaceCoordinatorTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output=output;
         _testWorkspacePath = Path.Combine(AppContext.BaseDirectory, $"test_workspace_{Guid.NewGuid()}.json");
         _stateStore = new LayoutStateStore();
         _serializationService = new WorkspaceSerializationService();
@@ -40,6 +42,168 @@ public class WorkspaceCoordinatorTests : IDisposable
             _options,
             new YieldingTestDispatcher(),
             NullLogger<WorkspaceCoordinator>.Instance);
+    }
+
+    [Theory]
+    [InlineData("{}",null)]
+    [InlineData("{\"ErrorMessage\":null}",null)]
+    [InlineData("{\"errormessage\":\"historic diagnostics\"}",null)]
+    public void ProductionReaderIgnoresLegacyTransientMember(string json, string? expected)
+    {
+        var read = _serializationService.Deserialize(System.Text.Encoding.UTF8.GetBytes("{\"Indicators\":[" + json + "]}"));
+        Assert.Equal(expected,Assert.Single(read!.Indicators).ErrorMessage);
+    }
+
+    [Fact]
+    public async Task ProtectedDefaultExplicitSaveAndApprovedUnlockRetainTheGraph()
+    {
+        var graph = new WorkspaceSettings { Indicators=[
+            new CoreIndicatorSettings { Id="a",TypeEnum=IndicatorType.SMA },
+            new CoreIndicatorSettings { Id="b",TypeEnum=IndicatorType.CupHandle,SourceIndicatorId="a",DynamicPeriodIndicatorId="external" }] };
+        await _serializationService.SaveAsync(graph,_testWorkspacePath);
+        _coordinator.Bind(new MockLayoutTarget());
+        await _coordinator.InitializeWorkspaceAsync();
+        var copy=await _coordinator.CaptureCurrentWorkspaceAsync();
+        Assert.Equal(new[]{"a","b"},copy.Indicators.Select(s=>s.Id));
+        Assert.Equal("external",copy.Indicators[1].DynamicPeriodIndicatorId);
+        _stateStore.EngageAutoSaveLock(new WorkspaceRestoreIssue(WorkspaceRestoreIssueKind.PartialRestore,null,Array.Empty<WorkspaceLoadWarning>()));
+        var before=File.GetLastWriteTimeUtc(_testWorkspacePath);
+        await _coordinator.SaveActiveWorkspaceAsync();
+        Assert.Equal(before,File.GetLastWriteTimeUtc(_testWorkspacePath));
+        string explicitPath=_testWorkspacePath+".explicit";
+        try
+        {
+            await _coordinator.SaveActiveWorkspaceAsync(explicitPath);
+            Assert.Equal("b",(await _serializationService.LoadAsync(explicitPath))!.Indicators[1].Id);
+            Assert.Equal(AutoSaveLock.RestoreAnomaly,_stateStore.AutoSaveLock);
+            Assert.True(await _coordinator.SaveCurrentStateAndUnlockAsync());
+            Assert.Equal(AutoSaveLock.None,_stateStore.AutoSaveLock);
+            var reloaded=(await _serializationService.LoadAsync(_testWorkspacePath))!.Indicators;
+            Assert.Equal(new[]{"a","b"},reloaded.Select(s=>s.Id));
+            Assert.Equal("a",reloaded[1].SourceIndicatorId);
+        }
+        finally { if(File.Exists(explicitPath)) File.Delete(explicitPath); }
+    }
+
+    // STJ accepts null in these non-nullable style members. Preserve, rather than invent, the existing malformed-input outcome.
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[null]")]
+    public async Task MalformedArchivedStylesDoNotChangePriorCaptureAdmission(string style)
+    {
+        var types = Enum.GetValues<IndicatorType>().Distinct().Where(t=>!StockAnalyzer.Core.Models.Indicators.IndicatorFactory.Default.IsRegistered(t)).ToArray();
+        var target=new MockLayoutTarget();
+        _coordinator.Bind(target);
+        var drift=new System.Collections.Generic.List<string>();
+        foreach(var type in types)
+        {
+            var bytes=System.Text.Encoding.UTF8.GetBytes("{\"Indicators\":[{\"TypeEnum\":"+((int)type)+",\"Id\":\"style\",\"SeriesColors\":"+style+"}]}");
+            var old=_serializationService.Deserialize(bytes)!;
+            WorkspaceSettingsNormalizer.Normalize(old);
+            bool retained=old.Indicators.Count==1;
+            Exception? oldCopy=Record.Exception(()=>{foreach(var row in old.Indicators) row.Clone();});
+            await File.WriteAllBytesAsync(_testWorkspacePath,bytes);
+            await _coordinator.InitializeWorkspaceAsync();
+            var current=target.GetIndicators();
+            var error=await Record.ExceptionAsync(async ()=>{await _coordinator.CaptureCurrentWorkspaceAsync();});
+            if(retained!=(current.Count==1) || error?.GetType()!=oldCopy?.GetType())
+                drift.Add($"{type}: legacy retained={retained}, copy={oldCopy?.GetType().Name??"ok"}; now retained={current.Count}, copy={error?.GetType().Name??"ok"}");
+        }
+        Assert.True(drift.Count==0,string.Join(Environment.NewLine,drift));
+    }
+
+    [Fact]
+    public async Task ReadOnlyStartupLocksBeforeFirstDispatcherSuspension()
+    {
+        var held=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatcher=new GatedPostAsyncDispatcher(held,release);
+        var coordinator=new WorkspaceCoordinator(_stateStore,_serializationService,_watchlistManager,_options,dispatcher,
+            NullLogger<WorkspaceCoordinator>.Instance,dataStorageState:TestDataStorageState.ReadOnlyState());
+        coordinator.Bind(new MockLayoutTarget());
+        // Releasing the first dispatcher callback must never be necessary to engage the owner-state protection.
+        var startup=coordinator.InitializeWorkspaceAsync();
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(startup.IsCompleted);
+            _output.WriteLine($"startup clear held: state={_stateStore.LifecycleState}, lock={_stateStore.AutoSaveLock}, completed={startup.IsCompleted}");
+            Assert.Equal(AutoSaveLock.StorageReadOnly,_stateStore.AutoSaveLock);
+            Assert.Equal(WorkspaceLifecycleState.LoadingWorkspace,_stateStore.LifecycleState);
+        }
+        finally {release.TrySetResult();await startup.WaitAsync(TimeSpan.FromSeconds(3));}
+        Assert.Equal(AutoSaveLock.StorageReadOnly,_stateStore.AutoSaveLock);
+    }
+
+    [Fact]
+    public async Task PendingRealDebounceCannotCaptureWhileManualRestoreWaitsForTheUi()
+    {
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callback=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timerEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowSave=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatcher=new GatedPostAsyncDispatcher(started,release,firstOnly:true);
+        var watch=new WatchlistThreadRecorder();
+        int caller;
+        var coordinator=new WorkspaceCoordinator(_stateStore,_serializationService,watch,_options,dispatcher,NullLogger<WorkspaceCoordinator>.Instance);
+        var screen=new MockLayoutTarget();
+        coordinator.Bind(screen);
+        _stateStore.LifecycleState=WorkspaceLifecycleState.LoadingWorkspace;
+        _stateStore.LifecycleState=WorkspaceLifecycleState.Ready;
+        var original=System.Text.Encoding.UTF8.GetBytes("{\"Name\":\"protected original\"}");
+        await File.WriteAllBytesAsync(_testWorkspacePath,original);
+        var before=File.GetLastWriteTimeUtc(_testWorkspacePath);
+        await using var scheduler=new LayoutSaveScheduler(_stateStore,throttleMs:200);
+        int actions=0;
+        scheduler.RegisterSaveAction(async ()=>
+        {
+            Interlocked.Increment(ref actions);
+            try { timerEntered.TrySetResult(); await allowSave.Task; await coordinator.SaveActiveWorkspaceAsync(); callback.TrySetResult(); }
+            catch(Exception error){callback.TrySetException(error);throw;}
+        });
+        var request=new WorkspaceSettings{WatchlistProfiles=null!};
+        scheduler.RequestSave(LayoutChangeReason.SelectionChanged);
+        await timerEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        caller=Environment.CurrentManagedThreadId;
+        var restore=coordinator.ApplyLoadedWorkspaceAsync(request);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(restore.IsCompleted);
+            allowSave.TrySetResult();
+            await callback.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(1,actions);
+            var actual=await File.ReadAllBytesAsync(_testWorkspacePath);
+            _output.WriteLine($"manual pending timer: action={actions} caller={caller} watchlistThread={watch.ReadThread} state={_stateStore.LifecycleState} lock={_stateStore.AutoSaveLock} bytes={original.Length}->{actual.Length} sameBytes={original.SequenceEqual(actual)} sameMtime={before==File.GetLastWriteTimeUtc(_testWorkspacePath)}");
+            Assert.Equal(caller,watch.ReadThread);
+            Assert.NotNull(request.WatchlistProfiles);
+            Assert.Equal(WorkspaceLifecycleState.LoadingWorkspace,_stateStore.LifecycleState);
+            Assert.Equal(AutoSaveLock.None,_stateStore.AutoSaveLock);
+            Assert.Equal(original,await File.ReadAllBytesAsync(_testWorkspacePath));
+            Assert.Equal(before,File.GetLastWriteTimeUtc(_testWorkspacePath));
+        }
+        finally {allowSave.TrySetResult();release.TrySetResult();await restore.WaitAsync(TimeSpan.FromSeconds(3));}
+        Assert.Equal(WorkspaceLifecycleState.Ready,_stateStore.LifecycleState);
+    }
+
+    [Fact]
+    public async Task RegistryProbeOceCannotTurnAHealthyRestoreIntoDataLoss()
+    {
+        var probe=new TokenlessCanceledProbe();
+        var coord=new WorkspaceCoordinator(_stateStore,_serializationService,_watchlistManager,_options,new YieldingTestDispatcher(),
+            NullLogger<WorkspaceCoordinator>.Instance,indicatorFactory:probe);
+        var target=new MockLayoutTarget();coord.Bind(target);
+        var input=new WorkspaceSettings{Indicators=[Sma("retained")]};
+        await _serializationService.SaveAsync(input,_testWorkspacePath);
+        await coord.InitializeWorkspaceAsync();
+        _output.WriteLine($"tokenless registry OCE, startup: rows={target.GetIndicators().Count}, lock={_stateStore.AutoSaveLock}, issueAbsent={_stateStore.RestoreIssue is null}");
+        Assert.Equal("retained",Assert.Single(target.GetIndicators()).Id);
+        Assert.Equal(AutoSaveLock.None,_stateStore.AutoSaveLock);Assert.Null(_stateStore.RestoreIssue);
+        await coord.ApplyLoadedWorkspaceAsync(input);
+        _output.WriteLine($"tokenless registry OCE, manual: rows={target.GetIndicators().Count}, lock={_stateStore.AutoSaveLock}, issueAbsent={_stateStore.RestoreIssue is null}");
+        Assert.Equal("retained",Assert.Single(target.GetIndicators()).Id);
+        Assert.Equal(AutoSaveLock.None,_stateStore.AutoSaveLock);Assert.Null(_stateStore.RestoreIssue);
     }
 
     public void Dispose()
@@ -884,29 +1048,54 @@ public class WorkspaceCoordinatorTests : IDisposable
         }
     }
 
+    private sealed class WatchlistThreadRecorder : WatchlistManager, StockAnalyzer.Core.Interfaces.IWatchlistManager
+    {
+        internal int ReadThread { get; private set; }=-1;
+        IReadOnlyList<StockAnalyzer.Core.Models.Watchlist.WatchlistProfile> StockAnalyzer.Core.Interfaces.IWatchlistManager.GetAllProfiles()
+        { ReadThread=Environment.CurrentManagedThreadId; return base.GetAllProfiles(); }
+    }
+
+    private sealed class TokenlessCanceledProbe : StockAnalyzer.Core.Models.Indicators.IIndicatorFactory
+    {
+        public bool IsRegistered(IndicatorType type) => throw new OperationCanceledException("tokenless registry diagnostic");
+        public StockAnalyzer.Core.Models.Indicators.ICoreIndicator? Create(IndicatorType type,CoreIndicatorParameterBase? parameters=null) =>
+            StockAnalyzer.Core.Models.Indicators.IndicatorFactory.Default.Create(type,parameters);
+        public IEnumerable<IndicatorType> GetRegisteredTypes() => StockAnalyzer.Core.Models.Indicators.IndicatorFactory.Default.GetRegisteredTypes();
+    }
+
     private sealed class GatedPostAsyncDispatcher : StockAnalyzer.Core.Services.IDispatcherService
     {
         private readonly TaskCompletionSource _started;
         private readonly TaskCompletionSource _release;
 
-        public GatedPostAsyncDispatcher(TaskCompletionSource started, TaskCompletionSource release)
+        private readonly bool _firstOnly;
+        private int _calls;
+
+        public GatedPostAsyncDispatcher(TaskCompletionSource started, TaskCompletionSource release, bool firstOnly=false)
         {
             _started = started;
             _release = release;
+            _firstOnly=firstOnly;
         }
 
         public void Post(Action action) => action();
         public void Post<T>(Action<T> action, T state) => action(state);
         public async Task PostAsync(Func<Task> action)
         {
-            _started.TrySetResult();
-            await _release.Task;
+            if (!_firstOnly || Interlocked.Increment(ref _calls)==1)
+            {
+                _started.TrySetResult();
+                await _release.Task;
+            }
             await action();
         }
         public async Task PostAsync<TState>(Func<TState, Task> action, TState state)
         {
-            _started.TrySetResult();
-            await _release.Task;
+            if (!_firstOnly || Interlocked.Increment(ref _calls)==1)
+            {
+                _started.TrySetResult();
+                await _release.Task;
+            }
             await action(state);
         }
         public bool CheckAccess() => true;

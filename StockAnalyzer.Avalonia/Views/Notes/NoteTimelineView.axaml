@@ -243,9 +243,16 @@
 
                 <!-- VIEW C: Note Detail View -->
                 <Grid RowDefinitions="Auto,*" IsVisible="{Binding IsDetailVisible}">
-                    <TextBlock x:Name="NoteDetailReadUnavailable" IsVisible="{Binding IsDetailThreadUnavailable}"
-                               Text="{l:Localize Note_DetailThreadUnavailable}" TextWrapping="Wrap" Margin="8,4,8,4"
-                               FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                    <StackPanel>
+                        <TextBlock x:Name="NoteDetailReadUnavailable" IsVisible="{Binding IsDetailThreadUnavailable}"
+                                   Text="{l:Localize Note_DetailThreadUnavailable}" TextWrapping="Wrap" Margin="8,4"
+                                   FontSize="{DynamicResource HelperFontSize}" Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                        <TextBlock IsVisible="{Binding IsDetailThreadLoading}" Text="{l:Localize Note_DetailLoading}" TextWrapping="Wrap" Margin="8,4"/>
+                        <TextBlock IsVisible="{Binding IsDetailDepthExceeded}" Text="{l:Localize Note_DetailDepthExceeded}" TextWrapping="Wrap" Margin="8,4"
+                                   Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                        <TextBlock IsVisible="{Binding IsDetailCycle}" Text="{l:Localize Note_DetailCycle}" TextWrapping="Wrap" Margin="8,4"
+                                   Foreground="{DynamicResource Brush.Semantic.Warning}"/>
+                    </StackPanel>
                     <views:NoteDetailView Grid.Row="1"/>
                 </Grid>
         </Panel>

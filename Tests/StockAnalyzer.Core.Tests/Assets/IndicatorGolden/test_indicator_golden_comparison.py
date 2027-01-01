@@ -26,6 +26,15 @@ def run_fixtures(root):
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
 
+    # Explicit normalized bytes are the oracle: never run the replacement twice for CR CR LF.
+    for raw, normalized in (
+        (b"", b""), (b"a\r\nb\r\n", b"a\nb\n"), (b"a\nb\n", b"a\nb\n"),
+        (b"a\rb\r", b"a\rb\r"),
+        (b"\xef\xbb\xbf\x00\r\r\n\t \r\xff", b"\xef\xbb\xbf\x00\r\n\t \r\xff"),
+    ):
+        require(generator.normalized_script_sha256(raw) == hashlib.sha256(normalized).hexdigest(),
+                f"incorrect generator normalization: {raw.hex()}")
+
     def check_values(expected, actual, path=None, kinds=None):
         result = generator.first_difference(
             generator.parse_reference(expected.encode("utf-8")),
@@ -64,6 +73,8 @@ def run_fixtures(root):
 
     generator.build = fixture_build
     document = generator.build_document()
+    require(type(document["caseVersion"]) is int and document["caseVersion"] == 1, "caseVersion must be integer 1")
+    require(document["scriptSha256"] == generator.normalized_script_sha256(generator_path.read_bytes()), "scriptSha256")
     calls.clear()
 
     def invoke(args):

@@ -25,7 +25,8 @@ internal sealed class ToolExecutor : IDisposable
     private const int MinTruncatedFieldChars = 16;
     private const long BytesPerEstimatedToken = 4L;
     private const string DegradedRestartMessage = "Server is draining due to uncooperative timed-out tasks. This call was not accepted.";
-    internal const string DegradedRestartHint = "Server is draining. Reconnect after restart; reads can then be retried. Other in-flight or timed-out calls have unknown outcomes. Re-read state before deciding whether to retry a write.";
+    internal const string DegradedRestartHint = "action=reconnect; outcome=not_started; retry_after_seconds=none. Reconnect after restart and retry reads, but re-read state before retrying writes because earlier calls may have unknown outcomes.";
+    private const string AdmissionContentionHint = "action=retry_later; outcome=not_started; retry_after_seconds=none. Retry this rejected call later.";
     private const string TurnStateHealthy = "healthy";
     private const string TurnStateDegradedDraining = "degraded_draining";
     private const long MinWatchdogDelayMs = 10L;
@@ -269,14 +270,7 @@ internal sealed class ToolExecutor : IDisposable
 
             if (IsDegradedDraining)
             {
-                return Fail(
-                    outcome,
-                    new ToolException(
-                        ToolErrorCodes.ServerBusy,
-                        DegradedRestartMessage,
-                        hint: DegradedRestartHint),
-                    effectiveFormat,
-                    effectiveMaxTokens);
+                return RefuseAdmission(outcome, DegradedRestartMessage, DegradedRestartHint, effectiveFormat, effectiveMaxTokens);
             }
 
             bool isProxiedCall = registered.Tool is InvokeToolProxyTool;
@@ -317,7 +311,7 @@ internal sealed class ToolExecutor : IDisposable
 
                 if (result == TurnResult.Busy)
                 {
-                    return Fail(outcome, new ToolException(ToolErrorCodes.ServerBusy, "Another tool call is still running.", hint: "Retry in a moment."), effectiveFormat, effectiveMaxTokens);
+                    return RefuseAdmission(outcome, "Another tool call is still running.", AdmissionContentionHint, effectiveFormat, effectiveMaxTokens);
                 }
 
                 hold = acquired;
@@ -325,14 +319,7 @@ internal sealed class ToolExecutor : IDisposable
                 {
                     ReleaseTurn(hold);
                     hold = TurnHold.None;
-                    return Fail(
-                        outcome,
-                        new ToolException(
-                            ToolErrorCodes.ServerBusy,
-                            DegradedRestartMessage,
-                            hint: DegradedRestartHint),
-                        effectiveFormat,
-                        effectiveMaxTokens);
+                    return RefuseAdmission(outcome, DegradedRestartMessage, DegradedRestartHint, effectiveFormat, effectiveMaxTokens);
                 }
             }
 
@@ -801,6 +788,9 @@ internal sealed class ToolExecutor : IDisposable
         $"The tool did not finish within {timeoutSeconds} seconds.",
         hint: tool.TimeoutHint ?? "Request less data or a narrower window.");
 
+    private string RefuseAdmission(CallOutcome outcome, string message, string hint, McpResponseFormat format, int maxTokens)
+        => ErrorResult(new ToolException(ToolErrorCodes.ServerBusy, message, hint: hint), format, maxTokens, outcome, atomicAdmissionHint: true);
+
     /// <summary>Records the error code as the outcome of the call and builds the error result.</summary>
     private string Fail(CallOutcome outcome, ToolException error, McpResponseFormat? responseFormatOverride = null, int? maxResponseTokensOverride = null)
     {
@@ -1092,7 +1082,7 @@ internal sealed class ToolExecutor : IDisposable
     private bool FitsResponseLimits(long utf8Bytes, int maxResponseTokens)
         => utf8Bytes <= _limits.MaxResponseBytes && EstimateTokens(utf8Bytes) <= maxResponseTokens;
 
-    private string ErrorResult(ToolException error, McpResponseFormat responseFormat, int maxResponseTokens, CallOutcome outcome)
+    private string ErrorResult(ToolException error, McpResponseFormat responseFormat, int maxResponseTokens, CallOutcome outcome, bool atomicAdmissionHint = false)
     {
         if (error.ChartBatchEvidence is { } chartEvidence)
         {
@@ -1146,7 +1136,7 @@ internal sealed class ToolExecutor : IDisposable
 
         if (hint is not null)
         {
-            if (hint.Length >= MinTruncatedFieldChars
+            if (!atomicAdmissionHint && hint.Length >= MinTruncatedFieldChars
                 && TryFitByShrinkingField(hint, MinTruncatedFieldChars, maxResponseTokens, h => BuildErrorEnvelope(code, message, param, h, responseFormat), out string fitted))
             {
                 return fitted;

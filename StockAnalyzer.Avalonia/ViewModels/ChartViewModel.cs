@@ -251,7 +251,12 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
     private IReadOnlyList<CoreCandleData>? _lastDailyProofSnapshot;
     private (IReadOnlyList<CoreCandleData> Candles, string Symbol, TimeFrame Frame, object Provider)? _loadedFullHistoryWindow;
     private IReadOnlyList<CoreCandleData>? _lastFullHistoryProofSnapshot;
-    private (IReadOnlyList<CoreCandleData> Candles, DateTime? Cutoff)? _loadedSourceCutoff;
+    private (IReadOnlyList<CoreCandleData> Candles, DateTime? Cutoff, string Symbol, TimeframeType Frame, int Cap)? _loadedSource;
+
+    // A newly attached chart may see the previous list while the next request is in flight.
+    internal (string Symbol, TimeframeType Frame, int Cap)? PublishedRange =>
+        _loadedSource is { } source && ReferenceEquals(source.Candles, Candles)
+            ? (source.Symbol, source.Frame, source.Cap) : null;
 
     /// <summary>
     /// Increments every time <see cref="Candles"/> is reassigned with freshly-fetched data (initial
@@ -1393,7 +1398,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             .Select(s => (s, s.MathematicalVersion)).ToArray();
         var priorResultsForHilbert = IndicatorResults;
         bool confirmedHilbert = loadedHistoryWindow && snapshotCandles.Count > 0 && SupportsHilbertDiagnostics(ChartType)
-            && !IsSameAxisComparisonEnabled && (_loadedSourceCutoff is { } cutoffProof && ReferenceEquals(cutoffProof.Candles, snapshotCandles))
+            && !IsSameAxisComparisonEnabled && (_loadedSource is { } cutoffProof && ReferenceEquals(cutoffProof.Candles, snapshotCandles))
             && (SelectedTimeFrame.ToCoreTimeFrame() == TimeFrame.D1
                 || (TimeFrameAggregator.IsPeriodFrame(SelectedTimeFrame.ToCoreTimeFrame()) && cutoffProof.Cutoff is DateTime cutoff
                     && !TimeFrameAggregator.IsPartialPeriod(snapshotCandles[^1].Timestamp, SelectedTimeFrame.ToCoreTimeFrame(), TimeFrameAggregator.ReferenceDate(cutoff, null))));
@@ -4734,7 +4739,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 _timeFrameManager?.InvalidateCache(Symbol, lookupSnapshot);
             }
 
-            var tf = SelectedTimeFrame.ToCoreTimeFrame();
+            var sourceTimeframe = SelectedTimeFrame;
+            var tf = sourceTimeframe.ToCoreTimeFrame();
 
             // Extended-Lookback (Warm-up) Calculation Control: when enabled and the chart type is
             // eligible (time-series charts + ThreeLineBreak; Renko/Kagi/PointAndFigure calculate on
@@ -4743,11 +4749,11 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             int requiredLookback = (EnableExtendedLookbackForIndicators && ExtendedLookbackHelper.IsEligibleChartType(ChartType))
                 ? ExtendedLookbackHelper.CalculateRequiredLookback(Indicators, tf, applyTimeframeScaling: IndicatorTimeframePolicy.IsApplicable(ChartType))
                 : 0;
-            int fetchCount = MaxCandleCount + requiredLookback;
+            int sourceCap = MaxCandleCount;
+            int fetchCount = sourceCap + requiredLookback;
 
             object? sourceProvider = (object?)_timeFrameManager ?? _dataService;
             string sourceSymbol = Symbol;
-            var sourceTimeframe = SelectedTimeFrame;
             var batch = _timeFrameManager is ITimeFrameSourceCutoff capable
                 ? await Task.Run(() =>
                 {
@@ -4818,7 +4824,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             // The rendered/scrollable range always stays exactly MaxCandleCount bars (never shows
             // extra candles); any surplus leading bars (fewer than requested if the data source has
             // less history, e.g. a recent IPO) are kept only for indicator warm-up input.
-            int actualExtraLookback = Math.Max(0, candleCount - MaxCandleCount);
+            int actualExtraLookback = Math.Max(0, candleCount - sourceCap);
             CoreCandleData[] renderedCandles = actualExtraLookback > 0
                 ? newCandles[actualExtraLookback..]
                 : newCandles;
@@ -4828,15 +4834,15 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
             var predictionSymbol = sourceSymbol;
             var predictionTimeframe = sourceTimeframe;
             var publishState = (vm: this, candles: renderedCandles, extendedCandles: extendedCandlesForCalc, extraLookback: actualExtraLookback,
-                symbol: predictionSymbol, timeframe: predictionTimeframe, loadedFrame: tf, provider: sourceProvider,
+                symbol: predictionSymbol, timeframe: predictionTimeframe, cap: sourceCap, loadedFrame: tf, provider: sourceProvider,
                 cutoff: batch?.LastSourceDailyTimestamp, ohlcWarningText: ohlcWarning, loadToken: token);
 
             static void ApplyPublishedLoadResult((ChartViewModel vm, CoreCandleData[] candles, CoreCandleData[]? extendedCandles, int extraLookback,
-                string symbol, TimeframeType timeframe, TimeFrame loadedFrame, object? provider, DateTime? cutoff, string? ohlcWarningText, CancellationToken loadToken) state)
+                string symbol, TimeframeType timeframe, int cap, TimeFrame loadedFrame, object? provider, DateTime? cutoff, string? ohlcWarningText, CancellationToken loadToken) state)
             {
-                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, loadedFrame, provider, cutoff, ohlcWarningText, loadToken) = state;
+                var (vm, candles, extendedCandles, extraLookback, symbol, timeframe, cap, loadedFrame, provider, cutoff, ohlcWarningText, loadToken) = state;
                 if (vm._isDisposed || loadToken.IsCancellationRequested || vm.Symbol != symbol
-                    || vm.SelectedTimeFrame != timeframe) return;
+                    || vm.SelectedTimeFrame != timeframe || vm.MaxCandleCount != cap) return;
 
                 vm.OhlcWarningText = ohlcWarningText ?? string.Empty;
                 vm.HasOhlcWarning = !string.IsNullOrEmpty(ohlcWarningText);
@@ -4850,7 +4856,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
                 vm._canonicalDailyLoaded = loadedFrame == TimeFrame.D1 && timeframe.ToCoreTimeFrame() == loadedFrame ? (published, symbol) : null;
                 vm._loadedFullHistoryWindow = provider is not null && timeframe.ToCoreTimeFrame() == loadedFrame
                     ? (published, symbol, loadedFrame, provider) : null;
-                vm._loadedSourceCutoff = (published, cutoff);
+                vm._loadedSource = (published, cutoff, symbol, timeframe, cap);
                 vm._extendedCalculationCandles = extendedCandles;
                 vm._extendedLookbackBarCount = extraLookback;
                 vm.Candles = published;

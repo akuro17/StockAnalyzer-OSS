@@ -15,6 +15,8 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Messaging;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Services.Export;
+using StockAnalyzer.Avalonia.Common;
+using ProofStatus = StockAnalyzer.Avalonia.Services.Export.SingleChartSceneBuilder.ProofStatus;
 using StockAnalyzer.Avalonia.Tests.Services;
 using StockAnalyzer.Avalonia.Tests.TestHelpers;
 using StockAnalyzer.Avalonia.ViewModels;
@@ -200,8 +202,138 @@ public sealed class CanonicalDailyIndicatorViewModelTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData("success", true, true, false, false)]
+    [InlineData("read", true, true, true, false)]
+    [InlineData("read", true, true, true, true)]
+    [InlineData("mismatch", true, true, false, false)]
+    [InlineData("mismatch", false, true, true, true)]
+    [InlineData("weekly", true, true, false, true)]
+    [InlineData("disabled", false, false, false, false)]
+    [InlineData("all-disabled", false, false, false, true)]
+    [InlineData("none", false, false, false, false)]
+    [InlineData("cancel", true, false, false, false)]
+    public async Task ExportAttributesOnlyRequestedProofAndPreservesIndependentSma(
+        string mode, bool daily, bool full, bool warmup, bool reversed)
+    {
+        var data = new RawData();
+        var tfm = new TimeFrameManager(data);
+        var pipeline = new AnalysisPipelineService(indicatorFactory: new IndicatorFactory());
+        using var chart = new ChartViewModel(data, new DialogService(), Strategies(), new MockStockAnalyzerSettings(),
+            tfm, null!, new StockAnalyzer.Core.Theme.ThemeManager(), new MockChartSettingsManager(),
+            new SynchronousDispatcherService(), null, pipeline, messenger: new StrongReferenceMessenger());
+        chart.MaxCandleCount = 120;
+        chart.EnableExtendedLookbackForIndicators = warmup;
+        if (mode == "weekly") chart.SelectedTimeFrame = TimeframeType.Weekly;
+
+        var gap = IndicatorFactory.CreateStatic(IndicatorType.GapRecovery)!.GetDefaultSettings();
+        var phase = IndicatorFactory.CreateStatic(IndicatorType.MarketPhaseTransitions)!.GetDefaultSettings();
+        var sma = IndicatorFactory.CreateStatic(IndicatorType.SMA)!.GetDefaultSettings();
+        gap.IsEnabled = daily; phase.IsEnabled = full; sma.IsEnabled = mode != "all-disabled";
+        CoreIndicatorSettings[] settings = mode == "none" ? [sma] : reversed ? [phase, sma, gap] : [gap, sma, phase];
+        chart.Indicators.Clear();
+        foreach (var setting in settings) chart.Indicators.Add(setting);
+        await chart.LoadDataAsync();
+        if (sma.IsEnabled)
+        {
+            for (int i = 0; i < 150 && chart.IndicatorResults?.ContainsKey(sma.Id) != true; i++) await Task.Delay(40);
+            Assert.True(chart.IndicatorResults![sma.Id].IsSuccessful);
+        }
+        using var cancel = new CancellationTokenSource();
+        int requests = 0;
+        var fetch = new Mock<IDataService>(MockBehavior.Strict);
+        fetch.Setup(f => f.LoadCandlesAsync(chart.Symbol, chart.SelectedTimeFrame.ToCoreTimeFrame(), 0))
+            .Returns(async () =>
+            {
+                Interlocked.Increment(ref requests);
+                if (mode == "read") throw new IOException("private fixture detail");
+                if (mode == "cancel") cancel.Cancel();
+                var bars = await tfm.GetCandlesAsync(chart.Symbol, chart.SelectedTimeFrame.ToCoreTimeFrame(), 0, default);
+                return mode == "mismatch" ? bars.Take(bars.Count - 1).ToArray() : bars;
+            });
+        using var budget = new ResourceBudgetCoordinator();
+        var builder = new SingleChartSceneBuilder(Strategies(), pipeline, budget, new Mock<IReadOnlyStockAnalyzerGateway>().Object, fetch.Object);
+        var snapshot = new ChartDataSnapshot(candles: chart.Candles.ToArray(), startIndex: 0, count: chart.Candles.Count,
+            visibleCandleCount: chart.Candles.Count, chartType: chart.ChartType);
+        var source = new SingleChartExportSource(chart, snapshot, ChartLayoutService.CreateLayout(new Rect(0, 0, 640, 480), chart.ChartType), builder);
+        if (mode == "cancel")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => builder.PrepareAsync(source, ChartType.Candlestick, cancel.Token));
+            Assert.Equal(1, requests);
+            return;
+        }
+        using var scene = await builder.PrepareAsync(source, ChartType.Candlestick, cancel.Token);
+        var results = scene.Chart.Snapshot.IndicatorResults!;
+        var expected = new List<string>();
+        foreach (var setting in settings.Where(s => s.IsEnabled))
+        {
+            string? reason = setting == sma ? null : mode switch
+            {
+                "read" => "ProofLoadFailed",
+                "mismatch" => "ProofMismatch",
+                "weekly" when setting == gap => "ProofUnavailable",
+                _ => null
+            };
+            Assert.Equal(reason is null, results[setting.Id].IsSuccessful);
+            if (reason != null) expected.Add(SingleChartSceneBuilder.Exclusion(setting.DisplayName ?? setting.Id, reason));
+        }
+        Assert.Equal(expected, scene.Notice.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(daily || full ? 1 : 0, requests);
+        if (!sma.IsEnabled)
+        {
+            Assert.Empty(results);
+            return;
+        }
+        Assert.Equal(chart.IndicatorResults![sma.Id].MainValues.TakeLast(5), results[sma.Id].MainValues.TakeLast(5));
+        Assert.NotNull(results[sma.Id].MainValues.Last());
+    }
+
+    [Theory]
+    [InlineData("en", "ProofLoadFailed", "The required price history could not be read.")]
+    [InlineData("en", "ProofMismatch", "The calculation window does not match the loaded price history.")]
+    [InlineData("en", "ProofVerificationFailed", "An error occurred while verifying the price history.")]
+    [InlineData("en", "ProofUnavailable", "This source cannot verify the required price history.")]
+    [InlineData("ja", "ProofLoadFailed", "\u5FC5\u8981\u306A\u4FA1\u683C\u5C65\u6B74\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F\u3002")]
+    [InlineData("ja", "ProofMismatch", "\u8A08\u7B97\u5BFE\u8C61\u306E\u671F\u9593\u3068\u8AAD\u307F\u8FBC\u3093\u3060\u4FA1\u683C\u5C65\u6B74\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002")]
+    [InlineData("ja", "ProofVerificationFailed", "\u4FA1\u683C\u5C65\u6B74\u306E\u691C\u8A3C\u4E2D\u306B\u30A8\u30E9\u30FC\u304C\u767A\u751F\u3057\u307E\u3057\u305F\u3002")]
+    [InlineData("ja", "ProofUnavailable", "\u3053\u306E\u30C7\u30FC\u30BF\u30BD\u30FC\u30B9\u3067\u306F\u5FC5\u8981\u306A\u4FA1\u683C\u5C65\u6B74\u3092\u691C\u8A3C\u3067\u304D\u307E\u305B\u3093\u3002")]
+    public void ProofExclusionUsesShippedLocale(string language, string reason, string expected)
+    {
+        var manager = LocalizationManager.Instance;
+        var previous = manager.CurrentLanguage;
+        try
+        {
+            manager.Initialize(language);
+            string key = "Dialog_ExportChartImage_Conversion_" + reason;
+            Assert.True(manager.TryGet(key, out var actual), $"{language}: Missing {key}.");
+            Assert.Equal(expected, actual);
+            Assert.Equal("Indicator — " + expected, SingleChartSceneBuilder.Exclusion("Indicator", reason));
+        }
+        finally
+        {
+            manager.Initialize(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedSettingsOnlyConsultTheirOwnProof(bool reversed)
+    {
+        var cases = new[] { IndicatorType.GapRecovery, IndicatorType.MarketPhaseTransitions, IndicatorType.SMA };
+        foreach (var type in reversed ? cases.Reverse() : cases)
+        {
+            string Select(SingleChartSceneBuilder.ProofStatus d, SingleChartSceneBuilder.ProofStatus f) =>
+                SingleChartSceneBuilder.FailureReason(type, d, f);
+            Assert.Equal(type == IndicatorType.MarketPhaseTransitions ? "ProofMismatch" : "Unavailable", Select(ProofStatus.Proven, ProofStatus.Mismatch));
+            Assert.Equal(type == IndicatorType.GapRecovery ? "ProofUnavailable" : "Unavailable", Select(ProofStatus.Ineligible, ProofStatus.Proven));
+            Assert.Equal(type == IndicatorType.GapRecovery ? "ProofVerificationFailed" : type == IndicatorType.MarketPhaseTransitions ? "ProofLoadFailed" : "Unavailable",
+                Select(ProofStatus.VerificationFailed, ProofStatus.LoadFailed));
+        }
+    }
+
     [Fact]
-    public async Task ExtendedLookbackOnDailyChartAndExportProveCanonicalDailyAndCupHandle()
+    public async Task ExtendedLookbackOnDailyChartAndExportProveGapRecoveryAndMarketPhaseTransitions()
     {
         var data=new RawData();
         var tfm=new TimeFrameManager(data);

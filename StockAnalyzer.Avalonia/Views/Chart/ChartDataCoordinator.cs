@@ -174,6 +174,11 @@ public class ChartDataCoordinator
     private string? _lastDataSymbol; // Track symbol to detect genuine data source changes
     private string? _lastDataTimeFrame; // Track timeframe to detect genuine data source changes
     private IReadOnlyList<CoreCandleData>? _lastDataCandles; // The candle list the symbol / time frame record above belongs to (the symbol changes before the candles do)
+    // Index charts can defer recording _lastDataCandles until a block exists. Keep the range
+    // metadata and its original list together even when that separate record is delayed.
+    private (ChartViewModel Owner, IReadOnlyList<CoreCandleData> Bars, string Symbol, TimeframeType Frame, int Cap)? _publishedRange;
+    private bool _rangeWasEligible;
+    private bool _rangeFitPending;
     private int _lastIndexBlockCount; // Blocks of the previous frame of an index chart; 0 while there is none
 
     /// <summary>
@@ -301,6 +306,8 @@ public class ChartDataCoordinator
         {
             if (viewModel == null || viewModel.Candles == null || viewModel.Candles.Count == 0)
             {
+                // A temporary empty snapshot can be followed by the exact same list.
+                SuspendRangeFit(viewModel);
                 _currentSnapshot = ChartDataSnapshot.Empty;
                 return;
             }
@@ -312,6 +319,7 @@ public class ChartDataCoordinator
             // We now allow rendering the primary ticker even without comparison targets
             // to provide a baseline and correct percentage scaling.
 
+            ObserveRangePublication(viewModel);
             bool isInitialLoad = _currentSnapshot.Candles == null || _currentSnapshot.Candles.Count == 0;
 
             // WebAI Fix (Redock): On initial data load, always trigger view adaptation to ensure
@@ -500,14 +508,18 @@ public class ChartDataCoordinator
                 // causing the viewport to show incorrect range on initial transition.
                 Viewport.IsRightPinned = (viewModel.ChartType == ChartType.RelativePerformance);
 
-                // 2. Finalize adaptation if the flag is set (Symbol change) or we just switched families
-                if (_needsViewAdaptation || isFamilyTransition)
+                // Bulk completion pans with the previous scale. Fit once afterwards, ahead of saved zoom.
+                bool fitRange = _rangeFitPending && !viewModel.IsLoading
+                    && layout.ChartArea.Width > 0 && double.IsFinite(layout.ChartArea.Width)
+                    && layout.ChartArea.Height > 0 && double.IsFinite(layout.ChartArea.Height);
+                if (fitRange) _rangeFitPending = false;
+                if (_needsViewAdaptation || isFamilyTransition || fitRange)
                 {
                     // WebAI Fix: Comparison chart ALWAYS gets full range in adaptation block.
                     // ForceVisibleRange property changes trigger re-entry via _needsViewAdaptation,
                     // and without this guard, the `else if (_adaptationEndTime.HasValue)` path
                     // restores a stale zoom state from the previous chart type.
-                    if (isInitialLoad || newFamily == ChartFamily.Comparison || !_adaptationEndTime.HasValue)
+                    if (fitRange || isInitialLoad || newFamily == ChartFamily.Comparison || !_adaptationEndTime.HasValue)
                     {
                         // WebAI Fix: To show the FULL initial range, we must calculate the duration spanning from EXACTLY
                         // the first candle to the last. Due to weekends/holidays (GaplessTime), simply multiplying candle count 
@@ -1386,6 +1398,48 @@ public class ChartDataCoordinator
         string currentTimeFrame = viewModel.SelectedTimeFrame.ToString();
         return !ReferenceEquals(viewModel.Candles, _lastDataCandles)
             && (currentSymbol != _lastDataSymbol || currentTimeFrame != _lastDataTimeFrame);
+    }
+
+    private void SuspendRangeFit(ChartViewModel? owner)
+    {
+        if (owner == null || !ReferenceEquals(owner, _publishedRange?.Owner))
+            _publishedRange = null;
+        _rangeWasEligible = false;
+        _rangeFitPending = false;
+    }
+
+    // A cap or timeframe notification can precede the replacement by several snapshots.
+    // Advance the publication only when the corresponding candle list changes.
+    private void ObserveRangePublication(ChartViewModel vm)
+    {
+        // RecordDataSource also runs on old-list snapshots with a newly selected symbol/frame.
+        // Keep the source key attached to the publication until a new list actually arrives.
+        var prior = _publishedRange.GetValueOrDefault();
+        bool eligible = GetChartFamily(vm.ChartType) == ChartFamily.TimeSeries && !vm.IsSameAxisComparisonEnabled;
+        // Direct assignments outside the loader retain their existing snapshot semantics.
+        var (symbol, frame, cap) = vm.PublishedRange ?? (vm.Symbol, vm.SelectedTimeFrame, vm.MaxCandleCount);
+        bool sameChart = eligible && _rangeWasEligible && ReferenceEquals(vm, prior.Owner)
+            && vm.ChartType == _currentChartType && symbol == prior.Symbol && vm.Symbol == symbol;
+        _rangeWasEligible = eligible;
+        if (ReferenceEquals(vm.Candles, prior.Bars))
+        {
+            // Re-entry restores eligibility for the NEXT replacement. Never relabel the old
+            // list with a requested cap or timeframe, or replay a previously pending fit.
+            if (!ReferenceEquals(vm, prior.Owner)) SuspendRangeFit(vm);
+            else if (!sameChart || vm.SelectedTimeFrame != prior.Frame) _rangeFitPending = false;
+            return;
+        }
+
+        // Weekly and monthly durations can leave most of a daily plot empty even at the same cap.
+        bool returningToDaily = frame == TimeframeType.Daily
+            && prior.Frame is TimeframeType.Weekly or TimeframeType.Monthly;
+
+        bool rangeShrank = frame == prior.Frame && cap < prior.Cap
+            && prior.Bars is { } previous && vm.Candles.Count < previous.Count;
+        _rangeFitPending = sameChart && (returningToDaily || rangeShrank)
+            && cap > 0 && vm.Candles.Count <= cap
+            && vm.Candles[0].Timestamp <= vm.Candles[^1].Timestamp;
+        _publishedRange = (vm, vm.Candles, symbol, frame, cap);
     }
 
     private void RecordDataSource(ChartViewModel viewModel)
@@ -2777,6 +2831,7 @@ public class ChartDataCoordinator
         _lastSourceCandleCount = -1;
         _lastTlbSourceCandles = null;
         _lastDataCandles = null;
+        SuspendRangeFit(null);
         _lastIndexBlockCount = 0;
 
         _lastRenkoSymbol = null;

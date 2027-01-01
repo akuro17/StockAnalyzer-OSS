@@ -1240,18 +1240,22 @@ public sealed partial class DslWorkbenchViewModel : ViewModelBase, IDisposable
 
     private void RefreshLimitsDisplayOnly(CalculatorLimits limits)
     {
-        string modeLabel = limits.ExpansionMode == DslExpansionMode.ProfileExpanded
+        var shape = limits.GetGeneralMatrixShapeLimits();
+        string modeLabel = shape.ExpansionMode == DslExpansionMode.ProfileExpanded
             ? nameof(DslExpansionMode.ProfileExpanded)
             : nameof(DslExpansionMode.StandardContract);
         long importLimitMiB = MaxImportFileBytes / BytesPerMebibyte;
         LimitsSummaryText = GetLocalizedFormat(
             "DslWorkbench_Limits_SummaryFormat",
-            "{0} | MaxArray: {1:N0} | Arena: {2:N0} | Ops: {3:N0} | Import Cap: {4:N0} MiB",
+            "{0} | MaxArray: {1:N0} | Arena: {2:N0} | Ops: {3:N0} | Import Cap: {4:N0} MiB | Matrix axis: {5:N0} | Square: {6:N0} × {6:N0} ({7:N0} elements)",
             modeLabel,
-            limits.MaxArrayLength,
+            shape.EffectiveMaxArrayLength,
             limits.MaxArenaElements,
             limits.MaxExecutionOps,
-            importLimitMiB);
+            importLimitMiB,
+            shape.MaxAxisLength,
+            shape.MaxSquareDimension,
+            (long)shape.MaxSquareDimension * shape.MaxSquareDimension);
         OnPropertyChanged(nameof(IsProfileExpandedLimits));
         OnPropertyChanged(nameof(LimitsButtonText));
     }

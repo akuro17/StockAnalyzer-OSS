@@ -11,6 +11,9 @@ namespace StockAnalyzer.Core.Services.Notes;
 /// </summary>
 public interface INoteReadConnectionFactory
 {
+    // Strictly read-only route for detail on storage-aware hosts; read-only providers already qualify.
+    internal INoteReadConnectionFactory ForDetailReads => this;
+
     ValueTask<NoteReadConnectionLease> AcquireAsync(CancellationToken cancellationToken = default);
 }
 

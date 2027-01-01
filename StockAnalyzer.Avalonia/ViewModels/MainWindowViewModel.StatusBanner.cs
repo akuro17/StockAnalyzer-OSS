@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using StockAnalyzer.Core.Models.UI;
+using StockAnalyzer.Avalonia.Services;
 
 namespace StockAnalyzer.Avalonia.ViewModels;
 
@@ -15,7 +16,29 @@ namespace StockAnalyzer.Avalonia.ViewModels;
 /// </summary>
 public partial class MainWindowViewModel
 {
-    /// <summary>Banner item id of the workspace restore message. One message at a time; a new issue replaces the shown one.</summary>
+    /// <summary>Informational restore notice; independent of the workspace protection banner.</summary>
+    internal const string UnavailableIndicatorsBannerId = "UnavailableIndicators";
+
+    void IWorkspaceLayoutTarget.ShowUnavailableIndicators(IReadOnlyList<UnavailableIndicatorRow> rows)
+    {
+        if (rows.Count == 0) { StatusBanner.Remove(UnavailableIndicatorsBannerId); return; }
+
+        var text = new StringBuilder(_localizationService.GetString("Banner_UnavailableIndicators"));
+        foreach (var row in rows)
+        {
+            var location = row.PanelIndex is { } panel
+                ? string.Format(_localizationService.GetString("Banner_UnavailableIndicators_Panel"), panel)
+                : row.DetachedIndex is { } detached
+                    ? string.Format(_localizationService.GetString("Banner_UnavailableIndicators_Detached"), detached)
+                    : _localizationService.GetString("Banner_UnavailableIndicators_Main");
+            text.AppendLine().AppendFormat(_localizationService.GetString("Banner_UnavailableIndicators_Row"),
+                location, row.IndicatorIndex, row.Id, row.Type);
+        }
+        StatusBanner.Show(new StatusBannerItem(UnavailableIndicatorsBannerId, StatusBannerSeverity.Warning,
+            text.ToString(), Array.Empty<StatusBannerAction>()));
+    }
+
+    /// <summary>The workspace protection banner. A new restore issue replaces the previous one.</summary>
     internal const string WorkspaceRestoreBannerId = "WorkspaceRestore";
 
     /// <summary>Banner item id of the read-only storage notice. Shown from construction to the end of the run (a restart is the only way out).</summary>

@@ -21,6 +21,19 @@ Unified read-only query tool for local search knowledge stores (`Data/Search/*.p
 - **Admission scope and exceptions:** `saved_queries` reads templates/presets, not the knowledge snapshot. A relation input handle with an empty slice or no remaining eligible seeds after the registered-symbol intersection returns before opening the knowledge snapshot. The optional alias diagnostic in [`sa_search_tickers`](sa_search_tickers.md) instead admits only the entity dictionary. Reservations cover concurrent snapshot materialization with the coordinator's recorded metadata usage. They do not measure total process memory or cover the lifetime of snapshots retained by callers.
 - `asOf` filters the effective date of relations/tags, not publication availability. For numeric calculator workflows, query first, then explicitly pass verified numeric scalars to [`sa_evaluate_expressions`](sa_evaluate_expressions.md). There is no direct MCP Effective-Date PIT calculator integration.
 
+### Send only fields for the selected mode
+
+The native schema lists the union of all fields; it does not mean every field works in every mode. All four modes accept `mode`, `offset`, and `limit`. The remaining fields are:
+
+| Mode | Additional fields |
+|---|---|
+| `relations` | `asOf`, `layerScope`, `storeResult`, `symbolsFromResultId`, `resultOffset`, `resultLimit`, `resolveUnregisteredSymbols`, `includeReachedEntityDetails`, `symbol`, `entityId`, `relationTypes`, `direction`, `maxHops`, `minValue`, `maxValue`, `valueUnit`, `minConfidence` |
+| `tags` | `asOf`, `layerScope`, `storeResult`, `symbol`, `axis`, `tagIds`, `sensitivitySign`, `minConfidence` |
+| `entities` | `storeResult`, `includeEntityRegistrationDetails`, `query`, `symbol`, `entityId`, `isRegistered` |
+| `saved_queries` | `id`, `query`, `includePresets` |
+
+**Migration:** Omit unused fields rather than sending `null`, `false`, zero, an empty string or an empty collection. For example, replace `{"mode":"saved_queries","storeResult":false,"asOf":null}` with `{"mode":"saved_queries"}`. Valid explicit values such as `{"mode":"saved_queries","includePresets":false}` still work. Send each target argument once, even when its values would agree. Fix the producer instead of relying on the last value. Upstream schema checks still apply first. Before reading any source, the tool rejects a repeated `mode`; otherwise it validates the mode and rejects the ordinally first disallowed key before the ordinally first repeated allowed key. Duplicate names return `INVALID_ARGUMENT` with `Duplicate argument '{key}'.` Names are compared after JSON decoding, in case-sensitive ordinal order, only among immediate members of this tool's arguments (the inner object for a proxy call). Repeated array items are not repeated names. Field and mode names are case-sensitive. On `sa_invoke_tool`, put `responseFormat` and `maxResponseTokens` on the proxy, not inside its target `arguments`.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |
@@ -34,8 +47,8 @@ Unified read-only query tool for local search knowledge stores (`Data/Search/*.p
 | `symbolsFromResultId` | `string` | No | `relations` only | Prior handle restricting registered traversal seeds. |
 | `resultOffset` | `integer` | No | default 0, min 0; requires `symbolsFromResultId` | Offset within the seed handle. |
 | `resultLimit` | `integer` | No | 1..`MaxFilterEvaluationSymbols`; requires `symbolsFromResultId` | Number of seed-handle symbols to read. |
-| `includeReachedEntityDetails` | `boolean` | No | default: `false`; true only for `relations` | Display reached-ID evidence. Independent of seed resolution and storage; does not save unregistered symbols. |
-| `includeEntityRegistrationDetails` | `boolean` | No | default: `false`; true only for `entities` | Expose live vs dictionary registration and unresolved counts in `entities` mode; checks live master first. |
+| `includeReachedEntityDetails` | `boolean` | No | default: `false`; `relations` only | Display reached-ID evidence. Independent of seed resolution and storage; does not save unregistered symbols. |
+| `includeEntityRegistrationDetails` | `boolean` | No | default: `false`; `entities` only | Expose live vs dictionary registration and unresolved counts in `entities` mode; checks live master first. |
 | `resolveUnregisteredSymbols` | `boolean` | No | default: `false`; `relations` with direct `symbol` only | Resolve start mappings independently of registration; no handle eligibility expansion. |
 | `symbol` | `string` | No | Canonical symbol | Target ticker symbol. |
 | `entityId` | `string` | No | Entity ID | Target entity ID. |
@@ -65,7 +78,7 @@ Unified read-only query tool for local search knowledge stores (`Data/Search/*.p
 
 ## Common Errors
 
-- `INVALID_ARGUMENT`: Invalid mode/selector arguments, true `resolveUnregisteredSymbols` without a direct relation symbol or with an input handle, true `includeReachedEntityDetails` outside `relations` mode, true `includeEntityRegistrationDetails` outside `entities` mode, invalid Int32 offset, incompatible handle arguments, unsupported units (including percent), absent unit with value bounds, reversed bounds, out-of-range ratio or confidence, or `maxHops >= 2` without `relationTypes`. Schema validation can reject out-of-range inputs before dispatch.
+- `INVALID_ARGUMENT`: Invalid mode/selector arguments, true `resolveUnregisteredSymbols` without a direct relation symbol or with an input handle, fields outside their owning mode (even when null or false), invalid Int32 offset, incompatible handle arguments, unsupported units (including percent), absent unit with value bounds, reversed bounds, out-of-range ratio or confidence, or `maxHops >= 2` without `relationTypes`. Schema validation can reject out-of-range inputs before dispatch.
 - `LIMIT_EXCEEDED`: Knowledge snapshot admission, handle slice, or BFS budget exceeded; a hop value above 3 that reaches the tool is also rejected as a limit.
 - `DATA_UNAVAILABLE`: Target Parquet store is corrupt or unsupported version; opt-in symbol resolution also rejects missing entity evidence or ambiguity for a selected entity. A required verified ticker universe that cannot be read also fails closed.
 - `TEMPLATE_NOT_FOUND`: Requested saved query `id` does not exist.

@@ -10,6 +10,7 @@ namespace StockAnalyzer.McpServer;
 /// </summary>
 internal static class McpServerHost
 {
+    internal const string DegradedExitHint = "action=reconnect; outcome=unknown; retry_after_seconds=none. Reconnect after restart and re-read state before retrying any unresolved write.";
     private const string RequestTooLargeMessage = "Request too large.";
 
     public static Task<int> RunAsync(
@@ -91,7 +92,7 @@ internal static class McpServerHost
         await Task.WhenAll(running.Keys).ConfigureAwait(false);
         if (isDegradedDraining?.Invoke() == true && !cancellationToken.IsCancellationRequested)
         {
-            log.Error("Degraded draining active; exiting for restart. " + Execution.ToolExecutor.DegradedRestartHint);
+            log.Error("Degraded draining active; exiting for restart. " + DegradedExitHint);
             return CommandLine.McpCommandLine.ExitDegradedRestart;
         }
 

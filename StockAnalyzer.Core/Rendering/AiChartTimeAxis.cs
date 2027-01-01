@@ -4,9 +4,10 @@ namespace StockAnalyzer.Core.Rendering;
 /// Turns a time into a position in bar units (0 is the first bar of the time map, 1.5 half way between the second and the third), for the saved drawings of an image. It is the rule of the
 /// application's chart (<c>GenericCoordinateTransform.GetFractionalIndex</c>, the Gapless time axis of the standard chart; a test compares the two): between two bars the position is linear in
 /// time (a weekend takes no bars); before the first and after the last bar it continues with the average bar interval <c>(last - first) / count</c> of the time map (one day when that is not positive).
-/// One deliberate difference: for a time before the first bar the chart returns the mirrored (positive) value, a sign slip (its inverse GetTimeFromFractionalIndex gives an earlier time for a negative index); the image
-/// returns the negative value, the inverse of the chart's own GetTimeFromFractionalIndex, and a test pins that. The time map is every bar the caller loaded, not only the drawn ones, so a drawing that starts before the drawn window sits where the chart puts it; the caller then subtracts the index of the
-/// first drawn bar. A time that coincides with a bar is exactly that bar's index.
+/// Both paths return negative positions before the first loaded bar. The time map includes every loaded bar,
+/// so a drawing that starts before the drawn window sits where the chart puts it. The caller then subtracts the index of the
+/// first drawn bar. On a strictly increasing map, an exact match returns that bar's index.
+/// Duplicate timestamps do not identify a unique bar.
 /// </summary>
 public static class AiChartTimeAxis
 {

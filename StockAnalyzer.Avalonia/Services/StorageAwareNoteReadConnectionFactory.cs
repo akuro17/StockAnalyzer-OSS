@@ -32,6 +32,8 @@ public sealed class StorageAwareNoteReadConnectionFactory : INoteReadConnectionF
         _readOnlyFactory = new ReadOnlyNoteConnectionFactory(_connectionManager.DatabasePath);
     }
 
+    INoteReadConnectionFactory INoteReadConnectionFactory.ForDetailReads => _readOnlyFactory;
+
     public async ValueTask<NoteReadConnectionLease> AcquireAsync(CancellationToken cancellationToken = default)
     {
         if (!DataStorageGuard.IsWritable(_dataStorageState) || _schemaState.IsDegradedReadOnly)

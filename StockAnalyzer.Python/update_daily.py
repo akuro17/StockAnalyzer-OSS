@@ -234,7 +234,7 @@ def admit_vendor_frame(symbol, frame):
     invalid = filter_invalid_bars(frame)
     count = 0
     reasons = []
-    for row in invalid.sort("date").iter_rows(named=True):
+    for row in invalid.sort("date", maintain_order=True).iter_rows(named=True):
         codes = vendor_bar_violations(symbol, row)
         if not codes:
             continue
@@ -242,9 +242,9 @@ def admit_vendor_frame(symbol, frame):
         if count <= MAX_LOGGED_INVALID_BARS:
             logging.warning("%s: invalid vendor bar %s (%s); candidate refused", symbol, row["date"],
                             ", ".join(text for _, text in codes))
-            for code, _ in codes:
-                if code not in reasons:
-                    reasons.append(code)
+        for code, _ in codes:
+            if code not in reasons:
+                reasons.append(code)
     if count:
         if count > MAX_LOGGED_INVALID_BARS:
             logging.warning("%s: %s more invalid bar(s) omitted (total %s); candidate refused",

@@ -13,6 +13,14 @@ namespace StockAnalyzer.Core.Services.Notes;
 /// </summary>
 public interface INoteQueryService
 {
+    internal INoteQueryService ForDetailReads => this;
+
+    Task<NoteTraversalResult> GetDescendantsAsync(Guid noteId, bool includeDeleted, CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled<NoteTraversalResult>(cancellationToken) : Task.FromResult(NoteTraversalResult.Unsupported);
+
+    Task<NoteTraversalResult> GetAncestorsWithStatusAsync(Guid noteId, CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled<NoteTraversalResult>(cancellationToken) : Task.FromResult(NoteTraversalResult.Unsupported);
+
     /// <summary>
     /// Executes a structured and/or full-text Note query with keyset or offset paging,
     /// optionally loading descendant replies and exact total counts.

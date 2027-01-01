@@ -1848,7 +1848,8 @@ internal static partial class CalculatorDiagnosticsAndStatsFunctions
         long kkLong = (long)k * k;
         if (k > maxDim || kkLong > arena.EffectiveMaxArrayLength || muDec.Length != k || covDec.Length != kkLong)
         {
-            return CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+            var failure = CalculatorMatrixFunctions.FailMath(MathErrorCode.DimensionMismatch, position, name);
+            return CalculatorMatrixFunctions.WithShapeIfExceeded(failure, in arena, k, k);
         }
 
         int kk = (int)kkLong;

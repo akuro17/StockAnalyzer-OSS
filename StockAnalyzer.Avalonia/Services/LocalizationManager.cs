@@ -29,6 +29,17 @@ public sealed partial class LocalizationManager
 
     // Replaced as a whole by ParseJson and never mutated after publication, so lock-free readers always see a consistent table.
     private volatile Dictionary<string, string> _strings = new();
+    // A separate immutable English snapshot: fallback must not switch the active language or raise LocaleChanged.
+    private static readonly Lazy<LocalizationManager> English = new(() =>
+    {
+        var manager = new LocalizationManager();
+        manager.LoadStrings("en", null);
+        return manager;
+    });
+
+    internal static string? EnglishValue(string key) =>
+        English.Value.TryGet(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
+
     private string _currentLanguage = "en";
 
     /// <summary>

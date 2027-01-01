@@ -1,8 +1,10 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using StockAnalyzer.Core.Calculator;
 using StockAnalyzer.Core.MathUtils;
 using StockAnalyzer.Core.Models;
@@ -104,6 +106,57 @@ public sealed class CalculatorIndicatorBindingCatalogTests
         Assert.Equal(8_192, (DslArrayArena.MaxArrayLength * DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.VeryHeavy)) / DslExecutionBudget.CheapOperationsPerUnit);
         Assert.Equal("open", DslIndicatorBinding.InputArgumentName(DslIndicatorInputRole.Open));
     }
+
+    [Fact]
+    public void VeryHeavyBudgetExamplesMatchTheStandardContract()
+    {
+        CalculatorLimits limits = CalculatorLimits.Default;
+        Assert.Equal(10_000, limits.MaxExecutionOps);
+        Assert.Equal(512, limits.MaxArrayLength);
+        Assert.Equal(DslArrayArena.MaxArrayLength, limits.MaxArrayLength);
+        Assert.Equal(4_096, DslArrayArena.DefaultMaxArenaElements);
+        Assert.Equal(DslArrayArena.DefaultMaxArenaElements, limits.MaxArenaElements);
+
+        int opsPerBar = DslIndicatorCostClasses.OpsPerBar(DslIndicatorCostClass.VeryHeavy);
+        int Operations(int n) => checked(n * opsPerBar);
+        int Units(int ops) => Math.Max(1, ops / DslExecutionBudget.CheapOperationsPerUnit);
+        string Row(int n)
+        {
+            Assert.InRange(n, 1, limits.MaxArrayLength);
+            int ops = Operations(n);
+            int units = Units(ops);
+            return FormattableString.Invariant($"| {n} | {ops:N0} | {units:N0} | {100m * units / limits.MaxExecutionOps:F2}% |");
+        }
+
+        int doubled = checked(2 * Units(Operations(limits.MaxArrayLength)));
+        Assert.Equal(16_384, doubled);
+        Assert.True(doubled > limits.MaxExecutionOps);
+        string path = Path.Combine(StockAnalyzer.TestSupport.TestRepositoryRoot.Find(), "docs", "MCP", "tools", "sa_evaluate_expressions.md");
+        byte[] bytes = File.ReadAllBytes(path);
+        Assert.InRange(bytes.Length, 1, 131_072);
+        Assert.True(Array.TrueForAll(bytes, b => b <= 0x7F), "The tool document must be ASCII.");
+        string[] lines = Encoding.ASCII.GetString(bytes).ReplaceLineEndings("\n").Split('\n');
+        const string header = "| n | ops | units | percent of default |";
+        int index = Assert.Single(Enumerable.Range(0, lines.Length).Where(i => lines[i].Trim() == header));
+        int budget = Array.FindIndex(lines, line => line.StartsWith("  - **Budget**:", StringComparison.Ordinal));
+        int end = Array.FindIndex(lines, line => line.StartsWith("  - **Errors**", StringComparison.Ordinal));
+        Assert.True(budget >= 0 && budget < index && index < end, "Expected the table in the bridge Budget section.");
+        string[] expected = [header, "|---|---|---|---|", Row(128), Row(256), Row(limits.MaxArrayLength)];
+        bool MatchesTable() => lines.Skip(index).Select(line => line.Trim()).TakeWhile(line => line.StartsWith('|')).SequenceEqual(expected);
+        Assert.True(MatchesTable());
+        string note = string.Join("\n", lines[budget..end]);
+        Assert.Contains(FormattableString.Invariant($"default budget: {limits.MaxExecutionOps:N0} units per expression"), note, StringComparison.Ordinal);
+        Assert.Contains(FormattableString.Invariant($"require {doubled:N0} units"), note, StringComparison.Ordinal);
+        Assert.Contains(FormattableString.Invariant($"share the {limits.MaxArenaElements}-element MCP arena"), note, StringComparison.Ordinal);
+
+        // Mutate only the last digit of one percentage, not the on-disk document.
+        int digit = lines[index + 2].IndexOf('%') - 1;
+        char[] changed = lines[index + 2].ToCharArray();
+        changed[digit] = changed[digit] == '9' ? '0' : (char)(changed[digit] + 1);
+        lines[index + 2] = new string(changed);
+        Assert.False(MatchesTable());
+    }
+
 
     [Theory]
     [MemberData(nameof(RowIds))]

@@ -8,7 +8,7 @@ dependencies = [
     "yfinance==1.8.0",
     "pandas==2.3.3",
     "polars==1.39.0",
-    "pyarrow==23.0.1"
+    "pyarrow==26.0.1"
 ]
 
 [project.optional-dependencies]
@@ -19,7 +19,7 @@ dev = [
 training = [
     "numpy>=1.26",
     "polars>=1.39.0",
-    "pyarrow>=23.0.1",
+    "pyarrow>=26.0.1",
     "tzdata>=2024.1",
     "gymnasium==1.2.1",
     "stable-baselines3==2.7.0",

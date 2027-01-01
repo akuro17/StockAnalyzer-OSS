@@ -9,6 +9,7 @@ public partial class IndicatorRegistrationView : UserControl
     public IndicatorRegistrationView()
     {
         InitializeComponent();
+        Converters.FilterOperatorLabelConverter.BindLifetime(this);
     }
 
     private void OnLeftContainerPointerPressed(object? sender, PointerPressedEventArgs e)

@@ -21,6 +21,7 @@ public sealed class FormulaLinkRewriteTests
     public void ConvertOssDocText_RewritesTheFormulaLinksPerDestination_AndKeepsTheOtherRules()
     {
         string helper = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip(".agent", "skills", "_shared", "oss_doc_publication.ps1");
+        string privateApi = TestPrerequisites.EnsurePrivateRepositoryFileOrSkip("docs", "ja", "API_SPECIFICATION.md");
         string pwsh = TestPrerequisites.EnsureExecutableOnPathOrSkip("pwsh", "PowerShell 7");
 
         string scriptDirectory = Path.Combine(Path.GetTempPath(), "sa_formula_publication_" + Guid.NewGuid().ToString("N"));
@@ -34,7 +35,8 @@ public sealed class FormulaLinkRewriteTests
                 "function Show([string]$text, [string]$destination) { Write-Output (Convert-OssDocText -Text $text -DestinationRelPath $destination) }",
                 "Show '](SKILL/formula_code_reference_policy.md#x' 'docs\\indicators_formulas.md'",
                 "Show '](SKILL/formula_code_reference_policy.md#x' 'docs/indicators_formulas.md'",
-                "Show '](../SKILL/formula_code_reference_policy.md#x' 'docs\\API_SPECIFICATION.md'",
+                $"$privateApi = [IO.File]::ReadAllText('{privateApi}')",
+                "Write-Output ((Convert-OssDocText -Text ($privateApi + [char]10 + '](../SKILL/formula_code_reference_policy.md#x') -DestinationRelPath 'docs\\API_SPECIFICATION.md').Split([char]10)[-1])",
                 "Show '](SKILL/formula_code_reference_policy.md#x' 'docs\\other.md'",
                 "Show '](../SKILL/formula_code_reference_policy.md#x' 'docs\\indicators_formulas.md'",
                 "Show 'see docs/ja/API_SPECIFICATION.md' 'docs\\other.md'",

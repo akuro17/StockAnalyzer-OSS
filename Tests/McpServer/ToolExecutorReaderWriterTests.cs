@@ -1,4 +1,8 @@
+using System.IO;
+using System.Text;
 using System.Text.Json;
+using StockAnalyzer.McpServer;
+using StockAnalyzer.McpServer.Execution;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
@@ -10,7 +14,7 @@ namespace StockAnalyzer.Tests.McpServer;
 /// Owner decision U-01: light read-only tools share <see cref="McpLimits.MaxConcurrentReadOnlyCalls"/> slots; a heavy or execution tool takes the exclusive turn and then every slot, so it
 /// runs alone. With one slot the executor is strictly one call at a time (pinned by the older executor tests). A call that cannot get its turn gives back everything it took.
 /// </summary>
-public sealed class ToolExecutorReaderWriterTests
+public sealed class ToolExecutorReaderWriterTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private const string OverlapToolName = "sa_overlap";
     private const string ProbeHeavyToolName = "sa_probe_heavy";
@@ -261,6 +265,85 @@ public sealed class ToolExecutorReaderWriterTests
         (await callLight2)!.Dispose();
         (await callLight3)!.Dispose();
         await probe.AssertEveryTurnIsFreeAsync(dispatcher, firstId: 20);
+    }
+
+    [Theory]
+    [InlineData(McpResponseFormat.Dual, false)]
+    [InlineData(McpResponseFormat.TextOnly, false)]
+    [InlineData(McpResponseFormat.Dual, true)]
+    [InlineData(McpResponseFormat.TextOnly, true)]
+    public async Task OnlyAdmissionHintsAreAtomic(McpResponseFormat format, bool draining)
+    {
+        const string contentionHint = "action=retry_later; outcome=not_started; retry_after_seconds=none. Retry this rejected call later.";
+        const string drainingHint = "action=reconnect; outcome=not_started; retry_after_seconds=none. Reconnect after restart and retry reads, but re-read state before retrying writes because earlier calls may have unknown outcomes.";
+        string expected = draining ? drainingHint : contentionHint;
+        string message = draining ? "Server is draining due to uncooperative timed-out tasks. This call was not accepted." : "Another tool call is still running.";
+        var limits = new McpLimits { MaxConcurrentReadOnlyCalls = 1, QueueWaitSeconds = 0, MaxAbandonedCalls = 1 };
+        var holder = new Held();
+        int starts = 0;
+        var probe = new FakeTool("sa_probe", (_, _) => { Interlocked.Increment(ref starts); return Task.FromResult("{}"); });
+        var local = new FakeTool("sa_local", (_, _) => throw new ToolException(ToolErrorCodes.ServerBusy, message, hint: expected));
+        var sink = new LogSink(new StringWriter());
+        using var executor = new ToolExecutor(limits, new ErrorMessageSanitizer([]), sink, responseFormat: format);
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry([holder.Tool("sa_holder"), probe, local]), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+
+        async Task<string> Check(string name, string? expectedHint)
+        {
+            using var response = (await McpTestSupport.CallAsync(dispatcher, name, id: 2))!;
+            JsonElement result = McpTestSupport.Result(response);
+            Assert.True(result.GetProperty("isError").GetBoolean());
+            using var content = JsonDocument.Parse(result.GetProperty("content")[0].GetProperty("text").GetString()!);
+            JsonElement error = content.RootElement;
+            Assert.Equal(ToolErrorCodes.ServerBusy, error.GetProperty("code").GetString());
+            Assert.Equal(message, error.GetProperty("message").GetString());
+            Assert.Equal(expectedHint, error.TryGetProperty("hint", out var hint) ? hint.GetString() : null);
+            Assert.Equal(format == McpResponseFormat.Dual, result.TryGetProperty("structuredContent", out var structured));
+            if (format == McpResponseFormat.Dual) Assert.Equal(error.GetRawText(), structured.GetRawText());
+            return result.GetRawText();
+        }
+
+        // A tool-local error with the very same code, message and hint is still shortened normally.
+        string full = await Check(local.Name, expected);
+        int bytes = Encoding.UTF8.GetByteCount(full);
+        int tokens = (bytes + 3) / 4;
+        string shortHint = expected[..13] + "...";
+        int shortBytes = Encoding.UTF8.GetByteCount(full.Replace(expected, shortHint, StringComparison.Ordinal));
+        limits.MaxResponseBytes = shortBytes;
+        await Check(local.Name, shortHint);
+        limits.MaxResponseBytes--;
+        await Check(local.Name, null);
+        limits.MaxResponseBytes = bytes;
+        limits.MaxResponseTokens = tokens;
+
+        Task<JsonDocument?> holding = McpTestSupport.CallAsync(dispatcher, "sa_holder", id: 1);
+        try
+        {
+            await holder.Started.WaitAsync(TimeSpan.FromSeconds(10));
+            if (draining)
+            {
+                Assert.True(executor.Cancel("1"));
+                Assert.Null(await holding.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.True(executor.IsDegradedDraining);
+            }
+
+            Assert.Equal(full, await Check(probe.Name, expected));
+            limits.MaxResponseBytes = bytes - 1;
+            await Check(probe.Name, null);
+            limits.MaxResponseBytes = bytes;
+            limits.MaxResponseTokens = tokens - 1;
+            await Check(probe.Name, null);
+            limits.MaxResponseBytes = shortBytes;
+            limits.MaxResponseTokens = tokens;
+            await Check(probe.Name, null);
+            Assert.Equal(0, Volatile.Read(ref starts));
+            output.WriteLine("format={0}, drain={1}, exact={2} B/{3} tokens, 16-char envelope={4} B, rejected starts={5}", format, draining, bytes, tokens, shortBytes, starts);
+        }
+        finally
+        {
+            holder.Release();
+            (await holding.WaitAsync(TimeSpan.FromSeconds(10)))?.Dispose();
+        }
     }
 
     [Fact]

@@ -50,7 +50,10 @@ internal static class MainWindowViewModelFactory
         IWorkspaceSerializationService? serializationService = null,
         StockAnalyzer.Core.Services.Backtest.Configuration.IBacktestColumnSettingsManager? backtestColumnSettingsManager = null,
         StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null,
-        Action<Mock<ILocalizationService>>? configureLocalization = null)
+        Action<Mock<ILocalizationService>>? configureLocalization = null,
+        Func<ChartViewModel>? chartFactory = null,
+        bool realDetachedCharts = false,
+        StockAnalyzer.Core.Models.Indicators.IIndicatorFactory? indicatorFactory = null)
     {
         dispatcher ??= new SynchronousDispatcherService();
         panelTabFactory ??= new MockPanelTabFactory();
@@ -109,16 +112,18 @@ internal static class MainWindowViewModelFactory
             localization.Object,
             coreServices.Object,
             windowManagement.Object,
-            tabManager.Object,
+            realDetachedCharts ? new DetachedTabManager(new StrongReferenceMessenger(), windowManagement.Object,
+                chartFactory ?? (() => new ChartViewModel()), dispatcher, indicatorFactory:indicatorFactory) : tabManager.Object,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<MainWindowViewModel>.Instance,
             store,
             layoutSaveScheduler ?? scheduler.Object,
             workspaceCoordinator ?? new Mock<IWorkspaceCoordinator>().Object,
             serializationService ?? new Mock<IWorkspaceSerializationService>().Object,
-            () => new ChartViewModel(),
+            chartFactory ?? (() => new ChartViewModel()),
             containerRegistry: containerRegistry,
             backtestColumnSettingsManager: backtestColumnSettingsManager,
-            dataStorageState: dataStorageState);
+            dataStorageState: dataStorageState,
+            indicatorFactory: indicatorFactory);
 
         return new MainWindowViewModelParts(vm, dialog, localization, tabManager, scheduler, tearOff, store);
     }

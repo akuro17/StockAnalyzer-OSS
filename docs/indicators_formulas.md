@@ -12251,7 +12251,7 @@ definition:
   result: The first eligible match emits 1. Emit 0 only when at least one length-eligible (and volume-eligible when RequireVolumeConfirmation is true) candidate can be evaluated but none matches. Before readiness or with no eligible candidate emit null. No bearish counterpart or Direction series.
   reset: Invalid OHLCV or overflow at an evaluated bar leaves Main null and starts a new segment at the next bar.
   display: Archived PatternRecognition histogram and single Main value when constructed directly via CoreCupHandleIndicator; absent from IndicatorFactory, Screener, UI, and MCP catalogs.
-  history: {published_history_request_bars: 0, note: 'Direct CoreCupHandleIndicator construction requires FullHistoryIndicatorInput; de-registered from IndicatorFactory, IndicatorTimeframePolicy, and ScreenerHistoryRequirements.'}
+  history: {published_history_request_bars: 0, note: 'Direct CoreCupHandleIndicator construction calculates on the supplied OHLCV candles without a completeness guarantee. With FullHistoryIndicatorInput, the window must be an exact suffix of History; calculation uses History and returns only the window slice. De-registered from IndicatorFactory, IndicatorTimeframePolicy, and ScreenerHistoryRequirements.'}
 source:
 - StockAnalyzer.Core/Models/Indicators/PatternFlags/Formations/CoreCupHandleIndicator.cs
 - StockAnalyzer.Core/Models/Indicators/PatternFlags/Formations/FormationPatternFlagSpecs.cs

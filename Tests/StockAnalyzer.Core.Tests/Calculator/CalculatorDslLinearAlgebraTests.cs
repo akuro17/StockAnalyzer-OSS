@@ -11,6 +11,53 @@ public sealed class CalculatorDslLinearAlgebraTests
 {
     private static readonly IReadOnlyDictionary<string, decimal> Empty = new Dictionary<string, decimal>(StringComparer.Ordinal);
 
+    // Every active guard family is exercised through the real batch evaluator, including aliases.
+    public static IEnumerable<object[]> GeneralShapeCases()
+    {
+        foreach (var name in new[] { "mat_transpose", "mat_qr_q", "mat_qr_r", "mat_svd_s", "mat_svd_u", "mat_svd_vt",
+                     "mat_pinv", "mat_rank", "mat_norm", "mat_cond", "mat_rcond" })
+            yield return [name, $"{name}(m,17,1)", $"{name}(m,2,2)", 17, 1, name is "mat_cond" or "mat_rcond"];
+        foreach (var name in new[] { "mat_det", "mat_inv", "mat_chol", "mat_eig_sym_vals", "mat_eig_sym_vecs",
+                     "mat_lu_l", "mat_lu_u", "mat_lu_p", "mat_eig_re", "mat_eig_im", "mat_expm" })
+            yield return [name, $"{name}(m,17)", $"{name}(m,2)", 17, 17, false];
+        yield return ["mat_mul", "mat_mul(m,17,1,m,1,1)", "mat_mul(m,2,2,m,2,2)", 17, 1, false];
+        yield return ["mat_solve", "mat_solve(m,17,v)", "mat_solve(m,2,v)", 17, 17, false];
+        yield return ["mat_lstsq", "mat_lstsq(m,17,1,v)", "mat_lstsq(m,2,2,v)", 17, 1, false];
+        foreach (var name in new[] { "mat_validate_corr", "mat_is_corr", "mat_nearest_corr", "mat_validate_cov",
+                     "mat_cov_to_corr", "port_min_var_weights" })
+            yield return [name, $"{name}(big)", $"{name}(m)", 17, 17, true];
+        foreach (var name in new[] { "mat_cov_cols", "mat_corr_cols" })
+            yield return [name, $"{name}(m,2,17)", $"{name}(m,2,2)", 2, 17, true];
+        foreach (var name in new[] { "mahalanobis", "mvnorm_logpdf" })
+            yield return [name, $"{name}(vbig,v,m)", $"{name}(v,v,m)", 17, 17, true];
+        foreach (var name in new[] { "port_variance", "port_vol", "port_mrc", "port_crc" })
+            yield return [name, $"{name}(vbig,m)", $"{name}(v,m)", 17, 17, true];
+    }
+
+    [Theory]
+    [MemberData(nameof(GeneralShapeCases))]
+    public void GeneralGuardKeepsOriginalErrorAndRunsIndependentValidControl(
+        string name, string over, string valid, int rows, int cols, bool mismatch)
+    {
+        var inputs = new Dictionary<string, IReadOnlyList<decimal>>
+        {
+            ["m"] = new decimal[] { 1, 0, 0, 1 }, ["v"] = new decimal[] { 1, 1 },
+            ["big"] = new decimal[17 * 17], ["vbig"] = new decimal[17]
+        };
+        var results = ExpressionCalculator.EvaluateBatch(Empty, inputs,
+            new[] { new ExpressionCalculator.CalculatorBatchItem("bad", "  " + over),
+                    new ExpressionCalculator.CalculatorBatchItem("good", valid) }, CalculatorLimits.Default);
+        var err = Assert.IsType<CalculatorError>(results[0].Error);
+        Assert.Equal(mismatch ? CalculatorErrorCode.DimensionMismatch : CalculatorErrorCode.DomainError, err.Code);
+        Assert.Equal(mismatch ? null : name, err.Token);
+        Assert.Equal(2, err.Position);
+        string original = mismatch ? $"Dimension mismatch in '{name}' at position 2."
+            : name == "mat_mul" ? "'mat_mul' exceeds the standard matrix axis limit of 16."
+            : $"Domain error in '{name}' at position 2.";
+        Assert.Equal(FormattableString.Invariant($"{original} requested={rows}x{cols}, elements={(long)rows * cols}, maxAxis=16, maxArrayElements=512, maxSquare=16, maxSquareElements=256"), err.Message);
+        Assert.True(results[1].IsOk, results[1].Error?.Message);
+    }
+
     // ---- Calculator Scalar Matrix Projections (det2, det3, solve2_x, solve2_y) ----
 
     [Fact]

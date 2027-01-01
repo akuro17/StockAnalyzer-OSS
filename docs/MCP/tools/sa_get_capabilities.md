@@ -28,6 +28,8 @@ Classification is derived once in the same policy used for condition, template a
 
 `includeExecutionContracts: true` adds `executionContracts` independently of `includeLimits`. Omitted, null and false leave it absent and do not resolve the new disclosure source. `includeIndicators: false` is supported. Discovery never evaluates expressions, reserves capacity, enables execution tools or registers `IDslExecutionService`. A host without the disclosure source returns `DATA_UNAVAILABLE`, not assumed defaults.
 
+For Standard general matrix limits request `{"includeExecutionContracts":true}`. Read `L=executionContracts.dsl.limits.maxArrayLength` and `A=executionContracts.dsl.limits.maxStandardMatrixDimension`. For positive Int32 rows and columns a general shape fits if both axes are at most A and their Int64 product is at most L. Derive `S=min(A,floor(sqrt(L)))` and `squareElements=(Int64)S*S`. Current Standard: L=512, A=16, S=16 and 256 square elements. These are not execution, solver or memory guarantees. Neither schema v1 nor v2 adds a field for these derived quantities.
+
 `schemaVersion` is integer 1. All described child fields are required and non-null. The DSL values come from `CalculatorLimits.Default`, the existing evaluator input caps, `DslArrayArena`, `DslLinearAlgebraMath` and `DslMonteCarloMath`; expression/variable counts come from validated `McpLimits`. No limits are widened. Toggling `ExpandedDslEnabled` changes neither this evaluator nor its limits/results. GUI `ProfileExpanded` is a separate opt-in route, not an observed GUI state here.
 
 ### Exact field types, units and scope

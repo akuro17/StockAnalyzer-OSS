@@ -5,6 +5,21 @@ using StockAnalyzer.Core.Models.Notes;
 
 namespace StockAnalyzer.Core.Services.Notes;
 
+[Flags]
+public enum NoteTraversalFlags
+{
+    None = 0,
+    DepthExceeded = 1,
+    Cycle = 2,
+    Unsupported = 4,
+}
+
+public sealed record NoteTraversalResult(IReadOnlyList<Note> Items, NoteTraversalFlags Flags)
+{
+    internal static readonly NoteTraversalResult Empty = new(Array.Empty<Note>(), NoteTraversalFlags.None);
+    internal static readonly NoteTraversalResult Unsupported = new(Array.Empty<Note>(), NoteTraversalFlags.Unsupported);
+}
+
 public enum NoteDeletionScope
 {
     ActiveOnly = 0,
