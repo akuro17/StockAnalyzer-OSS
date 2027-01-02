@@ -127,6 +127,13 @@ internal interface IDrawingsWriteTool : IUserDataWriteTool
 }
 
 /// <summary>
+/// The live chart IPC control tools offered only with <c>--enable-live-chart-control</c>.
+/// </summary>
+internal interface ILiveChartControlTool : IUserDataWriteTool
+{
+}
+
+/// <summary>
 /// Implemented by proxy/composite tools whose heavy vs. light concurrency profile depends on call arguments (for example,
 /// the delegated tool name in <c>sa_discussion_attach_analysis</c>).
 /// </summary>

@@ -6,7 +6,20 @@ on:
       - 'v*'
 
 jobs:
+  changelog:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Validate the tagged release section
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: ./.github/scripts/Test-ReleaseChangelog.ps1 -Tag $env:RELEASE_TAG -ChangelogPath ./CHANGELOG.md
+
   build:
+    needs: changelog
     permissions:
       contents: read
     strategy:

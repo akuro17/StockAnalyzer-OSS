@@ -28,6 +28,8 @@ public sealed class CalculatorIndicatorBindingCatalogTests
     public void CatalogueHasRowsWithUniqueIndicatorPrefixedNames()
     {
         IReadOnlyList<DslIndicatorBinding> rows = DslIndicatorBindingCatalog.Rows;
+        Assert.Equal("ind_", DslIndicatorBinding.FunctionPrefix);
+        Assert.True(MatchesV15Catalog(ExpressionCalculator.Functions, rows), "Expected v15: 1136 total, 264 exact bridge names, 872 native, 264 rows.");
         Assert.NotEmpty(rows);
         Assert.Equal(rows.Count, rows.Select(row => row.FunctionName).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(rows.Count, rows.Select(row => row.Type).Distinct().Count());
@@ -36,6 +38,74 @@ public sealed class CalculatorIndicatorBindingCatalogTests
             Assert.StartsWith(DslIndicatorBinding.FunctionPrefix, row.FunctionName, StringComparison.Ordinal);
             Assert.Matches("^ind_[a-z][a-z0-9_]*$", row.FunctionName);
         });
+    }
+
+    private static bool MatchesV15Catalog(IReadOnlyList<CalculatorFunctionInfo>? functions, IReadOnlyList<DslIndicatorBinding>? rows)
+    {
+        if (functions is null || rows is null)
+            return false;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var bridge = new HashSet<string>(StringComparer.Ordinal);
+        var bindingNames = new HashSet<string>(StringComparer.Ordinal);
+        int native = 0;
+        foreach (var function in functions)
+        {
+            if (function is null || string.IsNullOrWhiteSpace(function.Name) || !names.Add(function.Name))
+                return false;
+            if (function.Name.StartsWith(DslIndicatorBinding.FunctionPrefix, StringComparison.Ordinal))
+                bridge.Add(function.Name);
+            else
+                native++;
+        }
+
+        foreach (var row in rows)
+        {
+            if (row is null || string.IsNullOrWhiteSpace(row.Id) || !bindingNames.Add(row.FunctionName))
+                return false;
+        }
+
+        return (functions.Count, bridge.Count, native, rows.Count) == (1136, 264, 872, 264)
+            && checked(native + bridge.Count) == functions.Count && bridge.SetEquals(bindingNames);
+    }
+
+    [Theory]
+    [InlineData("duplicate row")]
+    [InlineData("different row name")]
+    [InlineData("wrong prefix case")]
+    [InlineData("duplicate function")]
+    [InlineData("null function")]
+    [InlineData("null row")]
+    [InlineData("blank function")]
+    [InlineData("blank row")]
+    [InlineData("null functions")]
+    [InlineData("null rows")]
+    [InlineData("empty")]
+    [InlineData("singleton")]
+    public void V15CatalogRejectsInvalidCopies(string mutation)
+    {
+        var functions = ExpressionCalculator.Functions.ToArray();
+        var rows = DslIndicatorBindingCatalog.Rows.ToArray();
+        switch (mutation)
+        {
+            case "duplicate row": rows[0] = rows[1]; break;
+            case "different row name": rows[0] = rows[0] with { Id = rows[0].Id + "_renamed" }; break;
+            case "wrong prefix case":
+                int i = Array.FindIndex(functions, f => f.Name == rows[0].FunctionName);
+                functions[i] = functions[i] with { Name = "IND_" + rows[0].Id };
+                break;
+            case "duplicate function": functions[0] = functions[1]; break;
+            case "null function": functions[0] = null!; break;
+            case "null row": rows[0] = null!; break;
+            case "blank function": functions[0] = functions[0] with { Name = " " }; break;
+            case "blank row": rows[0] = rows[0] with { Id = " " }; break;
+            case "null functions": Assert.False(MatchesV15Catalog(null, rows)); return;
+            case "null rows": Assert.False(MatchesV15Catalog(functions, null)); return;
+            case "empty": Assert.False(MatchesV15Catalog([], [])); return;
+            case "singleton": Assert.False(MatchesV15Catalog([functions[0]], [rows[0]])); return;
+            default: throw new ArgumentOutOfRangeException(nameof(mutation));
+        }
+        Assert.False(MatchesV15Catalog(functions, rows));
     }
 
     [Fact]

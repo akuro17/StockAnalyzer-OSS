@@ -4,6 +4,9 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
 using CommunityToolkit.Mvvm.Messaging;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.Tests.Services;
@@ -22,11 +25,11 @@ namespace StockAnalyzer.Avalonia.Tests.Views;
 public sealed class ChartDataCoordinatorRangeShrinkTests(ITestOutputHelper output)
 {
     private static readonly Rect Bounds = new(0, 0, 1200, 700);
-    private static readonly TimeSpan TimeoutLimit = TimeSpan.FromSeconds(15);
-    private const int ThreeYears = 720;
-    private const int SixMonths = 120;
+    internal static readonly TimeSpan TimeoutLimit = TimeSpan.FromSeconds(15);
+    internal const int ThreeYears = 720;
+    internal const int SixMonths = 120;
 
-    private static ChartViewModel CreateChart(IReadOnlyList<CandleData> history, IDispatcherService? dispatcher = null)
+    internal static ChartViewModel CreateChart(IReadOnlyList<CandleData> history, IDispatcherService? dispatcher = null)
     {
         var data = new SpyDataService((_, _, count) =>
             Task.FromResult<IReadOnlyList<CandleData>>(history.TakeLast(count).ToArray()));
@@ -398,12 +401,15 @@ public sealed class ChartDataCoordinatorRangeShrinkTests(ITestOutputHelper outpu
     }
 
     private static void AssertDailyBounds(ChartViewModel vm, ChartDataCoordinator chart, int futureDays)
+        => AssertDailyBounds(vm, chart.Viewport.VisibleStartUnit, chart.Viewport.VisibleEndUnit, futureDays);
+
+    internal static void AssertDailyBounds(ChartViewModel vm, double left, double right, int futureDays)
     {
         Assert.Equal(TimeframeType.Daily, vm.SelectedTimeFrame);
         double start = vm.Candles[0].Timestamp.AddDays(-1).Ticks;
         double end = vm.Candles[^1].Timestamp.AddDays(futureDays).Ticks;
-        Assert.InRange(chart.Viewport.VisibleStartUnit, Math.BitDecrement(start), Math.BitIncrement(start));
-        Assert.InRange(chart.Viewport.VisibleEndUnit, Math.BitDecrement(end), Math.BitIncrement(end));
+        Assert.InRange(left, Math.BitDecrement(start), Math.BitIncrement(start));
+        Assert.InRange(right, Math.BitDecrement(end), Math.BitIncrement(end));
     }
 
     [Theory]
@@ -678,5 +684,129 @@ public sealed class ChartDataCoordinatorRangeShrinkTests(ITestOutputHelper outpu
         Assert.InRange(vm.Candles.Count, 1, SixMonths);
         chart.UpdateSnapshot(vm, Bounds, true);
         Assert.Equal(start, chart.Viewport.VisibleStartUnit);
+    }
+}
+
+[Collection("MessengerSharedState")]
+public sealed class ChartControlRangeShrinkTests
+{
+    private const int ShortRange = ChartDataCoordinatorRangeShrinkTests.SixMonths;
+
+    private sealed class ObservedChart : ChartBaseControl
+    {
+        public override void Render(global::Avalonia.Media.DrawingContext context)
+        {
+            base.Render(context);
+            // Identify the completed publication in the compositor bitmap, outside the price plot.
+            if (ViewModel is { IsLoading: false } vm && vm.PublishedRange is { } source)
+                context.FillRectangle(source.Frame == TimeframeType.Monthly ? global::Avalonia.Media.Brushes.Red :
+                    source.Cap == ShortRange ? global::Avalonia.Media.Brushes.Lime :
+                    global::Avalonia.Media.Brushes.Blue, new Rect(0, 0, 4, 4));
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(ChartDataCoordinatorRangeShrinkTests.ThreeYears, false, false)]
+    [InlineData(ChartDataCoordinatorRangeShrinkTests.ThreeYears, true, false)]
+    [InlineData(240, false, false)]
+    [InlineData(ShortRange, false, true)]
+    [InlineData(ShortRange, true, true)]
+    [InlineData(ChartDataCoordinatorRangeShrinkTests.ThreeYears, true, true)]
+    public async Task ShorterRangePaintsCandlesWithoutInput(int initial, bool navigate, bool monthly)
+    {
+        var history = SpyDataService.GenerateCandles(monthly ? ChartDataCoordinatorRangeShrinkTests.ThreeYears * 6 : initial, TimeFrame.D1);
+        // The navigation case also spans real weekend gaps, starting on a Monday.
+        if (navigate)
+            history = history.Select((c, i) => c with { Timestamp = c.Timestamp.AddDays(2 * (i / 5)) }).ToArray();
+        using var vm = ChartDataCoordinatorRangeShrinkTests.CreateChart(history, new DispatcherService());
+        // A distinct opaque body color distinguishes the price layer from grid lines and labels.
+        vm.BullishColor = new(1, 300, 1, 1);
+        var chart = new ObservedChart { ViewModel = vm };
+        var window = new Window { Width = 1200, Height = 700, Content = chart };
+        try
+        {
+            window.Show();
+            var transitions = monthly
+                ? new[] { TimeframeType.Monthly, TimeframeType.Daily, TimeframeType.Monthly, TimeframeType.Daily }
+                : new[] { TimeframeType.Daily, TimeframeType.Daily };
+            for (int i = 0; i < transitions.Length; i++)
+            {
+                int cap = i == 0 || monthly ? initial : ShortRange;
+                var target = transitions[i];
+                if (i > 0 && target == TimeframeType.Daily && navigate)
+                {
+                    var center = chart.Bounds.Center;
+                    var original = vm.ExportViewport;
+                    window.MouseWheel(center, new Vector(0, 1));
+                    var zoomed = vm.ExportViewport;
+                    Assert.True(zoomed.End - zoomed.Start < original.End - original.Start);
+                    window.MouseWheel(center, new Vector(1, 0));
+                    Assert.True(vm.ExportViewport.Start < zoomed.Start);
+                }
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnChange(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+                {
+                    if (e.PropertyName == nameof(vm.IsLoading) && !vm.IsLoading) ready.TrySetResult();
+                }
+                vm.PropertyChanged += OnChange;
+                if (!monthly || i == 0)
+                    vm.SetCandleCountCommand.Execute(cap.ToString(CultureInfo.InvariantCulture));
+                if (i == 3)
+                {
+                    // Supersede both requests during debounce, ending on Daily.
+                    vm.SelectedTimeFrame = TimeframeType.Daily;
+                    vm.SelectedTimeFrame = TimeframeType.Monthly;
+                }
+                vm.SelectedTimeFrame = target;
+                await ready.Task.WaitAsync(ChartDataCoordinatorRangeShrinkTests.TimeoutLimit);
+                vm.PropertyChanged -= OnChange;
+                Assert.Equal(target, vm.PublishedRange?.Frame);
+                Assert.Equal(cap, vm.PublishedRange?.Cap);
+                using var image = await FirstPublishedFrame(window,
+                    target == TimeframeType.Monthly ? SkiaSharp.SKColors.Red :
+                    cap == ShortRange ? SkiaSharp.SKColors.Lime : SkiaSharp.SKColors.Blue);
+                if (target == TimeframeType.Monthly)
+                {
+                    Assert.InRange(vm.Candles.Count, 1, cap);
+                    continue;
+                }
+                Assert.Equal(cap, vm.Candles.Count);
+                var transform = Assert.IsType<StockAnalyzer.Avalonia.Drawing.GenericCoordinateTransform>(
+                    vm.ResolvePanelTransform(-1));
+                double x = transform.GetXFromTime(vm.Candles[^1].Timestamp);
+                Assert.InRange(x, 0, transform.ViewportWidth);
+                Assert.Equal(vm.DataRevision, vm.ExportViewport.Revision);
+                Assert.Equal(vm.Candles.Select(c => c.Timestamp),
+                    vm.ExportViewport.Snapshot.Candles.Select(c => c.Timestamp));
+                ChartDataCoordinatorRangeShrinkTests.AssertDailyBounds(vm, vm.ExportViewport.Start, vm.ExportViewport.End, 1);
+                // Check inside confirmed bodies at the new coordinates, excluding the translucent tail.
+                bool painted = vm.Candles.SkipLast(2).Any(c =>
+                {
+                    var point = transform.ChartToScreen(new(c.Timestamp, (c.Open + c.Close) / 2m));
+                    return image.GetPixel((int)(point.X + transform.ViewportX),
+                        (int)(point.Y + transform.ViewportY)) == SkiaSharp.SKColors.Magenta;
+                });
+                Assert.True(painted, $"cap={cap} X={x} W={transform.ViewportWidth}");
+            }
+        }
+        finally { window.Close(); chart.ViewModel = null; }
+    }
+
+    private static async Task<SkiaSharp.SKBitmap> FirstPublishedFrame(Window window, SkiaSharp.SKColor marker)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (elapsed.Elapsed < ChartDataCoordinatorRangeShrinkTests.TimeoutLimit)
+        {
+            await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
+                () => { }, global::Avalonia.Threading.DispatcherPriority.Background);
+            using var frame = window.CaptureRenderedFrame();
+            if (frame == null) continue;
+            using var stream = new System.IO.MemoryStream();
+            frame.Save(stream);
+            var image = SkiaSharp.SKBitmap.Decode(stream.ToArray());
+            if (image.GetPixel(1, 1) == marker) return image;
+            image.Dispose();
+        }
+        throw new TimeoutException("No frame submitted for the completed Range publication.");
     }
 }

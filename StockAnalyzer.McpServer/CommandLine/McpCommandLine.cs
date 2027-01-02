@@ -140,6 +140,7 @@ internal sealed record McpCommandLineResult(
     string? DataDir = null)
 {
     public bool EnableWatchlistWrite { get; init; }
+    public bool EnableLiveChartControl { get; init; }
     public bool AllowUnisolatedExecution { get; init; }
 }
 
@@ -165,6 +166,7 @@ internal static class McpCommandLine
     public const string EnableChartExportToken = McpToolsetProfiles.EnableChartExportToken;
     public const string EnableWatchlistWriteToken = "--enable-watchlist-write";
     public const string EnableDrawingsWriteToken = "--enable-drawings-write";
+    public const string EnableLiveChartControlToken = McpToolsetProfiles.EnableLiveChartControlToken;
     public const string DataDirToken = "--data-dir";
     public const string ToolsetToken = McpToolsetProfiles.ToolsetToken;
     public const string ResponseFormatToken = McpToolsetProfiles.ResponseFormatToken;
@@ -209,6 +211,7 @@ internal static class McpCommandLine
         bool enableChartExport = false;
         bool enableWatchlistWrite = false;
         bool enableDrawingsWrite = false;
+        bool enableLiveChartControl = false;
         bool compactDefaults = false;
         bool? progressiveDiscovery = null;
         string? toolName = null;
@@ -339,6 +342,10 @@ internal static class McpCommandLine
             {
                 enableDrawingsWrite = true;
             }
+            else if (string.Equals(token, EnableLiveChartControlToken, StringComparison.Ordinal))
+            {
+                enableLiveChartControl = true;
+            }
             else if (string.Equals(token, DataDirToken, StringComparison.Ordinal))
             {
                 if (dataDir is not null)
@@ -467,7 +474,7 @@ internal static class McpCommandLine
             enablePortfolioWrite,
             enableChartExport,
             enableDrawingsWrite,
-            dataDir) { EnableWatchlistWrite = enableWatchlistWrite, AllowUnisolatedExecution = allowUnisolatedExecution };
+            dataDir) { EnableWatchlistWrite = enableWatchlistWrite, EnableLiveChartControl = enableLiveChartControl, AllowUnisolatedExecution = allowUnisolatedExecution };
     }
 
     private static McpCommandLineResult ParseExportCharts(string[] args)

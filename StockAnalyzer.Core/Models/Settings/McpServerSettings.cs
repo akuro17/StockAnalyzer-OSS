@@ -26,6 +26,13 @@ public sealed class McpServerSettings
     public bool EnableChartExport { get; set; }
 
     /// <summary>
+    /// When true, the Avalonia GUI listens on the Live Chart IPC named pipe and StockAnalyzer.McpServer
+    /// is launched with the --enable-live-chart-control command-line flag.
+    /// Default is false.
+    /// </summary>
+    public bool EnableLiveChartControl { get; set; }
+
+    /// <summary>
     /// Comma-separated <c>--toolset</c> profile list (e.g. <c>core,screener,backtest</c>).
     /// Empty string (default) omits <c>--toolset</c> so all read-only tools are exposed.
     /// </summary>
@@ -77,6 +84,11 @@ public sealed class McpServerSettings
         if (EnableChartExport)
         {
             args.Add(McpToolsetProfiles.EnableChartExportToken);
+        }
+
+        if (EnableLiveChartControl)
+        {
+            args.Add(McpToolsetProfiles.EnableLiveChartControlToken);
         }
 
         string normalizedToolset = McpToolsetProfiles.NormalizeText(Toolset);
@@ -138,6 +150,7 @@ public sealed class McpServerSettings
         {
             EnableDiscussion = EnableDiscussion,
             EnableChartExport = EnableChartExport,
+            EnableLiveChartControl = EnableLiveChartControl,
             Toolset = Toolset,
             UseTextOnlyResponse = UseTextOnlyResponse,
             CompactDefaults = CompactDefaults,

@@ -127,6 +127,7 @@ try
         enableChartExport: commandLine.EnableChartExport,
         enableWatchlistWrite: commandLine.EnableWatchlistWrite,
         enableDrawingsWrite: commandLine.EnableDrawingsWrite,
+        enableLiveChartControl: commandLine.EnableLiveChartControl,
         toolsets: commandLine.Toolsets,
         responseFormat: commandLine.ResponseFormat,
         compactDefaults: commandLine.CompactDefaults,
@@ -223,6 +224,7 @@ static string FormatValidatedLaunchArgs(McpCommandLineResult resolved)
         writer.WriteBoolean("enableChartExport", resolved.EnableChartExport);
         writer.WriteBoolean("enableWatchlistWrite", resolved.EnableWatchlistWrite);
         writer.WriteBoolean("enableDrawingsWrite", resolved.EnableDrawingsWrite);
+        writer.WriteBoolean("enableLiveChartControl", resolved.EnableLiveChartControl);
         writer.WriteString("responseFormat", resolved.ResponseFormat == McpResponseFormat.TextOnly
             ? McpToolsetProfiles.TextOnlyResponseFormat
             : McpToolsetProfiles.DualResponseFormat);

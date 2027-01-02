@@ -171,6 +171,11 @@ internal sealed class RunRebalanceBacktestTool : IMcpTool
         {
             throw new ToolException(ToolErrorCodes.InvalidArgument, ex.Message, universeSourceParam, "Use a single-currency universe.");
         }
+        catch (RebalanceDelistingDataException ex)
+        {
+            throw new ToolException(ToolErrorCodes.DataUnavailable, "A held symbol cannot be priced for delisting liquidation.")
+            { DelistingFailure = ex };
+        }
         catch (RebalanceInsufficientDataException ex)
         {
             throw new ToolException(ToolErrorCodes.InsufficientMarketData, ex.Message, StartDateArgument, "Widen the date range or choose a different rebalance month/frequency.");

@@ -108,6 +108,29 @@ public sealed class EvaluateExpressionsToolTests
     }
 
     [Fact]
+    public async Task InputDisclosureLeavesSuccessfulAndPerExpressionErrorJsonUnchanged()
+    {
+        using var request = JsonDocument.Parse("""{"expressions":[{"name":"okResult","expression":"1"},{"name":"badResult","expression":"1/0"}]}""");
+        string actual = await new EvaluateExpressionsTool(new McpLimits()).InvokeAsync(request.RootElement, CancellationToken.None);
+        const string expected = """{"calculatorVersion":15,"arithmetic":"System.Decimal","transcendentalArithmetic":"IEEE-754 binary64 narrowed via ToDecimalOrNull (|x| \u003C 7.9e27)","variables":[],"results":[{"name":"okResult","expression":"1","status":"Ok","value":1},{"name":"badResult","expression":"1/0","status":"Error","errorCode":"DIVISION_BY_ZERO","errorPosition":1,"errorMessage":"Division by zero at position 1."}],"okCount":1,"errorCount":1}""";
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData("""{"variables":null,"arrayVariables":null}""", "variables", "Argument 'variables' must be an object.", null)]
+    [InlineData("""{"variables":{"x":null},"arrayVariables":0}""", "arrayVariables", "Argument 'arrayVariables' must be an object.", null)]
+    [InlineData("""{"variables":{"x":1e100},"arrayVariables":{"a":[null]}}""", "variables.x", "Variable 'x' must be a finite decimal number.", "Provide a finite JSON number that fits System.Decimal.")]
+    [InlineData("""{"arrayVariables":{"a":null}}""", "arrayVariables.a", "Array variable 'a' must be an array of finite decimal numbers.", null)]
+    [InlineData("""{"arrayVariables":{"a":[null]}}""", "arrayVariables.a[0]", "Element 0 of array variable 'a' must be a finite decimal number.", "Provide finite JSON numbers that fit System.Decimal.")]
+    public async Task InputDisclosurePreservesInvalidInputOrderAndMessages(string fields, string param, string message, string? hint)
+    {
+        using var request = JsonDocument.Parse(fields[..^1] + ""","expressions":[{"name":"r","expression":"1"}]}""");
+        var evaluator = new EvaluateExpressionsTool(new McpLimits());
+        var error = await Assert.ThrowsAsync<ToolException>(() => evaluator.InvokeAsync(request.RootElement, CancellationToken.None));
+        Assert.Equal((ToolErrorCodes.InvalidArgument, param, message, hint), (error.Code, error.Parameter, error.Message, error.Hint));
+    }
+
+    [Fact]
     public async Task CountsExceedingLimitsReturnLimitExceededNamingTheParameter()
     {
         var limits = new McpLimits { MaxCalculatorExpressions = 20, MaxCalculatorVariables = 50 };

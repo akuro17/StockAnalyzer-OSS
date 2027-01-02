@@ -14,10 +14,17 @@ The server never creates or upgrades the database: start the current StockAnalyz
 
 Output (counts only, never the text): `{"status": "created" | "alreadyExists", "noteId": string, "revision": string, "updatedAt": "yyyy-MM-ddTHH:mm:ss", "hashtagCount": int, "linkUrlCount": int}`.
 
+### Read-only preview
+
+Only `dryRun: true` previews. Omitted, null or false runs the ordinary command and **can write**. The write flag and normal validation/permissions still apply. Preview reads one database snapshot, does not write or reserve anything, and grants no lease: the next write validates again.
+
+The preview returns `{dryRun:true, committed:false, operation:"create", status, noteId, serverAssignedOnCommit, changedFields}` without body, timestamps or revision. The ID, when supplied, is a lowercase D-format UUID. Changed field names use ordinal order. Without a supplied ID, `noteId` is null, `serverAssignedOnCommit` is true, and no ID is generated or reserved. `Created` reports supplied non-null editable fields; `AlreadyExists` reports none.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |
 |---|---|---|---|---|
+| `dryRun` | `boolean` | No | default false; null also applies | True previews without writes. |
 | `body` | `string` | Yes | not empty or white space; at most 65,536 UTF-8 bytes (64 KiB); no U+0000, no unpaired surrogate, no `[[note-image:...]]` token | Note text, stored as given. |
 | `noteId` | `string` | No | UUID, not all zeros; default a new id | Id for the new note. |
 | `relatedTicker` | `string` | No | a symbol of the ticker list, no formula symbol; stored in canonical form | Related symbol. |

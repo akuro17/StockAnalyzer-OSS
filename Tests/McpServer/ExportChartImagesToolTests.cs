@@ -1056,6 +1056,56 @@ public sealed class ExportChartImagesToolTests : IDisposable
         Assert.Equal(0, McpTestSupport.Structured(m3).GetProperty("skipped").GetInt32());
     }
 
+    [Fact]
+    public async Task OverlayVolumeMA_MatchesRenderParity_EnforcesValidationAndIsolatesPerItemSafetyFailure()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync(enableChartExport: true);
+
+        // Validation errors
+        foreach (string badArgs in new[]
+        {
+            """{"symbols":["MSFT"],"overlayVolumeMA":null,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"includeVolume":false,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"exportIndicatorsSeparately":true,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"preset":"Sparkline","includeVolume":true,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"chartType":"Candlestick","oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"oscillators":[]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"oscillators":[{"id":"rsi","type":"RSI"}]}""",
+            """{"symbols":["MSFT"],"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","priceSource":"Close"}]}""",
+        })
+        {
+            using JsonDocument err = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", badArgs))!;
+            Assert.True(McpTestSupport.IsError(err), $"Expected error for: {badArgs}");
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(err));
+        }
+
+        // Height 250 fits when overlayVolumeMA:true (2 panels) and is refused when false (4 panels)
+        const string heightBase = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":20,"width":400,"height":250,"includeHeader":false,"exportSubdir":"volma_h","oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}]""";
+        using JsonDocument refusedH = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", heightBase + "}"))!;
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(refusedH));
+
+        using JsonDocument admittedH = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", heightBase + ",\"overlayVolumeMA\":true}"))!;
+        Assert.False(McpTestSupport.IsError(admittedH), McpTestSupport.Structured(admittedH).GetRawText());
+        Assert.Equal(1, McpTestSupport.Structured(admittedH).GetProperty("succeeded").GetInt32());
+
+        // Single-image vs batch parity (styleHash and pixel dimensions)
+        const string parityArgsExport = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":40,"lookbackBars":60,"width":800,"height":500,"style":"UserSettings","exportSubdir":"volma_parity","overlayVolumeMA":true,"overlays":[{"id":"s5","type":"SMA","parameters":{"Period":5}}],"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}]}""";
+        const string parityArgsRender = """{"symbol":"MSFT","timeFrame":"D1","barCount":40,"lookbackBars":60,"width":800,"height":500,"style":"UserSettings","overlayVolumeMA":true,"overlays":[{"id":"s5","type":"SMA","parameters":{"Period":5}}],"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}]}""";
+
+        using JsonDocument expParity = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", parityArgsExport))!;
+        using JsonDocument renParity = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", parityArgsRender))!;
+        Assert.False(McpTestSupport.IsError(expParity));
+        Assert.False(McpTestSupport.IsError(renParity));
+        Assert.Equal(
+            McpTestSupport.Structured(renParity).GetProperty("styleHash").GetString(),
+            McpTestSupport.Structured(expParity).GetProperty("styleHash").GetString());
+        byte[] exportedPng = await File.ReadAllBytesAsync(Path.Combine(_exportRoot, "volma_parity", "MSFT_D1.png"));
+        byte[] renderedPng = Convert.FromBase64String(McpTestSupport.Result(renParity).GetProperty("content")[1].GetProperty("data").GetString()!);
+        using var bmpExp = global::SkiaSharp.SKBitmap.Decode(exportedPng);
+        using var bmpRen = global::SkiaSharp.SKBitmap.Decode(renderedPng);
+        Assert.True(bmpExp.Bytes.AsSpan().SequenceEqual(bmpRen.Bytes));
+    }
+
     private sealed class RaceSkipWriteGateway : IChartExportWriteGateway
     {
         private readonly FileChartExportWriteGateway _inner;

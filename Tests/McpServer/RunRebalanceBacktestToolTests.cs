@@ -9,8 +9,13 @@ using Microsoft.Extensions.Configuration;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Backtest.Rebalance;
+using StockAnalyzer.Core.Tests.TestHelpers;
 using StockAnalyzer.McpServer;
+using StockAnalyzer.McpServer.Catalog;
+using StockAnalyzer.McpServer.Execution;
+using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Protocol;
+using StockAnalyzer.McpServer.Tools;
 using StockAnalyzer.TestSupport;
 using Xunit;
 
@@ -27,8 +32,11 @@ public sealed class RunRebalanceBacktestToolTests : IDisposable
     private readonly List<McpServerRuntime> _runtimes = new();
     private readonly string _fundDir;
 
-    public RunRebalanceBacktestToolTests()
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public RunRebalanceBacktestToolTests(Xunit.Abstractions.ITestOutputHelper output)
     {
+        _output = output;
         _fundDir = Path.Combine(_fixture.Root, "Fundamentals");
         Directory.CreateDirectory(_fundDir);
     }
@@ -66,7 +74,10 @@ public sealed class RunRebalanceBacktestToolTests : IDisposable
         Assert.Equal(path,McpTestSupport.Structured(response!).GetProperty("param").GetString());
     }
 
-    private async Task<McpMessageDispatcher> StartAsync(params (string Key, string Value)[] limitOverrides)
+    private Task<McpMessageDispatcher> StartAsync(params (string Key, string Value)[] limitOverrides)
+        => StartAsync(false, limitOverrides);
+
+    private async Task<McpMessageDispatcher> StartAsync(bool progressive, params (string Key, string Value)[] limitOverrides)
     {
         Dictionary<string, string?> values = McpTestSupport.DataTreeConfiguration(_fixture);
         foreach ((string key, string value) in limitOverrides)
@@ -75,10 +86,102 @@ public sealed class RunRebalanceBacktestToolTests : IDisposable
         }
 
         IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-        McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(new StringWriter()));
+        McpServerRuntime runtime = McpServerComposition.Create(configuration, new LogSink(new StringWriter()), progressiveDiscovery: progressive);
         _runtimes.Add(runtime);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         return runtime.Dispatcher;
+    }
+
+    [Theory]
+    [InlineData(false, 0, false)]
+    [InlineData(true, -1, false)]
+    [InlineData(false, 1000000, true)]
+    public async Task U20_UnpriceableHeldSellReturnsOnlyDataFailure_OverflowStillDistinct(bool progressive, int lastClose, bool overflow)
+    {
+        // A signed-price future can legitimately reach zero or below during upstream data admission.
+        File.WriteAllText(_fixture.TickerListPath, """["CL=F","AAPL"]""");
+        static (DateTime, decimal, decimal, decimal, decimal, long) B(int month, int day, decimal price)
+            => (new DateTime(2024, month, day), price, price, price, price, 1000L);
+        ParquetFixtureBuilder.SeedDailyOhlcvBars(_fixture.DailyDirectory, "CL=F",
+            B(6, 28, 200m), B(7, 1, 100m), B(7, 20, lastClose));
+        ParquetFixtureBuilder.SeedDailyOhlcvBars(_fixture.DailyDirectory, "AAPL",
+            B(6, 28, 50m), B(7, 1, 300m), B(7, 31, 300m), B(8, 1, 300m));
+        var dispatcher = await StartAsync(progressive);
+        string capital = overflow ? "10000000000000000000000000000" : "1000";
+        string args = $$$"""{"symbols":["cl=f","AAPL"],"rankBy":[{"price":"Close","direction":"Descending"}],"holdings":1,"frequency":"Monthly","startDate":"2024-06-01","endDate":"2024-08-01","account":{"initialCapital":{{{capital}}}},"includePolicyDetails":true}""";
+        string tool = "sa_run_rebalance_backtest";
+        using var doc = await McpTestSupport.CallAsync(dispatcher, progressive ? "sa_invoke_tool" : tool,
+            progressive ? $$$"""{"toolName":"{{{tool}}}","arguments":{{{args}}}}""" : args);
+        JsonElement payload = McpTestSupport.Structured(doc!);
+        _output.WriteLine(payload.GetRawText());
+        Assert.True(McpTestSupport.IsError(doc!), payload.GetRawText());
+        Assert.Equal(overflow ? "BACKTEST_ARITHMETIC_OVERFLOW" : "DATA_UNAVAILABLE", payload.GetProperty("code").GetString());
+        if (!overflow)
+        {
+            Assert.Equal("INVALID_DELISTING_CLOSE", payload.GetProperty("reason").GetString());
+            Assert.Equal("CL=F", payload.GetProperty("symbol").GetString());
+            Assert.Equal("2024-07-31", payload.GetProperty("evaluationDate").GetString());
+            Assert.Equal("2024-07-20", payload.GetProperty("lastStoredDate").GetString());
+        }
+        foreach (string field in new[] { "finalEquity", "report", "rebalances", "equityCurve", "fills", "resultId" })
+            Assert.False(payload.TryGetProperty(field, out _), field);
+    }
+
+    [Fact]
+    public async Task U20_MissingDateErrorEnvelopeUsesJsonNull_NotAnInventedDate()
+    {
+        // A real immutable preload cannot acquire a holding from an empty series. Inject the missing
+        // history boundary into the actual Core guard and verify its data in the real MCP serializer.
+        var eval = new DateOnly(2024, 7, 31);
+        var failure = Assert.Throws<RebalanceDelistingDataException>(() =>
+            RebalanceBacktestService.ResolveDelistingClose("HELD", eval, eval.AddDays(-10), null, null));
+        var error = new ToolException(ToolErrorCodes.DataUnavailable, failure.Message) { DelistingFailure = failure };
+        var dispatcher = await McpTestSupport.InitializedAsync([new FakeTool("sa_boundary_probe", (_, _) => throw error)]);
+        using var doc = await McpTestSupport.CallAsync(dispatcher, "sa_boundary_probe", "{}");
+        var payload = McpTestSupport.Structured(doc!);
+        _output.WriteLine(payload.GetRawText());
+        Assert.Equal("MISSING_DELISTING_CLOSE", payload.GetProperty("reason").GetString());
+        Assert.Equal("HELD", payload.GetProperty("symbol").GetString());
+        Assert.Equal("2024-07-31", payload.GetProperty("evaluationDate").GetString());
+        Assert.Equal(JsonValueKind.Null, payload.GetProperty("lastStoredDate").ValueKind);
+    }
+
+    [Theory]
+    [InlineData("CL=F")]
+    [InlineData("CL")]
+    public async Task U20_CanonicalSymbolSurvivesKnownRootMasking_FreeTextStillProtected(string root)
+    {
+        const string symbol = "CL=F";
+        var eval = new DateOnly(2024, 7, 31);
+        var failure = Assert.Throws<RebalanceDelistingDataException>(() =>
+            RebalanceBacktestService.ResolveDelistingClose(symbol, eval, eval.AddDays(-10), null, null));
+        const string text = "Cannot read CL=F or C:\\private\\bar.parquet";
+        var typed = new ToolException(ToolErrorCodes.DataUnavailable, text) { DelistingFailure = failure };
+        var ordinary = new ToolException(ToolErrorCodes.DataUnavailable, text, "symbol", text);
+        var sink = new LogSink(TextWriter.Null);
+        var sanitizer = ErrorMessageSanitizer.ForMcpDiagnostics([root]);
+        using var executor = new ToolExecutor(new McpLimits(), sanitizer, sink);
+        IMcpTool[] tools = [new FakeTool("sa_typed_probe", (_, _) => throw typed),
+            new FakeTool("sa_ordinary_probe", (_, _) => throw ordinary)];
+        var dispatcher = new McpMessageDispatcher(sink, new McpToolRegistry(tools), executor);
+        await dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        using var typedDoc = await McpTestSupport.CallAsync(dispatcher, "sa_typed_probe", "{}");
+        using var ordinaryDoc = await McpTestSupport.CallAsync(dispatcher, "sa_ordinary_probe", "{}");
+        var payload = McpTestSupport.Structured(typedDoc!);
+        var old = McpTestSupport.Structured(ordinaryDoc!);
+        string expectedText = root == symbol ? "Cannot read <path> or <path>" : "Cannot read <path>=F or <path>";
+        _output.WriteLine(payload.GetRawText());
+        _output.WriteLine(old.GetRawText());
+        Assert.Equal(expectedText, payload.GetProperty("message").GetString());
+        Assert.Equal(expectedText, old.GetProperty("message").GetString());
+        Assert.Equal(expectedText, old.GetProperty("hint").GetString());
+        Assert.Equal("DATA_UNAVAILABLE", old.GetProperty("code").GetString());
+        Assert.Equal("symbol", old.GetProperty("param").GetString());
+        Assert.Equal(new[] { "code", "message", "param", "hint" }, old.EnumerateObject().Select(x => x.Name));
+        Assert.Equal("CL=F", payload.GetProperty("symbol").GetString());
+        Assert.Equal("MISSING_DELISTING_CLOSE", payload.GetProperty("reason").GetString());
+        Assert.Equal("2024-07-31", payload.GetProperty("evaluationDate").GetString());
+        Assert.Equal(JsonValueKind.Null, payload.GetProperty("lastStoredDate").ValueKind);
     }
 
     [Fact]

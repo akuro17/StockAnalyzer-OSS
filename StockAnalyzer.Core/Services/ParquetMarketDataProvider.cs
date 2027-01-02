@@ -27,7 +27,7 @@ namespace StockAnalyzer.Core.Services;
 /// <summary>
 /// High-performance market data provider using DuckDB and Parquet files.
 /// </summary>
-public class ParquetMarketDataProvider : IMarketDataProvider
+public class ParquetMarketDataProvider : IMarketDataProvider, IMetadataTagWriter
 {
     private static readonly JsonSerializerOptions s_tickerJsonOptions = new() { WriteIndented = true };
     private readonly DuckDBConnectionManager _dbManager;
@@ -48,6 +48,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
     private readonly ConcurrentDictionary<string, (TickerMetadata Meta, DateTime Timestamp)> _metadataCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _userTags = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _metadataSemaphore = new(1, 1);
+    private readonly Dictionary<string, Task> _tagWriteTails = new(StringComparer.OrdinalIgnoreCase);
 
     // Column Constants for Metadata Parquet
     private const string ColMetadataVersion = "metadata_version";
@@ -1321,6 +1322,113 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         await SaveStrategyMetadataAsync(ticker, entryPrice, targetPrice, stopLoss, null, null, null, notes);
     }
 
+    public async Task<string?> EditTagAsync(string symbol, MetadataTagEdit edit)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        if (!TryNormalizeMetadataSymbol(symbol, out var canonical)) throw new ArgumentException("Invalid metadata symbol.", nameof(symbol));
+        Common.DataStorageGuard.ThrowIfReadOnly(_dataStorageState, nameof(EditTagAsync));
+
+        // The shared path gate excludes every metadata writer; its semaphore does not promise FIFO.
+        Task preceding;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_tagWriteTails)
+        {
+            preceding = _tagWriteTails.GetValueOrDefault(canonical, Task.CompletedTask);
+            _tagWriteTails[canonical] = done.Task;
+        }
+        try
+        {
+            await preceding.ConfigureAwait(false);
+            var path = GetCanonicalMetadataFilePath(canonical);
+            using var gate = await Common.SerializedPathGate.AcquireAsync(path).ConfigureAwait(false);
+            Common.DataStorageGuard.ThrowIfReadOnly(_dataStorageState, nameof(EditTagAsync));
+            var source = ResolveTagSource(canonical, path);
+            string? old = await ReadPhysicalTagAsync(source).ConfigureAwait(false);
+            string? next = edit.Apply(old);
+            if (!string.Equals(old ?? "", next ?? "", StringComparison.Ordinal))
+            {
+                if (source is null)
+                    await SaveMetadataToDiskUnlockedAsync(canonical, TickerMetadata.Unknown with { Tag = next }, true, checkedTagCommit: true);
+                else
+                    await WriteMetadataFileUnlockedAsync(canonical, TickerMetadata.Unknown, true, next, source,
+                        new(StringComparer.OrdinalIgnoreCase) { [ColTag] = new(next, "VARCHAR", null) }, checkedTagCommit: true);
+            }
+            // Also reconcile an obsolete cache when the physical row was already correct.
+            if (string.IsNullOrEmpty(next)) _userTags.TryRemove(canonical, out _);
+            else _userTags[canonical] = next;
+            _metadataCache.TryRemove(canonical, out _);
+            return next;
+        }
+        finally
+        {
+            lock (_tagWriteTails)
+            {
+                if (ReferenceEquals(_tagWriteTails[canonical], done.Task)) _tagWriteTails.Remove(canonical);
+                done.SetResult();
+            }
+        }
+    }
+
+    public async Task<string?> ReadStoredTagAsync(string symbol)
+    {
+        if (!TryNormalizeMetadataSymbol(symbol, out var canonical)) throw new ArgumentException("Invalid metadata symbol.", nameof(symbol));
+        var path = GetCanonicalMetadataFilePath(canonical);
+        using var gate = await Common.SerializedPathGate.AcquireAsync(path).ConfigureAwait(false);
+        return await ReadPhysicalTagAsync(ResolveTagSource(canonical, path)).ConfigureAwait(false);
+    }
+
+    private string? ResolveTagSource(string canonical, string path)
+    {
+        static bool IsFile(string candidate)
+        {
+            try
+            {
+                if ((File.GetAttributes(candidate) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    throw new IOException("Metadata is not a regular file.");
+                return true;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+        if (IsFile(path)) return path;
+        if (!canonical.Contains('-')) return null;
+        var alias = Path.Combine(_metadataPath, canonical.Replace('-', '.') + ReinforcementLearning.RlLocalParquetReader.MetadataFileSuffix);
+        return IsFile(alias) ? alias : null;
+    }
+
+    private async Task<string?> ReadPhysicalTagAsync(string? source)
+    {
+        if (source is null) return null;
+        using var guard = await _dbManager.AcquireLockAsync("ReadMetadataTag");
+        var connection = _dbManager.GetConnection();
+        using var cmd = connection.CreateCommand();
+        string path = FormatDuckDbPath(source);
+        // read_parquet can disambiguate names. Check physical top-level names before any projection.
+        cmd.CommandText = $"SELECT name, num_children FROM parquet_schema('{path}')";
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var schema = cmd.ExecuteReader())
+        {
+            if (!schema.Read()) throw new InvalidDataException("Missing metadata schema.");
+            int descendants = 0;
+            while (schema.Read())
+            {
+                if (descendants == 0)
+                {
+                    if (!columns.Add(schema.GetString(0))) throw new InvalidDataException("Ambiguous metadata column.");
+                }
+                else descendants--;
+                if (!schema.IsDBNull(1)) descendants = checked(descendants + Convert.ToInt32(schema.GetValue(1)));
+            }
+        }
+        var tag = columns.Contains(ColTag) ? $"CAST({FormatDuckDbIdentifier(ColTag)} AS VARCHAR)" : "NULL::VARCHAR";
+        cmd.CommandText = $"SELECT {tag} FROM read_parquet('{path}') LIMIT 2";
+        using var row = cmd.ExecuteReader();
+        if (!row.Read()) throw new InvalidDataException("Expected one metadata row, found none.");
+        string? value = row.IsDBNull(0) ? null : row.GetString(0);
+        if (row.Read()) throw new InvalidDataException("Expected exactly one metadata row.");
+        return value;
+    }
+
     public async Task SaveMetadataAsync(string ticker, TickerMetadata meta)
     {
         if (!TryNormalizeMetadataSymbol(ticker, out var canonical))
@@ -1350,7 +1458,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         await SaveMetadataToDiskUnlockedAsync(canonical, meta, updateTagCache: false);
     }
 
-    private async Task SaveMetadataToDiskUnlockedAsync(string canonical, TickerMetadata meta, bool updateTagCache)
+    private async Task SaveMetadataToDiskUnlockedAsync(string canonical, TickerMetadata meta, bool updateTagCache, bool checkedTagCommit = false)
     {
         string? explicitTag = meta.Tag;
         if (explicitTag == null)
@@ -1390,13 +1498,13 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             };
         }
 
-        await WriteMetadataFileUnlockedAsync(canonical, meta, updateTagCache, explicitTag, null, null);
+        await WriteMetadataFileUnlockedAsync(canonical, meta, updateTagCache, explicitTag, null, null, checkedTagCommit);
     }
 
     private readonly record struct StrategyField(object? Value, string SqlType, string? Mirror);
 
     private async Task WriteMetadataFileUnlockedAsync(string canonical, TickerMetadata meta, bool updateTagCache,
-        string? explicitTag, string? partialSource, Dictionary<string, StrategyField>? changes)
+        string? explicitTag, string? partialSource, Dictionary<string, StrategyField>? changes, bool checkedTagCommit = false)
     {
         if (!Directory.Exists(_metadataPath))
         {
@@ -1419,7 +1527,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 }
                 else
                 {
-                    var source = ResolveExistingMetadataSourcePath(canonical, finalPath);
+                    var source = checkedTagCommit ? ResolveTagSource(canonical, finalPath) : ResolveExistingMetadataSourcePath(canonical, finalPath);
+                    if (checkedTagCommit && source is not null) throw new IOException("Metadata appeared before first tag publication.");
                     await EnsureSupportedMetadataVersionForOverwriteAsync(connection, source);
                     var unknown = source is null ? Array.Empty<string>() : await ReadSourceColumnsAsync(connection, source, true);
                     command.CommandText = BuildMetadataCopySql(duckDbPath, source, unknown);
@@ -1439,7 +1548,10 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 var tempInfo = new FileInfo(tempPath);
                 if (tempInfo.Exists && tempInfo.Length > 0)
                 {
-                    if (File.Exists(finalPath))
+                    bool replace = checkedTagCommit
+                        ? string.Equals(partialSource, finalPath, Common.PathDiscovery.PathComparison)
+                        : File.Exists(finalPath);
+                    if (replace)
                     {
                         File.Replace(tempPath, finalPath, null);
                     }
@@ -1448,7 +1560,8 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                         File.Move(tempPath, finalPath);
                     }
 
-                    if (updateTagCache || !string.IsNullOrEmpty(explicitTag))
+                    if (checkedTagCommit && string.IsNullOrEmpty(explicitTag)) _userTags.TryRemove(canonical, out _);
+                    else if (updateTagCache || !string.IsNullOrEmpty(explicitTag))
                     {
                         if (explicitTag != null)
                         {
@@ -1461,7 +1574,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                     _logger.LogTrace("Saved metadata for {Ticker} to disk.", canonical);
 
                     // Post-commit cleanup only: remove superseded dot-alias file once the canonical file is safely committed.
-                    if (canonical.Contains('-'))
+                    if (canonical.Contains('-') && (!checkedTagCommit || partialSource is not null))
                     {
                         var dotAliasPath = Path.Combine(
                             _metadataPath,
@@ -1477,6 +1590,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
                 }
                 else
                 {
+                    if (checkedTagCommit) throw new IOException("Metadata output is missing or empty.");
                     _logger.LogWarning("Metadata save failed: Temporary file is missing or empty for {Ticker} at {Path}", canonical, tempPath);
                 }
             }
@@ -1484,6 +1598,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to save metadata to disk for {Ticker}", canonical);
+            if (checkedTagCommit) throw;
         }
         finally
         {
@@ -1637,7 +1752,7 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             string stored = names.Contains(key) ? Ref(key) : "NULL";
             if (field.Mirror is null)
             {
-                Compare(stored, field);
+                Compare(key == ColTag ? $"CAST({stored} AS VARCHAR)" : stored, field);
                 continue;
             }
 
@@ -1702,7 +1817,9 @@ public class ParquetMarketDataProvider : IMarketDataProvider
             }
         }
 
-        // 2. Disk Check (NEW: Primary local source)
+        // Cache misses hold the same path gate through physical read AND cache publication. A reader
+        // that started before a tag clear cannot publish its stale tag after the writer invalidates it.
+        using var readGate = await Common.SerializedPathGate.AcquireAsync(GetCanonicalMetadataFilePath(canonical));
         var diskMeta = await LoadMetadataFromDiskAsync(canonical);
         if (_userTags.TryGetValue(canonical, out var userTag) && !string.IsNullOrEmpty(userTag))
         {

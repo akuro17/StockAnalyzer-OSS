@@ -8,12 +8,14 @@ namespace StockAnalyzer.McpServer.Tools;
 internal sealed class UpdateNoteTool : INotesWriteTool
 {
     private readonly INoteExternalWriteService _writer;
+    private readonly INoteSinglePreviewService? _preview;
     private readonly SymbolResolver _symbols;
     private readonly ClientIdentity _identity;
 
-    public UpdateNoteTool(INoteExternalWriteService writer, SymbolResolver symbols, ClientIdentity identity)
+    public UpdateNoteTool(INoteExternalWriteService writer, INoteSinglePreviewService? preview, SymbolResolver symbols, ClientIdentity identity)
     {
         _writer = writer;
+        _preview = preview;
         _symbols = symbols;
         _identity = identity;
     }
@@ -39,6 +41,7 @@ internal sealed class UpdateNoteTool : INotesWriteTool
         NoteWriteToolSupport.AddNoteRevisionIdentity(ToolSchema.Object())
             .String(NoteWriteToolSupport.BodyArgument, "New note text (preserve existing [[note-image:...]] tokens)."))
         .StringArray(NoteWriteToolSupport.ClearFieldsArgument, $"Fields to clear: {string.Join(", ", NoteWriteToolSupport.ClearableFields)} (exclusive with setting).")
+        .Boolean(NoteWriteToolSupport.DryRunArgument, NoteWriteToolSupport.DryRunDescription)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -61,6 +64,12 @@ internal sealed class UpdateNoteTool : INotesWriteTool
         }
 
         var request = new NoteUpdateRequest(noteId, revision, body, ticker, catalystDate, anchorDate, timeFrame, clear);
+        if (ToolArgs.Boolean(arguments, NoteWriteToolSupport.DryRunArgument) ?? false)
+        {
+            var preview = await NoteWriteToolSupport.RequirePreview(_preview).PreviewUpdateAsync(request, cancellationToken).ConfigureAwait(false);
+            return NoteWriteToolSupport.PreviewAnswer(preview, "update", noteId);
+        }
+
         return NoteWriteToolSupport.Answer(await _writer.UpdateAsync(request, _identity.Label, cancellationToken).ConfigureAwait(false));
     }
 }

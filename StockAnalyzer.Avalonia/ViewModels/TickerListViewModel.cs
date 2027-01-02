@@ -53,6 +53,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
     private readonly IWatchlistManager _watchlistManager;
     private readonly IPortfolioManager _portfolioManager;
     private readonly IMarketDataProvider _marketDataProvider;
+    private readonly IMetadataTagWriter? _metadataTagWriter;
     private readonly IPythonService _pythonService;
     private readonly IMessenger _messenger;
     private readonly IDispatcherService _dispatcherService;
@@ -1324,7 +1325,8 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         IUserSeriesImportService? userSeriesImport = null,
         IMetadataSearchSnapshotProvider? snapshotProvider = null,
         TickerSearchEngine? searchEngine = null,
-        KnowledgeImportService? knowledgeImportService = null)
+        KnowledgeImportService? knowledgeImportService = null,
+        IMetadataTagWriter? metadataTagWriter = null)
     {
         _knowledgeImportService = knowledgeImportService;
         _snapshotProvider = snapshotProvider;
@@ -1353,6 +1355,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             _backtestSettingsCoordinator = backtestSettingsCoordinator;
             _rsRatingClosesProvider = rsRatingClosesProvider;
             _marketDataProvider = marketDataProvider;
+        _metadataTagWriter = metadataTagWriter ?? marketDataProvider as IMetadataTagWriter;
             _pythonService = pythonService;
             _messenger = messenger;
             _dispatcherService = dispatcherService;
@@ -1759,6 +1762,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         {
             item = new WatchlistItemViewModel(symbol, symbol, "", "", 0, 0, 0, 0, 0, 0);
             item.PropertyChanged += OnItemPropertyChanged;
+            item.UserTagEdit = SaveRowTagAsync;
             _viewModelCache[symbol] = item;
         }
         return item;
@@ -2099,40 +2103,13 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 if (newTags.Count > 0)
                 {
                     _logger.LogDebug("Bulk applying tags ({Tags}) to {Count} tickers", string.Join(", ", newTags), tickers.Count);
-                    foreach (var ticker in tickers)
+                    var edit = MetadataTagEdit.Add(newTags);
+                    var targets = tickers.Select(symbol => (Symbol: symbol, Row: _viewModelCache.GetValueOrDefault(symbol))).ToArray();
+                    await Task.WhenAll(targets.Select(async target =>
                     {
-                        try
-                        {
-                            var meta = await _marketDataProvider.GetMetadataAsync(ticker);
-                            var existingList = !string.IsNullOrEmpty(meta.Tag)
-                                ? ParseUniqueTags(meta.Tag)
-                                : new List<string>();
-
-                            bool modified = false;
-                            foreach (var tag in newTags)
-                            {
-                                if (!existingList.Contains(tag, StringComparer.OrdinalIgnoreCase))
-                                {
-                                    existingList.Add(tag);
-                                    modified = true;
-                                }
-                            }
-
-                            if (modified)
-                            {
-                                var updatedMeta = meta with { Tag = string.Join(", ", existingList) };
-                                await _marketDataProvider.SaveMetadataAsync(ticker, updatedMeta);
-                                if (_viewModelCache.TryGetValue(ticker, out var vmItem))
-                                {
-                                    vmItem.Tag = updatedMeta.Tag;
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogError(ex, "Failed to apply bulk tag to ticker {Symbol}", ticker);
-                        }
-                    }
+                        try { await ApplyTagEditAsync(target.Symbol, target.Row, edit); }
+                        catch (Exception ex) { _logger.LogError(ex, "Failed to apply bulk tag to ticker {Symbol}", target.Symbol); }
+                    }));
                     _ = RefreshExistingTagsAsync();
                 }
             }
@@ -2702,41 +2679,14 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
                 if (newTags.Count > 0)
                 {
-                    var meta = await _marketDataProvider.GetMetadataAsync(symbol);
-                    var existingList = !string.IsNullOrEmpty(meta.Tag)
-                        ? ParseUniqueTags(meta.Tag)
-                        : new List<string>();
-
-                    bool modified = false;
-                    foreach (var tag in newTags)
-                    {
-                        if (!existingList.Contains(tag, StringComparer.OrdinalIgnoreCase))
-                        {
-                            existingList.Add(tag);
-                            modified = true;
-                        }
-                    }
-
-                    if (modified)
-                    {
-                        var updatedMeta = meta with { Tag = string.Join(", ", existingList) };
-                        await _marketDataProvider.SaveMetadataAsync(symbol, updatedMeta);
-                        if (_viewModelCache.TryGetValue(symbol, out var vmItem))
-                        {
-                            vmItem.Tag = updatedMeta.Tag;
-                        }
-                    }
+                    _viewModelCache.TryGetValue(symbol, out var vmItem);
+                    await ApplyTagEditAsync(symbol, vmItem, MetadataTagEdit.Add(newTags));
                 }
             }
 
             // Sync metadata to _viewModelCache
             var freshMeta = await _marketDataProvider.GetMetadataAsync(symbol);
-            if (!_viewModelCache.TryGetValue(symbol, out var cachedVm))
-            {
-                cachedVm = new WatchlistItemViewModel(symbol, symbol, "", "", 0, 0, 0, 0, 0, 0);
-                cachedVm.PropertyChanged += OnItemPropertyChanged;
-                _viewModelCache[symbol] = cachedVm;
-            }
+            var cachedVm = GetOrCreateViewModelCacheItem(symbol);
             ApplyMetadataToItem(cachedVm, freshMeta);
 
             // 4. Reload tickers, refresh sidebar nodes, select target profile and refresh grid
@@ -4809,6 +4759,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
                 if (_viewModelCache.TryGetValue(key, out var item))
                 {
                     item.PropertyChanged -= OnItemPropertyChanged;
+                    item.UserTagEdit = null;
                 }
                 _viewModelCache.Remove(key);
             }
@@ -5184,10 +5135,6 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
             OnPropertyChanged(nameof(SelectAll));
             PublishActiveTickerGroup();
         }
-        else if (e.PropertyName == nameof(WatchlistItemViewModel.Tag) && sender is WatchlistItemViewModel item)
-        {
-            _ = SaveItemTagAsync(item);
-        }
     }
 
     private void PublishActiveTickerGroup()
@@ -5205,19 +5152,46 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
     }
 
-    private async Task SaveItemTagAsync(WatchlistItemViewModel item)
+    private volatile bool _tagEditsClosed;
+    internal void StopTagEdits() => _tagEditsClosed = true;
+
+    private async Task SaveRowTagAsync(WatchlistItemViewModel row, MetadataTagEdit edit)
     {
+        if (_tagEditsClosed || _isDisposed) return;
         try
         {
-            var meta = await _marketDataProvider.GetMetadataAsync(item.Symbol);
-            var updatedMeta = meta with { Tag = item.Tag };
-            await _marketDataProvider.SaveMetadataAsync(item.Symbol, updatedMeta);
-            _logger.LogInformation("Saved user-defined tag for {Symbol} successfully.", item.Symbol);
-            _ = RefreshExistingTagsAsync();
+            await ApplyTagEditAsync(row.Symbol, row, edit);
+            await RefreshExistingTagsAsync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to save user-defined tag for {Symbol}", item.Symbol);
+            _logger.LogError(ex, "Failed to edit metadata tag for {Symbol}", row.Symbol);
+        }
+    }
+
+    private async Task ApplyTagEditAsync(string symbol, WatchlistItemViewModel? row, MetadataTagEdit edit)
+    {
+        if (_tagEditsClosed || _isDisposed) return;
+        long ticket = row?.IssueTagEdit() ?? 0;
+        Task ReflectAsync(string? tag) => _dispatcherService.PostAsync(() =>
+        {
+            if (!_isDisposed && row is not null && row.IsCurrentTagEdit(ticket, symbol)) row.Tag = tag;
+            return Task.CompletedTask;
+        });
+        try
+        {
+            var writer = _metadataTagWriter ?? throw new InvalidOperationException("The metadata tag writer is unavailable.");
+            await ReflectAsync(await writer.EditTagAsync(symbol, edit));
+        }
+        catch (Exception ex)
+        {
+            if (_metadataTagWriter is not null && row is not null)
+            {
+                try { await ReflectAsync(await _metadataTagWriter.ReadStoredTagAsync(symbol)); }
+                catch (Exception readError) { _logger.LogWarning(readError, "Cannot reload the stored tag for {Symbol}", symbol); }
+            }
+            _dispatcherService.Post(() => ToastService?.ShowNotification(ex.Message));
+            throw;
         }
     }
 
@@ -5344,19 +5318,12 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         }
     }
 
-    private static List<string> ParseUniqueTags(string rawTag)
+    private static List<string> ParseUniqueTags(string rawTag) => MetadataTagEdit.ParseUniqueTags(rawTag);
+
+    internal Task ApplyBulkTagEditAsync(IReadOnlyList<WatchlistItemViewModel> rows, MetadataTagEdit edit)
     {
-        var list = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (ReadOnlySpan<char> token in new TagTokenEnumerator(rawTag.AsSpan()))
-        {
-            string trimmed = token.ToString();
-            if (seen.Add(trimmed))
-            {
-                list.Add(trimmed);
-            }
-        }
-        return list;
+        var targets = rows.Select(row => (Symbol: row.Symbol, Row: row)).ToArray();
+        return Task.WhenAll(targets.Select(target => ApplyTagEditAsync(target.Symbol, target.Row, edit)));
     }
 
     private async Task ExecuteBulkAddTagsAsync(List<WatchlistItemViewModel> selectedItems, string tags)
@@ -5370,34 +5337,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         try
         {
-            foreach (var item in selectedItems)
-            {
-                var meta = await _marketDataProvider.GetMetadataAsync(item.Symbol);
-                var existingList = !string.IsNullOrEmpty(meta.Tag)
-                    ? ParseUniqueTags(meta.Tag)
-                    : new List<string>();
-
-                bool modified = false;
-                foreach (var tag in inputTags)
-                {
-                    if (!existingList.Contains(tag, StringComparer.OrdinalIgnoreCase))
-                    {
-                        existingList.Add(tag);
-                        modified = true;
-                    }
-                }
-
-                if (modified)
-                {
-                    var newTagStr = string.Join(", ", existingList);
-                    var updatedMeta = meta with { Tag = newTagStr };
-                    await _marketDataProvider.SaveMetadataAsync(item.Symbol, updatedMeta);
-                    _dispatcherService.Post(static state =>
-                    {
-                        state.item.Tag = state.newTagStr;
-                    }, (item, newTagStr));
-                }
-            }
+            await ApplyBulkTagEditAsync(selectedItems, MetadataTagEdit.Add(inputTags));
 
             _logger.LogInformation("Successfully added tags to {Count} tickers.", selectedItems.Count);
             await RefreshExistingTagsAsync();
@@ -5424,35 +5364,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
 
         try
         {
-            foreach (var item in selectedItems)
-            {
-                var meta = await _marketDataProvider.GetMetadataAsync(item.Symbol);
-                if (string.IsNullOrEmpty(meta.Tag)) continue;
-
-                var existingList = ParseUniqueTags(meta.Tag);
-
-                bool modified = false;
-                foreach (var tag in inputTags)
-                {
-                    var found = existingList.FirstOrDefault(t => t.Equals(tag, StringComparison.OrdinalIgnoreCase));
-                    if (found != null)
-                    {
-                        existingList.Remove(found);
-                        modified = true;
-                    }
-                }
-
-                if (modified)
-                {
-                    var newTagStr = existingList.Count > 0 ? string.Join(", ", existingList) : null;
-                    var updatedMeta = meta with { Tag = newTagStr };
-                    await _marketDataProvider.SaveMetadataAsync(item.Symbol, updatedMeta);
-                    _dispatcherService.Post(static state =>
-                    {
-                        state.item.Tag = state.newTagStr;
-                    }, (item, newTagStr));
-                }
-            }
+            await ApplyBulkTagEditAsync(selectedItems, MetadataTagEdit.Remove(inputTags));
 
             _logger.LogInformation("Successfully deleted tags from {Count} tickers.", selectedItems.Count);
             await RefreshExistingTagsAsync();
@@ -6037,6 +5949,7 @@ public partial class TickerListViewModel : ViewModelBase, IRecipient<TickerSelec
         foreach (var item in _viewModelCache.Values)
         {
             item.PropertyChanged -= OnItemPropertyChanged;
+            item.UserTagEdit = null;
         }
         _viewModelCache.Clear();
 

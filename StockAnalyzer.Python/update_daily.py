@@ -113,21 +113,29 @@ def check_ohlc_invariants(row):
     prices = (open_, high, low, close)
     if any(p is None or (isinstance(p, float) and not math.isfinite(p)) for p in prices) or volume is None:
         return [("NonPositivePrice", f"Non-finite or missing OHLCV (O={open_}, H={high}, L={low}, C={close}, V={volume})")]
+    return known_ohlc_invariants(row)
+
+
+def known_ohlc_invariants(row):
+    """Same invariant order, testing only comparisons whose finite operands are available."""
+    open_, high, low, close = (row[c] for c in PRICE_COLUMNS)
+    volume = row["volume"]
     violations = []
-    if high < low:
+    if high is not None and low is not None and high < low:
         violations.append(("HighBelowLow", f"High {high:g} < Low {low:g}"))
-    if high < open_:
+    if high is not None and open_ is not None and high < open_:
         violations.append(("HighBelowOpen", f"High {high:g} < Open {open_:g}"))
-    if high < close:
+    if high is not None and close is not None and high < close:
         violations.append(("HighBelowClose", f"Close {close:g} > High {high:g}"))
-    if low > open_:
+    if low is not None and open_ is not None and low > open_:
         violations.append(("LowAboveOpen", f"Low {low:g} > Open {open_:g}"))
-    if low > close:
+    if low is not None and close is not None and low > close:
         violations.append(("LowAboveClose", f"Close {close:g} < Low {low:g}"))
-    if volume < 0:
+    if volume is not None and volume < 0:
         violations.append(("NegativeVolume", f"Volume {volume} < 0"))
-    if open_ <= 0 or high <= 0 or low <= 0 or close <= 0:
-        violations.append(("NonPositivePrice", f"Non-positive price (O={open_:g}, H={high:g}, L={low:g}, C={close:g})"))
+    if any(p is not None and p <= 0 for p in (open_, high, low, close)):
+        violations.append(("NonPositivePrice", ("Non-positive price in known fields" if any(p is None for p in (open_, high, low, close))
+                                                 else f"Non-positive price (O={open_:g}, H={high:g}, L={low:g}, C={close:g})")))
     return violations
 
 
@@ -361,6 +369,13 @@ def fetch_vendor_frame(provider, symbol, start_ts, delay=None):
     return frame
 
 
+def admit_split_resync_candidate(symbol, df_pd, oldest):
+    """Pure existing split admission: cut the stored span and retain the last row per date."""
+    frame = normalize_vendor_frame(symbol, df_pd).filter(pl.col("date") >= oldest).unique(subset=["date"], keep="last").sort("date")
+    admit_vendor_frame(symbol, frame)
+    return frame
+
+
 def fetch_split_resync_frame(provider, symbol, existing_df, delay=None):
     """Whole history cut at the OLDEST stored date, or None (a warning is logged) when the stored file must stay as it is.
 
@@ -378,8 +393,7 @@ def fetch_split_resync_frame(provider, symbol, existing_df, delay=None):
     if df_pd is None or df_pd.empty:
         logging.warning(f"{symbol}: Split resync failed (no data returned); stored file left unchanged")
         return None
-    frame = normalize_vendor_frame(symbol, df_pd).filter(pl.col("date") >= oldest).unique(subset=["date"], keep="last").sort("date")
-    admit_vendor_frame(symbol, frame)
+    frame = admit_split_resync_candidate(symbol, df_pd, oldest)
     if frame.is_empty() or frame.select(pl.col("date").min()).item() > oldest:
         logging.warning(f"{symbol}: Split resync skipped: provider history starts later than stored history")
         return None

@@ -22,6 +22,9 @@ public enum RenderReason
     /// <summary>Viewport (Zoom, Scroll) has changed. Redraw only.</summary>
     ViewportChanged = 1 << 3,
 
+    /// <summary>Read-only overlay snapshot (e.g., AI drawing live overlay) has changed. Redraw only.</summary>
+    OverlayChanged = 1 << 4,
+
     /// <summary>Forced redraw (e.g., Resize, Window focus). Redraw only.</summary>
     ForceRedraw = 1 << 7
 }

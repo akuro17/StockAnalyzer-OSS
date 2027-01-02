@@ -14,12 +14,14 @@ internal sealed class CreateNoteTool : INotesWriteTool
         "and do not bring back a deleted note under a new one. Use a new UUID only for a new note. sa_get_note answers only for a note that is not deleted.";
 
     private readonly INoteExternalWriteService _writer;
+    private readonly INoteSinglePreviewService? _preview;
     private readonly SymbolResolver _symbols;
     private readonly ClientIdentity _identity;
 
-    public CreateNoteTool(INoteExternalWriteService writer, SymbolResolver symbols, ClientIdentity identity)
+    public CreateNoteTool(INoteExternalWriteService writer, INoteSinglePreviewService? preview, SymbolResolver symbols, ClientIdentity identity)
     {
         _writer = writer;
+        _preview = preview;
         _symbols = symbols;
         _identity = identity;
     }
@@ -44,6 +46,7 @@ internal sealed class CreateNoteTool : INotesWriteTool
         ToolSchema.Object()
             .String(NoteWriteToolSupport.BodyArgument, "Note text (#tag becomes hashtag).", required: true)
             .String(NoteWriteToolSupport.NoteIdArgument, "Caller UUID for idempotent retry (alreadyExists)."))
+        .Boolean(NoteWriteToolSupport.DryRunArgument, NoteWriteToolSupport.DryRunDescription)
         .Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
@@ -62,6 +65,12 @@ internal sealed class CreateNoteTool : INotesWriteTool
         string? ticker = await NoteWriteToolSupport.RelatedTickerAsync(arguments, _symbols, cancellationToken).ConfigureAwait(false);
 
         var request = new NoteCreateRequest(noteId, body, ticker, catalystDate, anchorDate, timeFrame);
+        if (ToolArgs.Boolean(arguments, NoteWriteToolSupport.DryRunArgument) ?? false)
+        {
+            var preview = await NoteWriteToolSupport.RequirePreview(_preview).PreviewCreateAsync(request, cancellationToken).ConfigureAwait(false);
+            return NoteWriteToolSupport.PreviewAnswer(preview, "create", noteId, UsedIdMessage, UsedIdHint);
+        }
+
         var result = await _writer.CreateAsync(request, _identity.Label, cancellationToken).ConfigureAwait(false);
         return NoteWriteToolSupport.Answer(result, UsedIdMessage, UsedIdHint);
     }

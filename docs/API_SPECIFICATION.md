@@ -9782,7 +9782,7 @@ definition:
     preconditions: 'Both entries first null-check the request, ScalarVariables and Expressions. EvaluateBatch then rejects nonempty SymbolBindings with InvalidOperationException before checking cancellation and resolving limits. EvaluateBatchAsync checks cancellation and resolves limits before optionally loading chronological OHLCV arrays via IDataService; bindings require that service.'
     working_memory_admission:
       condition: 'Only when the effective mode is ProfileExpanded and an IResourceBudgetCoordinator is injected. StandardContract or no coordinator takes no shared lease; calculator limits still apply.'
-      estimate: 'E is the estimated working set in bytes: MaxArenaElements times sizeof(decimal), plus MaxArrayLength times sizeof(double) times the existing LargeMatrixScratchBufferFactor (3). Binding loads and array materialization precede reservation; it is not a pre-load or whole-process memory guard.'
+      estimate: 'E is a pre-execution admission estimate in bytes after binding materialization: 16L * MaxArenaElements + 8L * MaxArrayLength * 3L. The existing LargeMatrixScratchBufferFactor (3L) allows the equivalent of three max-length double buffers, with no measured derivation or guarantee of three concurrent rentals. Actual rented lengths, bucket rounding, retained pool capacity, prior binding loads and materialized arrays are not measured by E. This is not a peak-memory bound, a measurement of process memory usage, guaranteed free memory or a pre-load memory guard.'
       sync: 'EvaluateBatch calls TryAcquire on the caller thread. If E cannot fit, it immediately throws InvalidOperationException without entering the async queue, whether E exceeds the ceiling or current reservations leave too little capacity.'
       async: 'EvaluateBatchAsync awaits AcquireAsync before dispatching calculation to a background worker. With the built-in ResourceBudgetCoordinator, E above the current ceiling fails at admission with ResourceBudgetExceededException (EstimatedBytes and BudgetBytes), not a wait. An admissible positive request queues if capacity is insufficient or the async queue is nonempty; the queue honors the supplied cancellation token. There is no built-in queue timeout.'
       capacity: 'For positive E with active reserved bytes R and current ceiling C, admission requires R <= C and E <= C - R; equality is allowed. This residual check avoids overflow. The default coordinator ceiling is CeilingFor(B) = max(1, (long)(B * 0.80)), using binary64 multiplication and byte truncation for working-memory budget B; an explicit positive ceiling overrides it.'
@@ -10465,4 +10465,39 @@ verification:
 - 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionBrokerTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionH03ContractTests.cs'
 - 'Tests/StockAnalyzer.Core.Tests/Services/HistoryCorrectionCutoverAndIntegrationTests.cs'
+```
+
+## 54. Live Chart IPC Bridge & Read-Only AI Drawing Overlay API
+
+```yaml
+id: api_specification_0249
+kind: api
+scope: 'StockAnalyzer.Core (LiveChartIpc, Models), StockAnalyzer.Avalonia (Services/LiveChartIpc, Drawing), StockAnalyzer.McpServer'
+source:
+- 'StockAnalyzer.Core/LiveChartIpc/LiveChartIpcLimits.cs'
+- 'StockAnalyzer.Core/LiveChartIpc/LiveChartIpcPipeKey.cs'
+- 'StockAnalyzer.Core/LiveChartIpc/LiveChartIpcContracts.cs'
+- 'StockAnalyzer.Core/LiveChartIpc/LiveChartIpcWire.cs'
+- 'StockAnalyzer.Core/LiveChartIpc/LiveChartIpcPipeHost.cs'
+- 'StockAnalyzer.Core/LiveChartIpc/LiveChartIpcPipeClient.cs'
+- 'StockAnalyzer.Core/LiveChartIpc/ILiveChartCommandHandler.cs'
+- 'StockAnalyzer.Core/Models/RenderReason.cs'
+- 'StockAnalyzer.Avalonia/Services/LiveChartIpc/LiveChartCommandHandler.cs'
+- 'StockAnalyzer.Avalonia/Services/LiveChartIpc/LiveChartIpcHostService.cs'
+- 'StockAnalyzer.Avalonia/Drawing/AiDrawingOverlayStore.cs'
+- 'StockAnalyzer.Avalonia/Drawing/AiDrawingOverlayRenderer.cs'
+definition:
+  transport:
+    pipe_key: '`LiveChartIpcPipeKey` derives one per-instance NamedPipe name from `(DiscussionSharingKey.Hash8(Normalize(user)), Hash8(dataRoot))`; Windows enforces `FirstPipeInstance`, POSIX uses `.lock`.'
+    wire_codec: '`LiveChartIpcWire` enforces single-pass strict UTF-8 JSON framing (`MaxLineBytes` 1 MiB, rejects root arrays, duplicate keys, unknown schema versions, and malformed frames).'
+    host_lifecycle: '`LiveChartIpcPipeHost` tracks active `ServeAsync` execution and drains it before disposing `_stop`, avoiding `ObjectDisposedException` on shutdown.'
+  activation_and_guards:
+    double_opt_in: 'Requires CLI `--enable-live-chart-control` (`McpToolsetProfiles.EnableLiveChartControlToken`) and GUI `McpServer.EnableLiveChartControl` (default `false`). Absent pipe returns `APP_NOT_RUNNING` with dual hint; `LIVE_CONTROL_DISABLED` is reserved for transient shutdown.'
+    fail_closed_guards: '`LiveChartCommandHandler` rejects mutations on `ADOPTION_IN_PROGRESS`, `CONFLICT_UNSAVED_CHANGES`, `EDIT_IN_PROGRESS`, `SYNC_LOCKED_TAB`, and `!ChartTypeCapabilitiesRegistry.Get(effectiveChartType).SupportsIndicators` (catching `ReverseWatch`), reports `AUTO_SAVE_LOCKED` warning when `AutoSaveLock != None`, and captures live indicators without calling `Clone()`.'
+    overlay_isolation: '`AiDrawingOverlayStore` publishes immutable `AiOverlaySceneSnapshot` via `Volatile.Write` outside `ChartObjectManager` (triggering `RenderReason.OverlayChanged` via static dispatcher post); `AiDrawingOverlayRenderer` suppresses drawing during `SameAxisComparison != null` and normalizes canonical trailing `"Object"` suffixes.'
+verification:
+- 'Tests/StockAnalyzer.Core.Tests/LiveChartIpc/LiveChartIpcTransportTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Services/LiveChartIpc/LiveChartCommandHandlerTests.cs'
+- 'Tests/StockAnalyzer.Avalonia.Tests/Drawing/AiDrawingOverlayStoreTests.cs'
+- 'Tests/McpServer/LiveChartToolsTests.cs'
 ```

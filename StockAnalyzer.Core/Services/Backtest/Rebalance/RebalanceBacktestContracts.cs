@@ -146,6 +146,27 @@ public sealed record RebalanceBacktestResult(
     ImmutableArray<EquityCurvePoint> EquityCurve,
     IReadOnlyList<string> Warnings);
 
+/// <summary>An already held symbol has no usable terminal close for its required liquidation.</summary>
+public sealed class RebalanceDelistingDataException : InvalidOperationException
+{
+    internal const string Missing = "MISSING_DELISTING_CLOSE";
+    internal const string Invalid = "INVALID_DELISTING_CLOSE";
+
+    internal RebalanceDelistingDataException(string reason, string symbol, DateOnly evaluationDate, DateOnly? lastStoredDate)
+        : base(reason)
+    {
+        Reason = reason;
+        Symbol = symbol;
+        EvaluationDate = evaluationDate;
+        LastStoredDate = lastStoredDate;
+    }
+
+    public string Reason { get; }
+    public string Symbol { get; }
+    public DateOnly EvaluationDate { get; }
+    public DateOnly? LastStoredDate { get; }
+}
+
 public sealed class RebalancePolicyEvidenceLimitException : InvalidOperationException
 {
     public RebalancePolicyEvidenceLimitException() : base("Complete policy evidence exceeds the output budget.") { }

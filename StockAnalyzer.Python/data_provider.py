@@ -770,6 +770,10 @@ class StockDataProvider:
         if vendor_write and final_provider_error:
             return incomplete("ProviderOutcomeUncertain")
 
+        return self.clean_mapped_daily(symbol, self.map_daily_columns(df_raw), vendor_write=vendor_write)
+
+    @staticmethod
+    def map_daily_columns(df_raw):
         # Handle MultiIndex columns in recent yfinance
         if isinstance(df_raw.columns, pd.MultiIndex):
             df_raw.columns = df_raw.columns.droplevel(1)
@@ -780,6 +784,10 @@ class StockDataProvider:
         # Lowercase columns for consistency
         df_raw.columns = [PROVIDER_COLUMN_RENAMES.get(str(c).lower(), str(c).lower()) for c in df_raw.columns]
 
+        return df_raw
+
+    @staticmethod
+    def clean_mapped_daily(symbol, df_raw, *, vendor_write=False):
         # Extract required columns
         available_cols = [c for c in BASE_COLUMNS if c in df_raw.columns]
         
@@ -838,7 +846,7 @@ class StockDataProvider:
         if vendor_write:
             # This branch started with actual rows; only an explicitly empty upstream response can be Empty.
             if df.empty:
-                return incomplete("AllRowsRemovedDuringNormalization")
+                return DailyVendorFetchResult(DailyVendorFetchStatus.INCOMPLETE, reason="AllRowsRemovedDuringNormalization")
             return DailyVendorFetchResult(DailyVendorFetchStatus.COMPLETE, df)
         return df
 

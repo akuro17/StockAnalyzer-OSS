@@ -39,6 +39,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
     // Group A: Launch options & Server controls
     [ObservableProperty] private bool _enableDiscussion;
     [ObservableProperty] private bool _enableChartExport;
+    [ObservableProperty] private bool _enableLiveChartControl;
     [ObservableProperty] private bool _useTextOnlyResponse;
     [ObservableProperty] private bool _compactDefaults;
     [ObservableProperty] private bool _progressiveDiscovery = true;
@@ -186,6 +187,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
             var current = BuildSettings();
             return current.EnableDiscussion != _snapshot.EnableDiscussion
                 || current.EnableChartExport != _snapshot.EnableChartExport
+                || current.EnableLiveChartControl != _snapshot.EnableLiveChartControl
                 || current.UseTextOnlyResponse != _snapshot.UseTextOnlyResponse
                 || current.CompactDefaults != _snapshot.CompactDefaults
                 || current.ProgressiveDiscovery != _snapshot.ProgressiveDiscovery
@@ -295,6 +297,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
         {
             EnableDiscussion = s.EnableDiscussion;
             EnableChartExport = s.EnableChartExport;
+            EnableLiveChartControl = s.EnableLiveChartControl;
             UseTextOnlyResponse = s.UseTextOnlyResponse;
             CompactDefaults = s.CompactDefaults;
             ProgressiveDiscovery = s.ProgressiveDiscovery;
@@ -347,6 +350,7 @@ public partial class McpServerSettingsViewModel : ViewModelBase, ISettingsPageVi
         {
             EnableDiscussion = EnableDiscussion,
             EnableChartExport = EnableChartExport,
+            EnableLiveChartControl = EnableLiveChartControl,
             UseTextOnlyResponse = UseTextOnlyResponse,
             CompactDefaults = CompactDefaults,
             ProgressiveDiscovery = ProgressiveDiscovery,

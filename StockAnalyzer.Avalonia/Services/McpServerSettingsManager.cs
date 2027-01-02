@@ -78,6 +78,7 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
                     {
                         EnableDiscussion = dto.McpServer?.EnableDiscussion ?? false,
                         EnableChartExport = dto.McpServer?.EnableChartExport ?? false,
+                        EnableLiveChartControl = dto.McpServer?.EnableLiveChartControl ?? false,
                         Toolset = McpToolsetProfiles.NormalizeText(dto.McpServer?.Toolset),
                         UseTextOnlyResponse = dto.McpServer?.UseTextOnlyResponse ?? false,
                         CompactDefaults = dto.McpServer?.CompactDefaults ?? false,
@@ -112,6 +113,7 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
                 {
                     EnableDiscussion = settings.EnableDiscussion,
                     EnableChartExport = settings.EnableChartExport,
+                    EnableLiveChartControl = settings.EnableLiveChartControl,
                     Toolset = McpToolsetProfiles.NormalizeText(settings.Toolset),
                     UseTextOnlyResponse = settings.UseTextOnlyResponse,
                     CompactDefaults = settings.CompactDefaults,
@@ -217,6 +219,9 @@ public class McpServerSettingsManager : IMcpServerSettingsManager
 
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool EnableChartExport { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool EnableLiveChartControl { get; set; }
 
         public string? Toolset { get; set; }
         public bool UseTextOnlyResponse { get; set; }

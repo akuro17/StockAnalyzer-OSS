@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Services;
+using StockAnalyzer.Core.Services.Backtest.Rebalance;
 using StockAnalyzer.McpServer.Catalog;
 using StockAnalyzer.McpServer.Limits;
 using StockAnalyzer.McpServer.Tools;
@@ -184,6 +185,7 @@ internal sealed class ToolExecutor : IDisposable
             writer.WriteBoolean("chartExport", _catalogStatus.ChartExportEnabled);
             writer.WriteBoolean("watchlistWrite", _catalogStatus.WatchlistWriteEnabled);
             writer.WriteBoolean("drawingsWrite", _catalogStatus.DrawingsWriteEnabled);
+            writer.WriteBoolean("liveChartControl", _catalogStatus.LiveChartControlEnabled);
             writer.WriteEndObject();
             writer.WriteBoolean("reconnectRequiredForDisabledFeatures", true);
             writer.WriteEndObject();
@@ -430,7 +432,7 @@ internal sealed class ToolExecutor : IDisposable
         return path == error.Parameter
             ? error
             : new ToolException(error.Code, error.Message, path, error.Hint, portfolioFailure: error.PortfolioFailure)
-                { ChartBatchEvidence = error.ChartBatchEvidence };
+                { ChartBatchEvidence = error.ChartBatchEvidence, DelistingFailure = error.DelistingFailure };
     }
 
     /// <summary>
@@ -1109,6 +1111,17 @@ internal sealed class ToolExecutor : IDisposable
             }
             // An extremely small budget cannot promise delivery of replay data; keep the existing bounded error.
         }
+        if (error.DelistingFailure is { } delisting)
+        {
+            string envelope = BuildErrorEnvelope(error.Code, _sanitizer.Sanitize(error.Message), error.Parameter, null,
+                responseFormat, delisting: delisting);
+            if (FitsResponseLimits(Encoding.UTF8.GetByteCount(envelope), maxResponseTokens))
+            {
+                outcome.Value = error.Code;
+                return envelope;
+            }
+            error = new ToolException(ToolErrorCodes.LimitExceeded, "Delisting failure details exceed the response budget.");
+        }
         if (error.PortfolioFailure is { } failure)
         {
             string candidate = BuildErrorEnvelope(error.Code, _sanitizer.Sanitize(error.Message),
@@ -1263,7 +1276,8 @@ internal sealed class ToolExecutor : IDisposable
     }
 
     private string BuildErrorEnvelope(string code, string message, string? param, string? hint, McpResponseFormat responseFormat,
-        PortfolioFailureDetail? failure = null, ChartExportBatchResult? chartEvidence = null, bool truncateChartEvidence = false)
+        PortfolioFailureDetail? failure = null, ChartExportBatchResult? chartEvidence = null, bool truncateChartEvidence = false,
+        RebalanceDelistingDataException? delisting = null)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -1281,6 +1295,14 @@ internal sealed class ToolExecutor : IDisposable
                 writer.WriteString("hint", hint);
             }
 
+            if (delisting is not null)
+            {
+                writer.WriteString("reason", delisting.Reason);
+                // The typed symbol is a validated, canonical holding key, not diagnostic text.
+                writer.WriteString("symbol", delisting.Symbol);
+                writer.WriteString("evaluationDate", ToolJson.FormatDate(delisting.EvaluationDate));
+                writer.WriteString("lastStoredDate", delisting.LastStoredDate is { } last ? ToolJson.FormatDate(last) : null);
+            }
             if (chartEvidence is not null) ExportChartImagesTool.WriteErrorEvidence(writer, chartEvidence, truncateChartEvidence);
 
             if (failure is { } detail)

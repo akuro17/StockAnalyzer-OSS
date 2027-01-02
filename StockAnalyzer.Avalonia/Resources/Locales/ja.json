@@ -484,6 +484,8 @@
   "McpServer_Desc_EnableDiscussion": "McpServer 起動時に --enable-discussion 引数を付与し、エージェント間議論ハブ（9ツール）を有効化します。オフの場合は読み取り専用ツールのみ登録されます。",
   "McpServer_Field_EnableChartExport": "チャート画像バッチ出力 (--enable-chart-export)",
   "McpServer_Desc_EnableChartExport": "McpServer 起動時に --enable-chart-export 引数を付与し、Data/Exports/Charts 配下へ PNG 画像とマニフェストを書き出す sa_export_chart_images を有効化します。",
+  "McpServer_Field_EnableLiveChartControl": "ライブチャート制御 (--enable-live-chart-control)",
+  "McpServer_Desc_EnableLiveChartControl": "有効にすると同一ユーザー限定のライブチャート IPC パイプで待機し、McpServer 起動時に --enable-live-chart-control を付与して MCP からのチャート確認・操作を許可します。",
   "McpServer_Field_UseTextOnlyResponse": "テキスト専用応答 (--response-format text-only)",
   "McpServer_Desc_UseTextOnlyResponse": "有効にすると tools/list の outputSchema と tools/call の structuredContent を省略し、JSON ペイロードのトークン消費を約半減します。",
   "McpServer_Field_CompactDefaults": "コンパクト出力既定 (--compact-defaults)",

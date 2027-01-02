@@ -276,6 +276,11 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                 {
                     try
                     {
+                        Services?.GetService<Services.LiveChartIpc.LiveChartIpcHostService>()?.Stop();
+                    }
+                    catch { }
+                    try
+                    {
                         Services?.GetService<Services.IMcpServerProcessService>()?.StopServer();
                     }
                     catch { }
@@ -319,6 +324,20 @@ public partial class App : Application, IDisposable, IThemeVariantDispatcher
                 _ = tickersSettingsManager.LoadAsync();
                 var predictionSettingsManager = Services.GetRequiredService<IPredictionSettingsManager>();
                 _ = predictionSettingsManager.LoadAsync();
+                var mcpServerSettingsManager = Services.GetRequiredService<IMcpServerSettingsManager>();
+                var liveChartIpcHostService = Services.GetRequiredService<Services.LiveChartIpc.LiveChartIpcHostService>();
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await mcpServerSettingsManager.LoadAsync().ConfigureAwait(false);
+                        liveChartIpcHostService.EnsureSynchronized();
+                    }
+                    catch
+                    {
+                        // Best-effort IPC startup; must never crash or block GUI launch.
+                    }
+                });
 
                 desktop.MainWindow = new MainWindow
                 {

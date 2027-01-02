@@ -28,7 +28,7 @@ public sealed class McpToolDocumentParityTests
         bool enableNotesWrite = false,
         bool enablePortfolioWrite = false,
         bool enableChartExport = false,
-        bool enableDrawingsWrite = false, bool enableWatchlistWrite = false)
+        bool enableDrawingsWrite = false, bool enableWatchlistWrite = false, bool enableLiveChartControl = false)
     {
         string emptyRoot = Path.Combine(Path.GetTempPath(), "sa_tool_names_" + Guid.NewGuid().ToString("N"));
         using var runtime = McpServerComposition.Create(
@@ -39,7 +39,8 @@ public sealed class McpToolDocumentParityTests
             enableNotesWrite: enableNotesWrite,
             enablePortfolioWrite: enablePortfolioWrite,
             enableChartExport: enableChartExport,
-            enableDrawingsWrite: enableDrawingsWrite, enableWatchlistWrite: enableWatchlistWrite);
+            enableDrawingsWrite: enableDrawingsWrite, enableWatchlistWrite: enableWatchlistWrite,
+            enableLiveChartControl: enableLiveChartControl);
         await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
         string json = await runtime.Dispatcher.DispatchAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", CancellationToken.None);
         using JsonDocument document = JsonDocument.Parse(json);
@@ -59,7 +60,7 @@ public sealed class McpToolDocumentParityTests
             enableNotesWrite: true,
             enablePortfolioWrite: true,
             enableChartExport: true,
-            enableDrawingsWrite: true, enableWatchlistWrite: true);
+            enableDrawingsWrite: true, enableWatchlistWrite: true, enableLiveChartControl: true);
 
         Assert.Equal(documented.Count, documented.Distinct(StringComparer.Ordinal).Count());
         Assert.Empty(listed.Except(documented, StringComparer.Ordinal));
@@ -219,6 +220,7 @@ public sealed class McpToolDocumentParityTests
             enableNotesWrite: launch.EnableNotesWrite, enablePortfolioWrite: launch.EnablePortfolioWrite,
             enableChartExport: launch.EnableChartExport, enableDrawingsWrite: launch.EnableDrawingsWrite,
             enableWatchlistWrite: launch.EnableWatchlistWrite,
+            enableLiveChartControl: launch.EnableLiveChartControl,
             toolsets: launch.Toolsets, progressiveDiscovery: launch.ProgressiveDiscovery,
             notesDirectory: Path.Combine(emptyRoot, "Notes"),
             portfoliosDirectory: Path.Combine(emptyRoot, "Portfolios"),
@@ -524,6 +526,7 @@ public sealed class McpToolDocumentParityTests
             ["chart export"] = McpToolsetCatalog.ChartExportProfile,
             ["isolated AI drawings"] = McpToolsetCatalog.DrawingsWriteProfile,
             ["watchlists"] = McpToolsetCatalog.WatchlistWriteProfile,
+            ["live chart control"] = McpToolsetCatalog.LiveChartControlProfile,
         };
         const string optInPrefix = "- **Then opt in:** ";
         string optIn = Assert.Single(section.Where(line => line.StartsWith(optInPrefix, StringComparison.Ordinal)));

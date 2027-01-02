@@ -146,7 +146,7 @@ public static class AiChartImageRenderer
             || request.PriceScale != PriceScaleType.Linear || request.IncludeVolume
             || request.LayoutOptions is { Normalization: not ChartNormalizationMode.None }
             || request.LayoutOptions?.Baseline is { Mode: not AiChartBaselineMode.Off }
-            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 } || request.VolumeLines is { Count: > 0 }
             || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
             throw new NotSupportedException("The raw Percent binding supports only the isolated main UserSettings typed Line.");
         ChartPresentationContract presentation = ChartPresentationContract.Resolve(typed.Metadata.EffectiveParameters, options);
@@ -1217,6 +1217,17 @@ public static class AiChartImageRenderer
         IReadOnlyList<AiChartMarker> markers = request.Markers ?? Array.Empty<AiChartMarker>();
         IReadOnlyList<AiChartDrawing> drawings = request.Drawings ?? Array.Empty<AiChartDrawing>();
 
+        if (request.VolumeLines is { Count: > 0 }
+            && !AiChartVolumeLinePolicy.TryValidateRendererCompatibility(
+                request.LayoutOptions?.SeriesType ?? AiChartPrimarySeriesType.Candlestick,
+                request.LayoutOptions?.Preset,
+                request.TypedSeries?.Metadata.EffectiveParameters.ChartType,
+                hasNativeVolume: false,
+                out string? volumeLineError))
+        {
+            throw new ArgumentException(volumeLineError, nameof(request));
+        }
+
         if (request.TypedSeries is { } typed)
         {
             if (profile.IsAiRecognitionV1)
@@ -1224,7 +1235,7 @@ public static class AiChartImageRenderer
 
             ResolvedChartRenderSpec spec = typed.Metadata.EffectiveParameters;
             AiChartLayoutOptions options = request.LayoutOptions ?? new();
-            if ((!ChartTypeCapabilitiesRegistry.Get(spec.ChartType).SupportsIndicators && (overlays.Count > 0 || oscillators.Count > 0))
+            if ((!ChartTypeCapabilitiesRegistry.Get(spec.ChartType).SupportsIndicators && (overlays.Count > 0 || oscillators.Count > 0 || request.VolumeLines is { Count: > 0 }))
                 || (!ChartTypeRenderContract.AllowsVolume(spec.ChartType) && request.IncludeVolume)
                 || (spec.AxisKind != ChartRenderAxisKind.Time && (markers.Count > 0 || drawings.Count > 0))
                 || (options.Preset == AiChartPreset.Sparkline && !ChartTypeRenderContract.UsesCloseStyle(spec.ChartType))
@@ -1285,7 +1296,7 @@ public static class AiChartImageRenderer
             || options.Preset is not null || options.IsCompact(request.WidthPx, request.HeightPx)
             || options.Normalization != ChartNormalizationMode.None
             || options.Baseline is { Mode: not AiChartBaselineMode.Off }
-            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 } || request.VolumeLines is { Count: > 0 }
             || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
             throw NativeIndicatorGeometryRenderer.Refuse("Unconnected chart or panel combination.");
 
@@ -1314,7 +1325,7 @@ public static class AiChartImageRenderer
             || options.Preset is not null || options.IsCompact(request.WidthPx, request.HeightPx)
             || options.Normalization != ChartNormalizationMode.None
             || options.Baseline is { Mode: not AiChartBaselineMode.Off }
-            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 }
+            || request.Overlays is { Count: > 0 } || request.Oscillators is { Count: > 0 } || request.VolumeLines is { Count: > 0 }
             || request.Markers is { Count: > 0 } || request.Drawings is { Count: > 0 })
             throw NativeIndicatorGeometryRenderer.Refuse("Unconnected chart or Granville signal panel combination.");
 
@@ -1463,6 +1474,7 @@ public static class AiChartImageRenderer
         AiChartPlotTransform? volumeTransform = volumePanel is { } vp
             ? new AiChartPlotTransform(layout.PlotLeftPx, vp.TopPx, layout.PlotWidthPx, vp.HeightPx, volumeMin, volumeMax, candles.Count)
             : null;
+        IReadOnlyList<AiChartStyledLine> volumeLines = ResolveVolumeLines(profile.SeriesAssigner, request.VolumeLines);
 
         int firstOscillatorPanel = request.IncludeVolume ? 2 : 1;
         var oscillatorPanels = new List<OscillatorPanel>(oscillators.Count);
@@ -1511,6 +1523,7 @@ public static class AiChartImageRenderer
         if (volumeTransform is not null && volumePanel is { } volume)
         {
             DrawVolume(canvas, fill, palette, candles, volumeTransform, volume, bars, bodyWidth);
+            DrawVolumeLines(canvas, volume, volumeTransform, volumeMax, volumeLines, bars, useSubpixel: false);
         }
 
         for (int i = 0; i < overlays.Count; i++)
@@ -1573,7 +1586,7 @@ public static class AiChartImageRenderer
             DrawLines(canvas, panel.Rect, panel.Transform, panel.Lines, bars, useSubpixel: false);
         }
 
-        List<AiChartLegendEntry> legend = BuildLegendEntries(overlayLines, oscillatorPanels);
+        List<AiChartLegendEntry> legend = BuildLegendEntries(overlayLines, oscillatorPanels, volumeLines);
         int legendDrawn = DrawLegend(canvas, palette, profile.TextPolicy, layout, legend);
         DrawAxisLabels(canvas, palette, profile.TextPolicy, layout, priceTransform, volumePanel, volumeMax, oscillatorPanels, bars, dateIndices, standaloneKind: null);
 
@@ -2062,6 +2075,11 @@ public static class AiChartImageRenderer
             throw new ArgumentException("The logarithmic price bounds cannot be converted for the price labels.", nameof(presentation), error);
         }
 
+        if (nativeVolume.HasValue && request.VolumeLines is { Count: > 0 })
+        {
+            throw new ArgumentException("VolumeLines cannot be combined with native volume geometry.", nameof(request));
+        }
+
         AiChartPanelRect? volumePanel = request.IncludeVolume ? layout.Panels[1] : null;
         (decimal volumeMin, decimal volumeMax) = nativeVolume is { } configuredVolume
             ? (configuredVolume.Min, configuredVolume.Max)
@@ -2069,6 +2087,7 @@ public static class AiChartImageRenderer
         AiChartPlotTransform? volumeTransform = volumePanel is { } vp
             ? new AiChartPlotTransform(layout.PlotLeftPx, vp.TopPx, layout.PlotWidthPx, vp.HeightPx, volumeMin, volumeMax, candles.Count)
             : null;
+        IReadOnlyList<AiChartStyledLine> volumeLines = ResolveVolumeLines(profile.SeriesAssigner, request.VolumeLines);
 
         int firstOscillatorPanel = request.IncludeVolume ? 2 : 1;
         var oscillatorPanels = new List<OscillatorPanel>(oscillators.Count);
@@ -2138,7 +2157,10 @@ public static class AiChartImageRenderer
             if (nativeVolume is { } native)
                 NativeIndicatorGeometryRenderer.DrawVolume(canvas, candles, volumeTransform, volume, native, cancellationToken);
             else
+            {
                 DrawVolume(canvas, fill, palette, candles, volumeTransform, volume, bars, bodyWidth);
+                DrawVolumeLines(canvas, volume, volumeTransform, volumeMax, volumeLines, bars, useSubpixel);
+            }
         }
 
         for (int i = 0; i < overlays.Count; i++)
@@ -2241,7 +2263,7 @@ public static class AiChartImageRenderer
             DrawLines(canvas, panel.Rect, panel.Transform, panel.Lines, bars, useSubpixel);
         }
 
-        List<AiChartLegendEntry> legend = BuildLegendEntries(overlayLines, oscillatorPanels);
+        List<AiChartLegendEntry> legend = BuildLegendEntries(overlayLines, oscillatorPanels, volumeLines);
         int legendDrawn = layout.IncludeLegend
             ? DrawLegend(canvas, palette, profile.TextPolicy, layout, legend)
             : 0;
@@ -2919,9 +2941,11 @@ public static class AiChartImageRenderer
 
     private static List<AiChartLegendEntry> BuildLegendEntries(
         IReadOnlyList<AiChartStyledLine> overlayLines,
-        IReadOnlyList<OscillatorPanel> oscillatorPanels)
+        IReadOnlyList<OscillatorPanel> oscillatorPanels,
+        IReadOnlyList<AiChartStyledLine>? volumeLines = null)
     {
-        int totalLegendCount = overlayLines.Count;
+        int volumeLegendCount = volumeLines?.Count ?? 0;
+        int totalLegendCount = overlayLines.Count + volumeLegendCount;
         for (int i = 0; i < oscillatorPanels.Count; i++)
         {
             totalLegendCount += oscillatorPanels[i].Lines.Count;
@@ -2932,6 +2956,15 @@ public static class AiChartImageRenderer
         {
             AiChartStyledLine line = overlayLines[i];
             legend.Add(new AiChartLegendEntry(line.Label, line.ColorHex, line.LineStyle, line.WidthPx, line.Shape));
+        }
+
+        if (volumeLines is not null)
+        {
+            for (int i = 0; i < volumeLines.Count; i++)
+            {
+                AiChartStyledLine line = volumeLines[i];
+                legend.Add(new AiChartLegendEntry(line.Label, line.ColorHex, line.LineStyle, line.WidthPx, line.Shape));
+            }
         }
 
         for (int i = 0; i < oscillatorPanels.Count; i++)
@@ -2987,6 +3020,19 @@ public static class AiChartImageRenderer
         {
             throw new ArgumentException($"The image size {request.WidthPx}x{request.HeightPx} does not hold {barCount} bars with these panels; check AiChartLayout.CheckSize first.", nameof(request));
         }
+
+        if (request.VolumeLines is { Count: > 0 }
+            && !AiChartVolumeLinePolicy.TryValidateRendererCompatibility(
+                layoutOptions?.SeriesType ?? AiChartPrimarySeriesType.Candlestick,
+                layoutOptions?.Preset,
+                request.TypedSeries?.Metadata.EffectiveParameters.ChartType,
+                hasNativeVolume: false,
+                out string? volumeLineModeError))
+        {
+            throw new ArgumentException(volumeLineModeError, nameof(request));
+        }
+
+        AiChartVolumeLinePolicy.ValidateVolumeLines(request.VolumeLines, request.IncludeVolume, oscillators.Count, barCount);
 
         ValidateHorizontalLines(
             request.HorizontalLines,
@@ -3358,67 +3404,360 @@ public static class AiChartImageRenderer
 
         for (int l = 0; l < lines.Count; l++)
         {
-            AiChartStyledLine line = lines[l];
-            SKColor lineColor = AiChartImageStyle.Color(line.ColorHex);
-            if (line.Shape == AiChartLineShape.Dots)
-            {
-                DrawDots(canvas, dotPaint, transform, line, lineColor, bars, useSubpixel);
-                continue;
-            }
-
-            strokePaint.Color = lineColor;
-            strokePaint.StrokeWidth = line.WidthPx;
-            strokePaint.StrokeCap = line.LineStyle == AiChartLineStyle.Solid ? SKStrokeCap.Round : SKStrokeCap.Butt;
-            dotPaint.Color = lineColor;
-
-            using SKPathEffect? effect = DashEffect(line.LineStyle);
-            strokePaint.PathEffect = effect;
-            try
-            {
-                path.Rewind();
-                int runLength = 0;
-                SKPoint single = default;
-                for (int i = 0; i <= line.Values.Count; i++)
-                {
-                    decimal? value = i < line.Values.Count ? line.Values[i] : null;
-                    if (value is null)
-                    {
-                        if (runLength == 1)
-                        {
-                            canvas.DrawCircle(single, line.WidthPx / 2f, dotPaint);
-                        }
-
-                        runLength = 0;
-                        continue;
-                    }
-
-                    var point = useSubpixel
-                        ? new SKPoint(transform.SubpixelXPx(i), transform.SubpixelYPx(value.Value))
-                        : new SKPoint(
-                            AiChartPlotTransform.PixelOf(bars[i].XPx) + AiChartImageStyle.PixelCentreOffsetPx,
-                            AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(value.Value))) + AiChartImageStyle.PixelCentreOffsetPx);
-                    if (runLength == 0)
-                    {
-                        path.MoveTo(point);
-                        single = point;
-                    }
-                    else
-                    {
-                        path.LineTo(point);
-                    }
-
-                    runLength++;
-                }
-
-                canvas.DrawPath(path, strokePaint);
-            }
-            finally
-            {
-                strokePaint.PathEffect = null;
-            }
+            DrawUnclippedLineCore(canvas, transform, strokePaint, dotPaint, path, lines[l], bars, useSubpixel);
         }
 
         canvas.Restore();
+    }
+
+    private static void DrawUnclippedLineCore(
+        SKCanvas canvas,
+        AiChartPlotTransform transform,
+        SKPaint strokePaint,
+        SKPaint dotPaint,
+        SKPath path,
+        AiChartStyledLine line,
+        IReadOnlyList<AiChartBarPosition> bars,
+        bool useSubpixel)
+    {
+        SKColor lineColor = AiChartImageStyle.Color(line.ColorHex);
+        if (line.Shape == AiChartLineShape.Dots)
+        {
+            DrawDots(canvas, dotPaint, transform, line, lineColor, bars, useSubpixel);
+            return;
+        }
+
+        strokePaint.Color = lineColor;
+        strokePaint.StrokeWidth = line.WidthPx;
+        strokePaint.StrokeCap = line.LineStyle == AiChartLineStyle.Solid ? SKStrokeCap.Round : SKStrokeCap.Butt;
+        dotPaint.Color = lineColor;
+
+        using SKPathEffect? effect = DashEffect(line.LineStyle);
+        strokePaint.PathEffect = effect;
+        try
+        {
+            path.Rewind();
+            int runLength = 0;
+            SKPoint single = default;
+            for (int i = 0; i <= line.Values.Count; i++)
+            {
+                decimal? value = i < line.Values.Count ? line.Values[i] : null;
+                if (value is null)
+                {
+                    if (runLength == 1)
+                    {
+                        canvas.DrawCircle(single, line.WidthPx / 2f, dotPaint);
+                    }
+
+                    runLength = 0;
+                    continue;
+                }
+
+                var point = useSubpixel
+                    ? new SKPoint(transform.SubpixelXPx(i), transform.SubpixelYPx(value.Value))
+                    : new SKPoint(
+                        AiChartPlotTransform.PixelOf(bars[i].XPx) + AiChartImageStyle.PixelCentreOffsetPx,
+                        AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(value.Value))) + AiChartImageStyle.PixelCentreOffsetPx);
+                if (runLength == 0)
+                {
+                    path.MoveTo(point);
+                    single = point;
+                }
+                else
+                {
+                    path.LineTo(point);
+                }
+
+                runLength++;
+            }
+
+            canvas.DrawPath(path, strokePaint);
+        }
+        finally
+        {
+            strokePaint.PathEffect = null;
+        }
+    }
+
+    private static IReadOnlyList<AiChartStyledLine> ResolveVolumeLines(
+        ISeriesStyleAssigner assigner,
+        IReadOnlyList<AiChartOscillator>? volumeLines)
+    {
+        if (volumeLines is null || volumeLines.Count == 0)
+        {
+            return Array.Empty<AiChartStyledLine>();
+        }
+
+        if (assigner is AiRecognitionSeriesStyleAssigner aiAssigner)
+        {
+            return aiAssigner.AssignVolumeLines(volumeLines);
+        }
+
+        if (assigner is UserSettingsSeriesStyleAssigner userAssigner)
+        {
+            return userAssigner.AssignVolumeLines(volumeLines);
+        }
+
+        var lines = new List<AiChartStyledLine>(volumeLines.Count);
+        for (int i = 0; i < volumeLines.Count; i++)
+        {
+            IReadOnlyList<AiChartStyledLine> single = assigner.AssignOscillator(volumeLines[i]);
+            AiChartLineStyle pattern = AiChartImageStyle.LinePatterns[i % AiChartImageStyle.LinePatterns.Count];
+            for (int s = 0; s < single.Count; s++)
+            {
+                lines.Add(single[s] with { LineStyle = pattern });
+            }
+        }
+
+        return lines;
+    }
+
+    private static void DrawVolumeLines(
+        SKCanvas canvas,
+        AiChartPanelRect panel,
+        AiChartPlotTransform transform,
+        decimal volumeMax,
+        IReadOnlyList<AiChartStyledLine> lines,
+        IReadOnlyList<AiChartBarPosition> bars,
+        bool useSubpixel)
+    {
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        canvas.Save();
+        canvas.ClipRect(new SKRect(transform.PlotLeftPx, panel.TopPx, transform.PlotLeftPx + transform.PlotWidthPx, panel.BottomPx));
+
+        using var strokePaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = true,
+            StrokeJoin = SKStrokeJoin.Round,
+        };
+        using var dotPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Fill,
+            IsAntialias = true,
+        };
+        using var path = new SKPath();
+
+        try
+        {
+            for (int l = 0; l < lines.Count; l++)
+            {
+                AiChartStyledLine line = lines[l];
+                bool hasAbove = false;
+                for (int i = 0; i < line.Values.Count; i++)
+                {
+                    if (line.Values[i] is { } v && v > volumeMax)
+                    {
+                        hasAbove = true;
+                        break;
+                    }
+                }
+
+                if (!hasAbove)
+                {
+                    DrawUnclippedLineCore(canvas, transform, strokePaint, dotPaint, path, line, bars, useSubpixel);
+                    continue;
+                }
+
+                DrawClippedVolumeLineCore(canvas, transform, volumeMax, strokePaint, dotPaint, path, line, bars, useSubpixel);
+            }
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    /// <summary>
+    /// Volume-only clipping helper that discards geometry strictly above <paramref name="volumeMax"/> before projecting
+    /// coordinates and retains the inside portion of crossing segments to the exact value-axis intersection.
+    /// </summary>
+    private static void DrawClippedVolumeLineCore(
+        SKCanvas canvas,
+        AiChartPlotTransform transform,
+        decimal volumeMax,
+        SKPaint strokePaint,
+        SKPaint dotPaint,
+        SKPath path,
+        AiChartStyledLine line,
+        IReadOnlyList<AiChartBarPosition> bars,
+        bool useSubpixel)
+    {
+        static float PointX(int index, AiChartPlotTransform transform, IReadOnlyList<AiChartBarPosition> bars, bool useSubpixel)
+            => useSubpixel
+                ? transform.SubpixelXPx(index)
+                : AiChartPlotTransform.PixelOf(bars[index].XPx) + AiChartImageStyle.PixelCentreOffsetPx;
+
+        static float PointY(decimal value, AiChartPlotTransform transform, bool useSubpixel)
+            => useSubpixel
+                ? transform.SubpixelYPx(value)
+                : AiChartPlotTransform.PixelOf(AiChartPlotTransform.Snap(transform.YPx(value))) + AiChartImageStyle.PixelCentreOffsetPx;
+
+        float yAxisMax = PointY(volumeMax, transform, useSubpixel);
+        SKColor lineColor = AiChartImageStyle.Color(line.ColorHex);
+        strokePaint.Color = lineColor;
+        strokePaint.StrokeWidth = line.WidthPx;
+        strokePaint.StrokeCap = line.LineStyle == AiChartLineStyle.Solid ? SKStrokeCap.Round : SKStrokeCap.Butt;
+        dotPaint.Color = lineColor;
+
+        path.Rewind();
+        using SKPathEffect? effect = DashEffect(line.LineStyle);
+        strokePaint.PathEffect = effect;
+
+        try
+        {
+            bool pathHasGeometry = false;
+            IReadOnlyList<decimal?> values = line.Values;
+            int idx = 0;
+            while (idx < values.Count)
+            {
+                while (idx < values.Count && values[idx] is null)
+                {
+                    idx++;
+                }
+
+                if (idx >= values.Count)
+                {
+                    break;
+                }
+
+                int runStart = idx;
+                while (idx < values.Count && values[idx] is not null)
+                {
+                    idx++;
+                }
+
+                int runEnd = idx;
+                if (runEnd - runStart == 1)
+                {
+                    decimal v = values[runStart]!.Value;
+                    if (v <= volumeMax)
+                    {
+                        canvas.DrawCircle(
+                            new SKPoint(PointX(runStart, transform, bars, useSubpixel), PointY(v, transform, useSubpixel)),
+                            line.WidthPx / 2f,
+                            dotPaint);
+                    }
+
+                    continue;
+                }
+
+                bool runOpen = false;
+                bool prevConnected = false;
+                for (int i = runStart; i < runEnd - 1; i++)
+                {
+                    decimal v0 = values[i]!.Value;
+                    decimal v1 = values[i + 1]!.Value;
+                    bool in0 = v0 <= volumeMax;
+                    bool in1 = v1 <= volumeMax;
+
+                    if (!in0 && !in1)
+                    {
+                        runOpen = false;
+                        prevConnected = false;
+                        continue;
+                    }
+
+                    if (in0 && in1)
+                    {
+                        var p0 = new SKPoint(PointX(i, transform, bars, useSubpixel), PointY(v0, transform, useSubpixel));
+                        var p1 = new SKPoint(PointX(i + 1, transform, bars, useSubpixel), PointY(v1, transform, useSubpixel));
+                        if (!runOpen)
+                        {
+                            path.MoveTo(p0);
+                            runOpen = true;
+                        }
+
+                        path.LineTo(p1);
+                        pathHasGeometry = true;
+                        prevConnected = true;
+                        continue;
+                    }
+
+                    if (in0)
+                    {
+                        if (v0 == volumeMax)
+                        {
+                            if (!prevConnected)
+                            {
+                                canvas.DrawCircle(
+                                    new SKPoint(PointX(i, transform, bars, useSubpixel), yAxisMax),
+                                    line.WidthPx / 2f,
+                                    dotPaint);
+                            }
+
+                            runOpen = false;
+                            prevConnected = false;
+                            continue;
+                        }
+
+                        if (BaselineCrossingMath.TryComputeCrossingT(v0, v1, volumeMax, out decimal tOut))
+                        {
+                            float x0 = PointX(i, transform, bars, useSubpixel);
+                            float x1 = PointX(i + 1, transform, bars, useSubpixel);
+                            float xc = x0 + ((x1 - x0) * (float)tOut);
+                            if (!runOpen)
+                            {
+                                path.MoveTo(new SKPoint(x0, PointY(v0, transform, useSubpixel)));
+                            }
+
+                            path.LineTo(new SKPoint(xc, yAxisMax));
+                            pathHasGeometry = true;
+                        }
+
+                        runOpen = false;
+                        prevConnected = false;
+                        continue;
+                    }
+
+                    if (v1 == volumeMax)
+                    {
+                        runOpen = false;
+                        prevConnected = false;
+                        continue;
+                    }
+
+                    if (BaselineCrossingMath.TryComputeCrossingT(v0, v1, volumeMax, out decimal tIn))
+                    {
+                        float x0 = PointX(i, transform, bars, useSubpixel);
+                        float x1 = PointX(i + 1, transform, bars, useSubpixel);
+                        float xc = x0 + ((x1 - x0) * (float)tIn);
+                        path.MoveTo(new SKPoint(xc, yAxisMax));
+                        path.LineTo(new SKPoint(x1, PointY(v1, transform, useSubpixel)));
+                        pathHasGeometry = true;
+                        runOpen = true;
+                        prevConnected = true;
+                    }
+                    else
+                    {
+                        runOpen = false;
+                        prevConnected = false;
+                    }
+                }
+
+                decimal lastVal = values[runEnd - 1]!.Value;
+                if (lastVal == volumeMax && !prevConnected)
+                {
+                    canvas.DrawCircle(
+                        new SKPoint(PointX(runEnd - 1, transform, bars, useSubpixel), yAxisMax),
+                        line.WidthPx / 2f,
+                        dotPaint);
+                }
+            }
+
+            if (pathHasGeometry)
+            {
+                canvas.DrawPath(path, strokePaint);
+            }
+        }
+        finally
+        {
+            strokePaint.PathEffect = null;
+        }
     }
 
     /// <summary>One filled circle of the style dot radius at the value of every bar that has one.</summary>

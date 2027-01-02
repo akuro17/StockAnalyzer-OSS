@@ -162,6 +162,11 @@ public sealed partial class DslExecutionService : IDslExecutionService, IDslEffe
         return GetActiveLimits();
     }
 
+    // Pre-execution admission estimate after binding materialization, not a peak-memory bound.
+    // The factor allows the equivalent of three max-length double buffers; it is not a measured
+    // derivation or a guarantee of three concurrent rentals. Actual rented lengths, bucket
+    // rounding, retained pool capacity, binding loads and materialized arrays are not measured
+    // here; this is neither actual process memory usage nor guaranteed free memory.
     private const long LargeMatrixScratchBufferFactor = 3L;
 
     private static long EstimateWorkingMemoryBytes(CalculatorLimits limits)

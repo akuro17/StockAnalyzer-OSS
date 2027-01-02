@@ -118,6 +118,92 @@ public sealed class NoteToolsTests : IDisposable
     private static string[] Bodies(JsonDocument response)
         => McpTestSupport.Structured(response).GetProperty("notes").EnumerateArray().Select(n => n.GetProperty("body").GetString()!).ToArray();
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleWritePreview_ThreeToolsMatchCommitInBothDiscoveryModes(bool progressive)
+    {
+        await AddAsync("fixture", 1);
+        var values = McpTestSupport.DataTreeConfiguration(_fixture);
+        using var runtime = McpServerComposition.Create(new ConfigurationBuilder().AddInMemoryCollection(values).Build(),
+            new LogSink(TextWriter.Null), enableNotesWrite: true, progressiveDiscovery: progressive, notesDirectory: _notesRoot);
+        await runtime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        async Task<JsonElement> Run(string tool, object args, string? error = null)
+        {
+            string name = progressive ? "sa_invoke_action" : tool;
+            string json = progressive ? JsonSerializer.Serialize(new { toolName = tool, arguments = args }) : JsonSerializer.Serialize(args);
+            using var response = await CallAsync(runtime.Dispatcher, name, json);
+            var value = McpTestSupport.Structured(response).Clone();
+            Assert.Equal(error is not null, McpTestSupport.IsError(response));
+            if (error is not null) Assert.Equal(error, value.GetProperty("code").GetString());
+            return value;
+        }
+        void Project(JsonElement value, string op, string status, Guid? id, params string[] fields)
+        {
+            Assert.Equal(new[] { "dryRun", "committed", "operation", "status", "noteId", "serverAssignedOnCommit", "changedFields" },
+                value.EnumerateObject().Select(p => p.Name));
+            Assert.True(value.GetProperty("dryRun").GetBoolean());
+            Assert.False(value.GetProperty("committed").GetBoolean());
+            Assert.Equal(op, value.GetProperty("operation").GetString());
+            Assert.Equal(status, value.GetProperty("status").GetString());
+            Assert.Equal(id?.ToString("D"), value.GetProperty("noteId").GetString());
+            Assert.Equal(id is null, value.GetProperty("serverAssignedOnCommit").GetBoolean());
+            Assert.Equal(fields, value.GetProperty("changedFields").EnumerateArray().Select(v => v.GetString()));
+        }
+
+        Project(await Run("sa_create_note", new { body = "new", dryRun = true }), "create", "Created", null, "body");
+        foreach (var invalid in new object[] { "true", 1, Array.Empty<int>(), new { value = true } })
+        foreach (string op in new[] { "create", "update", "delete" })
+        {
+            var args = new Dictionary<string, object?> { ["noteId"] = Guid.NewGuid(), ["dryRun"] = invalid };
+            if (op != "delete") args["body"] = "never";
+            if (op != "create") args["expectedRevision"] = "stale";
+            var failure = await Run($"sa_{op}_note", args, "INVALID_ARGUMENT");
+            Assert.EndsWith("dryRun", failure.GetProperty("param").GetString());
+        }
+
+        foreach (string flag in new[] { "absent", "null", "false" })
+        {
+            var id = Guid.NewGuid();
+            var args = new Dictionary<string,object?> { ["noteId"] = id, ["body"] = "one" };
+            if (flag != "absent") args["dryRun"] = flag == "false" ? false : null;
+            var preview = new Dictionary<string,object?>(args) { ["dryRun"] = true };
+            Project(await Run("sa_create_note", preview), "create", "Created", id, "body");
+            var created = await Run("sa_create_note", args);
+            Assert.Equal("created", created.GetProperty("status").GetString());
+            Project(await Run("sa_create_note", preview), "create", "AlreadyExists", id);
+            async Task SameRejection(string operation, Dictionary<string,object?> bad, string code)
+            {
+                var expected = await Run(operation, bad, code);
+                var simulated = await Run(operation, new Dictionary<string,object?>(bad) { ["dryRun"] = true }, code);
+                Assert.Equal(expected.GetRawText(), simulated.GetRawText());
+            }
+            var badUpdate = new Dictionary<string,object?>
+            {
+                ["noteId"] = id, ["expectedRevision"] = "stale", ["body"] = $"new [[note-image:{Guid.NewGuid():D}]]"
+            };
+            await SameRejection("sa_update_note", badUpdate, "INVALID_ARGUMENT"); // Image validation before stale revision.
+            await SameRejection("sa_create_note", new() { ["noteId"] = id, ["body"] = "different" }, "CONFLICT");
+            await SameRejection("sa_update_note", new() { ["noteId"] = id, ["expectedRevision"] = "stale", ["relatedTicker"] = "MSFT", ["clearFields"] = new[] { "relatedTicker" } }, "INVALID_ARGUMENT");
+            await SameRejection("sa_create_note", new() { ["body"] = new string('x', NoteRepository.BodyHardLimitUtf8Bytes + 1) }, "INVALID_ARGUMENT");
+            await SameRejection("sa_create_note", new() { ["body"] = "ok", ["relatedTicker"] = "UNKNOWNFIXTURE" }, "SYMBOL_NOT_FOUND");
+
+            args["expectedRevision"] = created.GetProperty("revision").GetString();
+            args["body"] = "two";
+            preview = new(args) { ["dryRun"] = true };
+            Project(await Run("sa_update_note", preview), "update", "Updated", id, "body");
+            var updated = await Run("sa_update_note", args);
+            Assert.Equal("updated", updated.GetProperty("status").GetString());
+            Project(await Run("sa_update_note", preview), "update", "Unchanged", id);
+            args.Remove("body");
+            args["expectedRevision"] = updated.GetProperty("revision").GetString();
+            preview = new(args) { ["dryRun"] = true };
+            Project(await Run("sa_delete_note", preview), "delete", "Deleted", id, "isDeleted");
+            Assert.Equal("deleted", (await Run("sa_delete_note", args)).GetProperty("status").GetString());
+            Project(await Run("sa_delete_note", preview), "delete", "AlreadyDeleted", id);
+        }
+    }
+
     // ---- sa_search_notes ---------------------------------------------------------------------------------------------------------
 
     [Fact]

@@ -58,11 +58,11 @@ internal sealed class McpExecutionContractSnapshot(
     // One ordered field list supplies both versions and the typed schema.
     private static readonly DslLimit[] DslLimits =
     [
-        new("maxExpressionsPerCall", "Expressions per call.", static (limits, standard) => limits.MaxCalculatorExpressions),
-        new("maxCombinedInputVariables", "Scalar and array variable count per call.", static (limits, standard) => limits.MaxCalculatorVariables),
-        new("maxInputElementsPerArray", "Elements per input array.", static (limits, standard) => DslArrayArena.MaxArrayLength),
-        new("maxTotalInputArrayElements", "Elements across input arrays per call.", static (limits, standard) => EvaluateExpressionsTool.TotalInputArrayElementsLimit),
-        new("maxExpressionChars", "Characters per expression.", static (limits, standard) => standard.MaxExpressionChars),
+        new(EvaluateExpressionsTool.MaxExpressionsPerCallKey, "Expressions per call.", static (limits, standard) => limits.MaxCalculatorExpressions),
+        new(EvaluateExpressionsTool.MaxCombinedInputVariablesKey, "Scalar and array variable count per call.", static (limits, standard) => limits.MaxCalculatorVariables),
+        new(EvaluateExpressionsTool.MaxInputElementsPerArrayKey, "Elements per input array.", static (limits, standard) => DslArrayArena.MaxArrayLength),
+        new(EvaluateExpressionsTool.MaxTotalInputArrayElementsKey, "Elements across input arrays per call.", static (limits, standard) => EvaluateExpressionsTool.TotalInputArrayElementsLimit),
+        new(EvaluateExpressionsTool.MaxExpressionCharsKey, "Characters per expression.", static (limits, standard) => standard.MaxExpressionChars),
         new("maxTokens", "Tokens per expression.", static (limits, standard) => standard.MaxTokens),
         new("maxNestingDepth", "Nesting levels per expression.", static (limits, standard) => standard.MaxNestingDepth),
         new("maxIntegerExponent", "Absolute integer exponent bound for ^ and threshold for exact decimal pow only.", static (limits, standard) => standard.MaxIntegerExponent),

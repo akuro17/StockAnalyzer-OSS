@@ -69,7 +69,7 @@ public interface INoteExternalWriteService
 /// The write path for external writers. It never creates the database or migrates its schema (the application does both), never removes a
 /// row, never touches attachments, and observes cancellation only before the commit: once committed, the caller is told it succeeded.
 /// </summary>
-public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteBulkWriteService
+public sealed partial class NoteExternalWriteService : INoteExternalWriteService, INoteBulkWriteService, INoteSinglePreviewService
 {
     internal const string CreateOperation = "create";
     internal const string UpdateOperation = "update";
@@ -88,6 +88,9 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     private readonly NotesDatabaseLocation _location;
     private readonly NoteWriteSettings _settings;
     private readonly ILogger<NoteExternalWriteService> _logger;
+
+    // Enables SQLite tracing on the non-pooled read-only handle in contract tests; null in production.
+    internal Action<SqliteConnection>? ObserveReadOnlyConnection { get; set; }
 
     // Test-only scheduling seam for one read; does not expose the connection or transaction.
     internal Func<CancellationToken, Task>? AfterOwnershipVersionReadAsync { get; set; }
@@ -110,20 +113,8 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
         return WriteAsync(async (connection, transaction) =>
         {
             var id = request.NoteId ?? Guid.NewGuid();
-            var existing = await NoteRepository.ReadByIdAsync(connection, transaction, id, ct).ConfigureAwait(false);
-            if (existing is not null)
-            {
-                bool isRepeat = !existing.IsDeleted
-                    && await IsCreatedHereAsync(connection, transaction, id, ct).ConfigureAwait(false)
-                    && Matches(existing, request);
-                return isRepeat ? new NoteWriteResult(NoteWriteStatus.AlreadyExists, existing) : Failed(NoteWriteStatus.Conflict);
-            }
-
-            // No Note has the id but this service created one with it: it was deleted for good, and must not come back under that id.
-            if (request.NoteId is not null && await IsCreatedHereAsync(connection, transaction, id, ct).ConfigureAwait(false))
-            {
-                return Failed(NoteWriteStatus.Conflict);
-            }
+            var decision = await PlanCreateAsync(connection, transaction, request, id, ct).ConfigureAwait(false);
+            if (decision.Status != NoteWriteStatus.Created) return decision;
 
             var now = DateTime.Now;
             var note = NoteDerivedFields.Apply(new Note(id, request.Body, now, now)
@@ -149,27 +140,12 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
 
         return WriteAsync(async (connection, transaction) =>
         {
-            var old = await NoteRepository.ReadByIdAsync(connection, transaction, request.NoteId, ct).ConfigureAwait(false);
-            if (old is null) return Failed(NoteWriteStatus.NotFound);
-            if (old.IsDeleted) return Failed(NoteWriteStatus.InTrash);
-            if (!await MayModifyAsync(connection, transaction, old.Id, ct).ConfigureAwait(false)) return Failed(NoteWriteStatus.Forbidden);
-            if (request.Body is not null && !ImageTokenIds(request.Body).SetEquals(ImageTokenIds(old.Body))) return Failed(NoteWriteStatus.ImageTokenViolation);
-
-            var updated = NoteDerivedFields.Apply(old with
-            {
-                Body = request.Body ?? old.Body,
-                RelatedTicker = Merge(request.ClearFields, NoteClearFields.RelatedTicker, request.RelatedTicker, old.RelatedTicker),
-                CatalystDate = Merge(request.ClearFields, NoteClearFields.CatalystDate, request.CatalystDate, old.CatalystDate),
-                ChartAnchorDate = Merge(request.ClearFields, NoteClearFields.ChartAnchorDate, request.ChartAnchorDate, old.ChartAnchorDate),
-                ChartTimeframe = Merge(request.ClearFields, NoteClearFields.ChartTimeFrame, request.ChartTimeframe, old.ChartTimeframe),
-            });
-
-            // Nothing to change succeeds whatever revision is given, so repeating an update is harmless.
-            if (SameEditableValues(updated, old)) return new NoteWriteResult(NoteWriteStatus.Unchanged, old);
-            if (!string.Equals(request.ExpectedRevision, NoteRevision.Of(old), StringComparison.Ordinal)) return Failed(NoteWriteStatus.Conflict);
+            var (decision, old) = await PlanUpdateAsync(connection, transaction, request, ct).ConfigureAwait(false);
+            if (decision.Status != NoteWriteStatus.Updated) return decision;
+            var updated = decision.Note!;
 
             await NoteRepository.UpdateNoteKeepingPinAsync(connection, transaction, updated, DateTime.Now, ct).ConfigureAwait(false);
-            await AddJournalRowAsync(connection, transaction, old.Id, UpdateOperation, clientName, old.RelatedTicker, updated.RelatedTicker, old, ct).ConfigureAwait(false);
+            await AddJournalRowAsync(connection, transaction, old!.Id, UpdateOperation, clientName, old.RelatedTicker, updated.RelatedTicker, old, ct).ConfigureAwait(false);
             return await StoredAsync(connection, transaction, NoteWriteStatus.Updated, old.Id, ct).ConfigureAwait(false);
         }, ct);
     }
@@ -177,11 +153,9 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     public Task<NoteWriteResult> SoftDeleteAsync(Guid id, string expectedRevision, string? clientName, CancellationToken ct = default)
         => WriteAsync(async (connection, transaction) =>
         {
-            var old = await NoteRepository.ReadByIdAsync(connection, transaction, id, ct).ConfigureAwait(false);
-            if (old is null) return Failed(NoteWriteStatus.NotFound);
-            if (!await MayModifyAsync(connection, transaction, id, ct).ConfigureAwait(false)) return Failed(NoteWriteStatus.Forbidden);
-            if (old.IsDeleted) return new NoteWriteResult(NoteWriteStatus.AlreadyDeleted, old);
-            if (!string.Equals(expectedRevision, NoteRevision.Of(old), StringComparison.Ordinal)) return Failed(NoteWriteStatus.Conflict);
+            var decision = await PlanDeleteAsync(connection, transaction, id, expectedRevision, ct).ConfigureAwait(false);
+            if (decision.Status != NoteWriteStatus.Deleted) return decision;
+            var old = decision.Note!;
 
             await NoteRepository.SetIsDeletedAsync(connection, transaction, id, isDeleted: true, ct).ConfigureAwait(false);
             await AddJournalRowAsync(connection, transaction, id, DeleteOperation, clientName, old.RelatedTicker, null, old, ct).ConfigureAwait(false);
@@ -194,7 +168,7 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
         if (request.DryRun)
         {
             return RunReadOnlyAsync(
-                connection => ExecuteBulkAsync(connection, transaction: null, request, clientName, ct),
+                (connection, snapshot) => ExecuteBulkAsync(connection, snapshot, request, clientName, ct),
                 status => BulkServiceFailure(request, status),
                 ct);
         }
@@ -299,7 +273,7 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
     }
 
     private async Task<T> RunReadOnlyAsync<T>(
-        Func<SqliteConnection, Task<T>> operation,
+        Func<SqliteConnection, SqliteTransaction, Task<T>> operation,
         Func<NoteWriteStatus, T> mapFailure,
         CancellationToken ct)
     {
@@ -311,12 +285,14 @@ public sealed class NoteExternalWriteService : INoteExternalWriteService, INoteB
             }
 
             await using var connection = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
-            if (await NoteSchemaInitializer.GetUserVersionAsync(connection, null, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
+            ObserveReadOnlyConnection?.Invoke(connection);
+            await using var snapshot = connection.BeginTransaction(deferred: true);
+            if (await NoteSchemaInitializer.GetUserVersionAsync(connection, snapshot, ct).ConfigureAwait(false) != NoteSchemaInitializer.CurrentSchemaVersion)
             {
                 return mapFailure(NoteWriteStatus.SchemaNotReady);
             }
 
-            return await operation(connection).ConfigureAwait(false);
+            return await operation(connection, snapshot).ConfigureAwait(false);
         }
         catch (SqliteException error)
         {
@@ -666,6 +642,7 @@ public static class NoteWritingServiceCollectionExtensions
         services.TryAddSingleton(new NoteWriteSettings());
         services.TryAddSingleton<NoteExternalWriteService>();
         services.TryAddSingleton<INoteExternalWriteService>(sp => sp.GetRequiredService<NoteExternalWriteService>());
+        services.TryAddSingleton<INoteSinglePreviewService>(sp => sp.GetRequiredService<NoteExternalWriteService>());
         services.TryAddSingleton<INoteBulkWriteService>(sp => sp.GetRequiredService<NoteExternalWriteService>());
         return services;
     }

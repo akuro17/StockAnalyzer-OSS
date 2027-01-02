@@ -7,9 +7,11 @@ using System.Threading.Tasks;
 using Moq;
 using StockAnalyzer.Core.Models;
 using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Portfolio;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
+using StockAnalyzer.Core.Rendering;
 using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Services.Export;
 using StockAnalyzer.Core.Theme;
@@ -678,5 +680,170 @@ public sealed class ChartBatchExportServiceTests : IDisposable
     private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);
+    }
+
+    [Fact]
+    public async Task OverlayVolumeMA_RoutesToVolumePanel_PreservesSkipUnchangedCycleAndValidatesSafely()
+    {
+        Mock<IReadOnlyStockAnalyzerGateway> gateway = CreateMockGateway(new[] { "AAPL", "MSFT" });
+        gateway.Setup(g => g.CalculateIndicatorsAsync(
+                It.IsAny<IReadOnlyList<CoreCandleData>>(),
+                It.IsAny<IEnumerable<CoreIndicatorSettings>>(),
+                It.IsAny<IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>?>()))
+            .ReturnsAsync((IReadOnlyList<CoreCandleData> candles, IEnumerable<CoreIndicatorSettings> settings, IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? _) =>
+            {
+                var dict = new Dictionary<string, IIndicatorResult>(StringComparer.Ordinal);
+                foreach (CoreIndicatorSettings s in settings)
+                {
+                    ICoreIndicator ind = IndicatorFactory.Default.Create(s.TypeEnum!.Value)!;
+                    if (s.ParameterObject is not null)
+                    {
+                        ind.Configure(s.ParameterObject);
+                    }
+
+                    dict[s.Id] = ind.Calculate(candles);
+                }
+
+                return dict;
+            });
+
+        string exportDir = Path.Combine(_tempRoot, "volma_batch");
+        var writeGateway = new FileChartExportWriteGateway(exportDir);
+        using var budget = new ResourceBudgetCoordinator();
+        var service = new ChartBatchExportService(gateway.Object, writeGateway, budget, new FakeAppearanceSource());
+
+        ChartBatchIndicatorInput[] indicators =
+        [
+            new ChartBatchIndicatorInput("v5", nameof(IndicatorType.VolumeMA), new CoreIndicatorSettings { TypeEnum = IndicatorType.VolumeMA, Id = "v5", IsOverlay = false, ParameterObject = new CoreSmaParameter { Period = 5 } }, IsOverlay: false),
+            new ChartBatchIndicatorInput("v25", nameof(IndicatorType.VolumeMA), new CoreIndicatorSettings { TypeEnum = IndicatorType.VolumeMA, Id = "v25", IsOverlay = false, ParameterObject = new CoreSmaParameter { Period = 25 } }, IsOverlay: false),
+        ];
+
+        // Validation: IncludeVolume = false rejected before market access
+        await Assert.ThrowsAsync<ChartBatchExportException>(() => service.ExecuteAsync(new ChartBatchExportRequest
+        {
+            Symbols = new[] { "AAPL" },
+            TimeFrames = new[] { TimeFrame.D1 },
+            IncludeVolume = false,
+            OverlayVolumeMA = true,
+            Indicators = indicators,
+        }));
+
+        // Validation: ExportIndicatorsSeparately = true rejected
+        await Assert.ThrowsAsync<ChartBatchExportException>(() => service.ExecuteAsync(new ChartBatchExportRequest
+        {
+            Symbols = new[] { "AAPL" },
+            TimeFrames = new[] { TimeFrame.D1 },
+            IncludeVolume = true,
+            ExportIndicatorsSeparately = true,
+            OverlayVolumeMA = true,
+            Indicators = indicators,
+        }));
+
+        // off -> on -> on -> off with SkipUnchangedMerge across 2 symbols x 2 timeframes
+        ChartBatchExportRequest MakeReq(bool overlayVolumeMA) => new()
+        {
+            Symbols = new[] { "AAPL", "MSFT" },
+            TimeFrames = new[] { TimeFrame.D1, TimeFrame.W1 },
+            BarCount = 15,
+            LookbackBars = 40,
+            Width = 640,
+            Height = 400,
+            IncludeVolume = true,
+            OverlayVolumeMA = overlayVolumeMA,
+            ConflictPolicy = ChartBatchConflictPolicy.SkipUnchangedMerge,
+            ManifestMode = ChartExportManifestMode.Merge,
+            Indicators = indicators,
+        };
+
+        ChartBatchExportResult r1 = await service.ExecuteAsync(MakeReq(false));
+        Assert.Equal(4, r1.Succeeded);
+        Assert.Equal(0, r1.Skipped);
+
+        ChartBatchExportResult r2 = await service.ExecuteAsync(MakeReq(true));
+        Assert.Equal(4, r2.Succeeded);
+        Assert.Equal(0, r2.Skipped);
+        Assert.NotEqual(r1.StyleHash, r2.StyleHash);
+
+        ChartBatchExportResult r3 = await service.ExecuteAsync(MakeReq(true));
+        Assert.Equal(0, r3.Succeeded);
+        Assert.Equal(4, r3.Skipped);
+        Assert.Equal(r2.StyleHash, r3.StyleHash);
+
+        ChartBatchExportResult r4 = await service.ExecuteAsync(MakeReq(false));
+        Assert.Equal(4, r4.Succeeded);
+        Assert.Equal(0, r4.Skipped);
+        Assert.Equal(r1.StyleHash, r4.StyleHash);
+    }
+
+    [Fact]
+    public async Task OverlayVolumeMA_SafetyOverflowAndNegativeVolume_FailsOnlyAffectedSymbol()
+    {
+        var okBars = CreateSeries("AAPL");
+        var overflowBars = okBars.Select((b, idx) => idx == okBars.Count - 2
+            ? b with { Volume = long.MaxValue }
+            : b with { Volume = 1L }).ToArray();
+        Mock<IReadOnlyStockAnalyzerGateway> gateway = CreateMockGateway(new[] { "AAPL", "OVER" });
+        gateway.Setup(g => g.GetCandlesAsync("OVER", It.IsAny<TimeFrame>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, TimeFrame _, int count, CancellationToken _) =>
+                overflowBars.Length <= count ? overflowBars : overflowBars.Skip(overflowBars.Length - count).ToArray());
+        gateway.Setup(g => g.GetCandlesUpToAsync("OVER", It.IsAny<TimeFrame>(), It.IsAny<DateOnly>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, TimeFrame _, DateOnly endDate, int count, CancellationToken _) =>
+            {
+                var filtered = overflowBars.Where(b => DateOnly.FromDateTime(b.Timestamp) <= endDate).ToArray();
+                return filtered.Length <= count ? filtered : filtered.Skip(filtered.Length - count).ToArray();
+            });
+        var calculatedSymbols = new List<string>();
+        gateway.Setup(g => g.CalculateIndicatorsAsync(
+                It.IsAny<IReadOnlyList<CoreCandleData>>(),
+                It.IsAny<IEnumerable<CoreIndicatorSettings>>(),
+                It.IsAny<IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>?>()))
+            .ReturnsAsync((IReadOnlyList<CoreCandleData> candles, IEnumerable<CoreIndicatorSettings> settings, IReadOnlyDictionary<string, IReadOnlyList<CoreCandleData?>>? _) =>
+            {
+                lock (calculatedSymbols)
+                {
+                    calculatedSymbols.Add(candles.Any(c => c.Volume == long.MaxValue) ? "OVER" : "AAPL");
+                }
+
+                var dict = new Dictionary<string, IIndicatorResult>(StringComparer.Ordinal);
+                foreach (CoreIndicatorSettings s in settings)
+                {
+                    ICoreIndicator ind = IndicatorFactory.Default.Create(s.TypeEnum!.Value)!;
+                    if (s.ParameterObject is not null)
+                    {
+                        ind.Configure(s.ParameterObject);
+                    }
+
+                    dict[s.Id] = ind.Calculate(candles);
+                }
+
+                return dict;
+            });
+
+        string exportDir = Path.Combine(_tempRoot, "volma_safety");
+        var writeGateway = new FileChartExportWriteGateway(exportDir);
+        using var budget = new ResourceBudgetCoordinator();
+        var service = new ChartBatchExportService(gateway.Object, writeGateway, budget, new FakeAppearanceSource());
+
+        ChartBatchExportResult result = await service.ExecuteAsync(new ChartBatchExportRequest
+        {
+            Symbols = new[] { "AAPL", "OVER" },
+            TimeFrames = new[] { TimeFrame.D1 },
+            BarCount = 10,
+            LookbackBars = 40,
+            Width = 640,
+            Height = 400,
+            IncludeVolume = true,
+            OverlayVolumeMA = true,
+            Indicators = new[]
+            {
+                new ChartBatchIndicatorInput("v2", nameof(IndicatorType.VolumeMA), new CoreIndicatorSettings { TypeEnum = IndicatorType.VolumeMA, Id = "v2", IsOverlay = false, ParameterObject = new CoreSmaParameter { Period = 2 } }, IsOverlay: false),
+            },
+        });
+
+        Assert.Equal(1, result.Succeeded);
+        Assert.Equal(1, result.Failed);
+        Assert.Single(result.Failures);
+        Assert.Equal("OVER", result.Failures[0].Symbol);
+        Assert.DoesNotContain("OVER", calculatedSymbols);
     }
 }

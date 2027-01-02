@@ -15,6 +15,151 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   - Signal and Histogram are `null` before Signal is initialized. Histogram is MACD minus Signal when both values exist; otherwise Histogram is `null`.
   - Recalculating with unchanged settings can change early Signal and Histogram values and later values that depend on the initial Signal. No settings migration or automatic rewrite of saved results is introduced.
 
+## [1.0.270102-1] - 2027-01-02
+
+### Added
+
+- Added read-only single-note preview support to `sa_create_note`, `sa_update_note`, and `sa_delete_note`.
+- Added live chart IPC contracts, strict wire codec, current-user Named Pipe transport, desktop IPC host with the `EnableLiveChartControl` setting toggle, and a read-only AI drawing live overlay on charts.
+- Added the opt-in `--enable-live-chart-control` MCP server option exposing `sa_get_live_chart_state` and `sa_control_live_chart`, along with CLI and tool reference documentation.
+- Added offline vendor bar comparison (`StockAnalyzer.Python/top7_vendor_audit.py`), schema compatibility, and portfolio ledger replay-order audit tests.
+
+### Changed
+
+- Rebalance backtest delisting liquidation now validates the terminal close instead of substituting `0`. Affected outputs are rebalance backtest results (NAV, fills, trade list, equity curve, summary metrics) and `sa_run_rebalance_backtest` error responses. Triggering conditions are a held symbol requiring liquidation without an execution bar that has no last stored bar date on or before `endDate`, lacks an exact-date bar at that date, or has a nonpositive close price there. The run now fails with `RebalanceDelistingDataException` (`MISSING_DELISTING_CLOSE` or `INVALID_DELISTING_CLOSE`) and `DATA_UNAVAILABLE` carrying `symbol`, `evaluationDate`, and `lastStoredDate` instead of returning partial zero-price liquidation outputs. No settings migration or automatic rewrite of saved results is introduced.
+- Split daily column mapping from cleaning in `StockAnalyzer.Python/data_provider.py` and added reusable invariant and split-resync admission helpers in `StockAnalyzer.Python/update_daily.py`.
+
+### Fixed
+
+- Preserved existing ticker metadata columns during tag edits by writing tags through `IMetadataTagWriter` and `ParquetMarketDataProvider`.
+- Compacted the operator dropdown width in `FilterSettingsWindow` so operator symbols fit without excess padding.
+
+## [1.0.270101-1] - 2027-01-01
+
+### Added
+
+- Added localized explanations for filter operators while keeping canonical operator symbols in the selected value.
+
+## [1.0.261231-2] - 2026-12-31
+
+### Changed
+
+- Removed CupHandle from indicator factory registration while retaining its implementation for compatibility.
+
+## [1.0.261231-1] - 2026-12-31
+
+### Added
+
+- Added a separate startup path for the history-consent helper that returns its exit status without starting the main app.
+
+## [1.0.261229-1] - 2026-12-29
+
+### Changed
+
+- The public documentation workflow builds an artifact instead of deploying the site automatically.
+
+## [1.0.261227-1] - 2026-12-27
+
+### Added
+
+- Anchored VWAP drawings can be pinned to the chart or follow the main chart's visible start, with both options off by default.
+
+## [1.0.261225-1] - 2026-12-25
+
+### Changed
+
+- Changed the dark theme's secondary and tertiary background colors to `#FF181A20` and the secondary text color to `#FFBAC2CE`.
+
+## [1.0.261223-1] - 2026-12-23
+
+### Added
+
+- Added a chart-axis hold hint that does not receive input or participate in chart sizing.
+
+## [1.0.261222-1] - 2026-12-22
+
+### Added
+
+- Added VectorPath to the supported drawing object types.
+
+## [1.0.261220-1] - 2026-12-20
+
+### Changed
+
+- The desktop Sankey layout uses the shared Core layout status values through a compatibility wrapper.
+
+## [1.0.261219-2] - 2026-12-19
+
+### Added
+
+- Added a note-search warning explaining that only the first ten distinct search terms were used.
+
+## [1.0.261219-1] - 2026-12-19
+
+### Added
+
+- Added a checked save operation for Python settings without changing the legacy settings-save interface.
+
+## [1.0.261217-2] - 2026-12-17
+
+### Fixed
+
+- Note readers now ask the shared database manager to open the connection instead of merely creating it.
+
+## [1.0.261217-1] - 2026-12-17
+
+### Added
+
+- Added a Pair Research settings page with a resource-budget preview and an explicit notice that real-market calculations are not connected.
+
+## [1.0.261216-2] - 2026-12-16
+
+### Added
+
+- Added import guidance for base search relations, distinguishing CSV/JSONL validation from changes to the override store.
+
+## [1.0.261216-1] - 2026-12-16
+
+### Added
+
+- Added Basic and Extended scopes for the ticker quick filter.
+
+## [1.0.261215-1] - 2026-12-15
+
+### Changed
+
+- The documentation-site builder now writes generated text through a temporary file and replaces the destination, including robots.txt.
+
+## [1.0.261214-1] - 2026-12-14
+
+### Added
+
+- Connected standalone indicator-image export to the chart export dialog.
+
+## [1.0.261213-3] - 2026-12-13
+
+### Changed
+
+- Restored the documentation site URL and sitemap location to the root site rather than the project subdirectory.
+
+## [1.0.261213-2] - 2026-12-13
+
+### Changed
+
+- Changed the public documentation site URL to the StockAnalyzer-OSS project subdirectory.
+
+## [1.0.261213-1] - 2026-12-13
+
+### Added
+
+- Added a Material for MkDocs documentation-site builder with post-build checks.
+
+## [1.0.261210-1] - 2026-12-10
+
+### Changed
+
+- Updated the layout of the Import Time Series dialog, including its default and minimum window dimensions.
+
 ## [1.0.261209-2] - 2026-12-09
 
 ### Added

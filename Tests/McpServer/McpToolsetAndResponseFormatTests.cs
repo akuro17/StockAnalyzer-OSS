@@ -42,7 +42,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
         bool enableChartExport = false,
         bool enableNotesWrite = false,
         bool enablePortfolioWrite = false,
-        bool enableDrawingsWrite = false, bool enableWatchlistWrite = false)
+        bool enableDrawingsWrite = false, bool enableWatchlistWrite = false, bool enableLiveChartControl = false)
     {
         McpServerRuntime runtime = McpServerComposition.Create(
             McpTestSupport.EmptyDataConfiguration(_emptyRoot),
@@ -57,6 +57,7 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
             portfoliosDirectory: Path.Combine(_emptyRoot, "Portfolios"),
             enableChartExport: enableChartExport,
             enableDrawingsWrite: enableDrawingsWrite, enableWatchlistWrite: enableWatchlistWrite,
+            enableLiveChartControl: enableLiveChartControl,
             aiDrawingsDirectory: Path.Combine(_emptyRoot, "AiDrawings"));
         _runtimes.Add(runtime);
         return runtime;
@@ -105,15 +106,15 @@ public sealed class McpToolsetAndResponseFormatTests : IDisposable
             enableChartExport: true,
             enableNotesWrite: true,
             enablePortfolioWrite: true,
-            enableDrawingsWrite: true, enableWatchlistWrite: true);
+            enableDrawingsWrite: true, enableWatchlistWrite: true, enableLiveChartControl: true);
         string[] optInNames = allOptIns.Tools.Tools
             .Select(t => t.Tool.Name)
             .Where(n => !readOnlySet.Contains(n))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(36, optInNames.Length);
-        Assert.Equal(7, McpToolsetCatalog.OptInFamilies.Count);
+        Assert.Equal(38, optInNames.Length);
+        Assert.Equal(8, McpToolsetCatalog.OptInFamilies.Count);
 
         var seenOptIn = new HashSet<string>(StringComparer.Ordinal);
         foreach ((string mode, (string cliFlag, IReadOnlySet<string> members)) in McpToolsetCatalog.OptInFamilies)

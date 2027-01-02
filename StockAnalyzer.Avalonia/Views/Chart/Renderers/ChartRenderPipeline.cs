@@ -50,6 +50,7 @@ public sealed class ChartRenderPipeline : IDisposable
     private readonly List<CoreIndicatorSettings> _groupBuffer = new();
     private readonly CrossMarkerRenderer _crossMarkerRenderer;
     private readonly SameAxisComparisonRenderer _sameAxisComparisonRenderer = new();
+    private readonly AiDrawingOverlayRenderer _aiOverlayRenderer = new();
     private readonly SKPaint _panelBorderPaint;
     private SKPicture? _comparisonDrawingPicture;
     private IReadOnlyList<Core.Rendering.ComparisonDrawingAxis.Placed>? _drawingOwner;
@@ -205,6 +206,7 @@ public sealed class ChartRenderPipeline : IDisposable
         _semanticPaintCache.Dispose();
         _crossMarkerRenderer.Dispose();
         _sameAxisComparisonRenderer.Dispose();
+        _aiOverlayRenderer.Dispose();
         ClearComparisonDrawingPicture();
         _panelBorderPaint.Dispose();
     }
@@ -228,7 +230,8 @@ public sealed class ChartRenderPipeline : IDisposable
         ViewModels.RlPresentation? rlPresentation = null, float rlFontSize = 0, SKColor rlForeground = default,
         AxisHitResult hoveredAxis = default,
         bool skipBackground = false,
-        bool currentDrawingIsScreenSpace = false)
+        bool currentDrawingIsScreenSpace = false,
+        AiOverlaySceneSnapshot? aiOverlaySnapshot = null)
     {
         // 0. Update Semantic Paint Cache with current theme
         var theme = renderConfig.ThemeManager?.CurrentTheme ?? ThemeColors.Light;
@@ -330,6 +333,15 @@ public sealed class ChartRenderPipeline : IDisposable
                 : coordinateTransform;
             _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, mainFeedbackTransform, ChartLayoutExtensions.MainChartPanelIndex);
             rulerRenderer.RubberBandAction?.Invoke(canvas);
+            _aiOverlayRenderer.RenderPanel(
+                canvas,
+                aiOverlaySnapshot,
+                StockAnalyzer.Core.Models.Drawing.PanelKey.Main,
+                coordinateTransform,
+                _mainScreenSpaceTransform,
+                (float)chartArea.Width,
+                (float)chartArea.Height,
+                theme.ShellText.ToSkColor());
             canvas.Restore();
 
             // 7.5 Render Drawing Objects in sub-window panels (PanelIndex >= 0).
@@ -339,7 +351,8 @@ public sealed class ChartRenderPipeline : IDisposable
             {
                 _subWindowTransformCoordinator.UpdateTransforms(layout, snapshot, coordinateTransform, renderConfig.IsSubWindowVisible, renderConfig.InvertOscillator);
 
-                if (layeredScene != null)
+                bool hasAiOverlay = aiOverlaySnapshot is { PendingRecords.Count: > 0 };
+                if (layeredScene != null || hasAiOverlay)
                 {
                     DrawingPanelResolver.BuildPanelMap(
                         snapshot.IndicatorSettings,
@@ -365,7 +378,13 @@ public sealed class ChartRenderPipeline : IDisposable
                     canvas.Save();
                     canvas.ClipRect(new SKRect((float)pa.Left, (float)pa.Top, (float)pa.Right, (float)pa.Bottom), SKClipOperation.Intersect, true);
                     canvas.Translate((float)pa.Left, (float)pa.Top);
-                    if (layeredScene != null && _pipelineIndexToKey.TryGetValue(k, out var panelKey))
+                    bool hasSubPanelKey = (layeredScene != null || hasAiOverlay) && _pipelineIndexToKey.TryGetValue(k, out _);
+                    StockAnalyzer.Core.Models.Drawing.PanelKey panelKey = default;
+                    if (hasSubPanelKey)
+                    {
+                        panelKey = _pipelineIndexToKey[k];
+                    }
+                    if (layeredScene != null && hasSubPanelKey)
                     {
                         layeredScene.RenderPanel(canvas, panelKey, subTransform, subScreenSpaceTransform);
                     }
@@ -377,6 +396,18 @@ public sealed class ChartRenderPipeline : IDisposable
                         ? subScreenSpaceTransform
                         : subTransform;
                     _feedbackRenderer.Render(canvas, snapPoint, currentDrawingObject, subFeedbackTransform, k);
+                    if (hasSubPanelKey)
+                    {
+                        _aiOverlayRenderer.RenderPanel(
+                            canvas,
+                            aiOverlaySnapshot,
+                            panelKey,
+                            subTransform,
+                            subScreenSpaceTransform,
+                            (float)pa.Width,
+                            (float)pa.Height,
+                            theme.ShellText.ToSkColor());
+                    }
                     canvas.Restore();
                 }
             }

@@ -30,6 +30,9 @@ public sealed class AiRecognitionSeriesStyleAssigner : ISeriesStyleAssigner
 
     public IReadOnlyList<AiChartStyledLine> AssignOscillator(AiChartOscillator oscillator)
         => AiChartLineAssigner.AssignOscillator(oscillator);
+
+    public IReadOnlyList<AiChartStyledLine> AssignVolumeLines(IReadOnlyList<AiChartOscillator> volumeLines)
+        => AiChartLineAssigner.AssignVolumeLines(volumeLines);
 }
 
 /// <summary>
@@ -128,6 +131,61 @@ public sealed class UserSettingsSeriesStyleAssigner : ISeriesStyleAssigner
             isFirstOfTypeInPanel: true,
             panelSeriesCount,
             ref slotIndex);
+
+        return lines;
+    }
+
+    /// <summary>
+    /// Assigns styles for volume-panel indicator lines as a single ordered group, resolving color and width
+    /// from the 3-tier oscillator rules while applying the group dash pattern by zero-based index.
+    /// </summary>
+    public IReadOnlyList<AiChartStyledLine> AssignVolumeLines(IReadOnlyList<AiChartOscillator> volumeLines)
+    {
+        ArgumentNullException.ThrowIfNull(volumeLines);
+        if (volumeLines.Count == 0)
+        {
+            return Array.Empty<AiChartStyledLine>();
+        }
+
+        int panelSeriesCount = 0;
+        for (int i = 0; i < volumeLines.Count; i++)
+        {
+            panelSeriesCount += volumeLines[i].Series.Count;
+        }
+
+        if (panelSeriesCount == 0)
+        {
+            return Array.Empty<AiChartStyledLine>();
+        }
+
+        var lines = new List<AiChartStyledLine>(panelSeriesCount);
+        var seenTypes = new HashSet<IndicatorType>();
+        int slotIndex = 0;
+        for (int i = 0; i < volumeLines.Count; i++)
+        {
+            AiChartOscillator line = volumeLines[i];
+            bool isFirstOfTypeInPanel = line.Type.HasValue && seenTypes.Add(line.Type.Value);
+            AppendSeries(
+                lines,
+                line.Id,
+                line.Type,
+                line.Series,
+                AiChartLineShape.Line,
+                line.ColorHexOverride,
+                line.SeriesColorHexOverrides,
+                isFirstOfTypeInPanel,
+                panelSeriesCount,
+                ref slotIndex);
+        }
+
+        for (int j = 0; j < lines.Count; j++)
+        {
+            AiChartLineStyle pattern = AiChartImageStyle.LinePatterns[j % AiChartImageStyle.LinePatterns.Count];
+            if (lines[j].LineStyle != pattern)
+            {
+                lines[j] = lines[j] with { LineStyle = pattern };
+            }
+        }
 
         return lines;
     }

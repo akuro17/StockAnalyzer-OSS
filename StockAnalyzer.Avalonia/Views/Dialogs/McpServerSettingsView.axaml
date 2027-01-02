@@ -115,6 +115,21 @@
 
                     <StackPanel Margin="0,0,0,8">
                         <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
+                            <TextBlock Text="{l:Localize McpServer_Field_EnableLiveChartControl}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <ToggleSwitch Grid.Row="1"
+                                          Classes="SettingInput"
+                                          IsChecked="{Binding EnableLiveChartControl}"
+                                          AutomationProperties.AutomationId="McpServerSettings_EnableLiveChartControl"/>
+                        </Grid>
+                        <Separator Background="{DynamicResource Brush.Border.Primary}" Margin="0,4"/>
+                        <TextBlock Text="{l:Localize McpServer_Desc_EnableLiveChartControl}"
+                                   FontSize="{DynamicResource HelperFontSize}"
+                                   Foreground="{DynamicResource Brush.Text.Secondary}"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+
+                    <StackPanel Margin="0,0,0,8">
+                        <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
                             <TextBlock Text="{l:Localize McpServer_Field_UseTextOnlyResponse}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                             <ToggleSwitch Grid.Row="1"
                                           Classes="SettingInput"

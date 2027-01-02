@@ -1232,7 +1232,8 @@ internal static class ChartImageToolSupport
         ChartBackgroundSpec? effectiveBackgroundSpec = null,
         ChartImageSeriesMetadata? typedSeries = null,
         string? comparisonSeriesKey = null,
-        string? horizontalLinesKey = null)
+        string? horizontalLinesKey = null,
+        bool overlayVolumeMA = false)
     {
         var resolved = new (string Id, string Type, string Panel, IReadOnlyList<KeyValuePair<string, string>> Parameters, IReadOnlyList<string> SeriesNames)[drawnIndicators.Count];
         for (int i = 0; i < drawnIndicators.Count; i++)
@@ -1266,7 +1267,8 @@ internal static class ChartImageToolSupport
             effectiveBackgroundSpec,
             typedSeries,
             comparisonSeriesKey,
-            horizontalLinesKey);
+            horizontalLinesKey,
+            overlayVolumeMA);
     }
 
     public static void ValidateLayoutSize(
@@ -1667,6 +1669,77 @@ internal static class ChartImageToolSupport
             parameters.Add(new KeyValuePair<string, string>($"input.{propertyName.ToLowerInvariant()}", value));
         }
     }
+
+    public const string OverlayVolumeMAArgument = "overlayVolumeMA";
+
+    public static bool ParseOverlayVolumeMA(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty(OverlayVolumeMAArgument, out JsonElement value))
+        {
+            return false;
+        }
+
+        if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw new ToolException(
+                ToolErrorCodes.InvalidArgument,
+                $"'{OverlayVolumeMAArgument}' must be a JSON boolean.",
+                OverlayVolumeMAArgument);
+        }
+
+        return value.GetBoolean();
+    }
+
+    public static void ValidateOverlayVolumeMA(
+        bool includeVolume,
+        bool hasComparisonSeries,
+        ParsedChartExtensionOptions ext,
+        bool exportIndicatorsSeparately,
+        int overlayCount,
+        IReadOnlyList<JsonElement> oscillatorItems,
+        IReadOnlyList<RequestedIndicator> requests)
+    {
+        if (!AiChartVolumeLinePolicy.TryValidateOverlayCompatibility(
+                includeVolume,
+                hasComparisonSeries,
+                ext.Preset,
+                exportIndicatorsSeparately,
+                ext.ChartType,
+                ext.SeriesType,
+                out string? compatibilityError))
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, compatibilityError!, OverlayVolumeMAArgument);
+        }
+
+        if (!AiChartVolumeLinePolicy.TryValidateOverlayOscillators(
+                0,
+                oscillatorItems.Count,
+                i => AiChartVolumeLinePolicy.IsVolumeMovingAverage(requests[overlayCount + i].Entry.Type),
+                i => HasDisallowedVolumeMAOverride(oscillatorItems[i]),
+                out string? oscillatorError))
+        {
+            throw new ToolException(ToolErrorCodes.InvalidArgument, oscillatorError!, OverlayVolumeMAArgument);
+        }
+    }
+
+    public static bool HasDisallowedVolumeMAOverride(JsonElement item)
+        => ToolArgs.HasNonNullProperty(item, "priceSource", out _)
+           || ToolArgs.HasNonNullProperty(item, "sourceIndicatorId", out _)
+           || ToolArgs.HasNonNullProperty(item, "sourceOutputSeriesName", out _)
+           || ToolArgs.HasNonNullProperty(item, "dynamicPeriodIndicatorId", out _)
+           || ToolArgs.HasNonNullProperty(item, "dynamicPeriodOutputSeriesName", out _)
+           || ToolArgs.HasNonNullProperty(item, "targetSymbol", out _);
+
+    public static int CountPhysicalOscillators(
+        IReadOnlyList<RequestedIndicator> requests,
+        int overlayCount,
+        bool overlayVolumeMA)
+        => AiChartVolumeLinePolicy.CountPhysicalOscillators(
+            requests,
+            overlayCount,
+            overlayVolumeMA,
+            static _ => false,
+            static r => r.Entry.Type);
 
     public const string HorizontalLinesArgument = "horizontalLines";
 

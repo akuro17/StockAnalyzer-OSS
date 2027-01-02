@@ -484,6 +484,8 @@
   "McpServer_Desc_EnableDiscussion": "When enabled, launches McpServer with the --enable-discussion flag to offer the 9 multi-agent discussion hub tools. When disabled, only read-only tools are registered.",
   "McpServer_Field_EnableChartExport": "Chart Export Mode (--enable-chart-export)",
   "McpServer_Desc_EnableChartExport": "When enabled, launches McpServer with the --enable-chart-export flag to offer sa_export_chart_images for writing chart PNG files and manifests under Data/Exports/Charts.",
+  "McpServer_Field_EnableLiveChartControl": "Live Chart Control (--enable-live-chart-control)",
+  "McpServer_Desc_EnableLiveChartControl": "When enabled, listens on the local current-user Live Chart IPC pipe and launches McpServer with --enable-live-chart-control so MCP tools can inspect and update open charts.",
   "McpServer_Field_UseTextOnlyResponse": "Text-Only Response Format (--response-format text-only)",
   "McpServer_Desc_UseTextOnlyResponse": "When enabled, omits outputSchema from tools/list and structuredContent from tools/call responses to roughly halve JSON payload token usage.",
   "McpServer_Field_CompactDefaults": "Compact Output Defaults (--compact-defaults)",

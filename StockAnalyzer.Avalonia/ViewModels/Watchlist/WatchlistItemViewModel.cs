@@ -3,6 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Avalonia.Common;
 using StockAnalyzer.Core.Services.Notes;
 using StockAnalyzer.Core.Models.Portfolio;
@@ -361,6 +364,8 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
 
         partial void OnSymbolChanged(string value)
         {
+            Interlocked.Increment(ref _symbolGeneration);
+            IssueTagEdit(); // Invalidate pending UI reflection even across an A -> B -> A rebind.
             LoadStrategyMetadata(value);
         }
 
@@ -603,6 +608,21 @@ namespace StockAnalyzer.Avalonia.ViewModels.Watchlist
         }
 
         public static StockAnalyzer.Core.Services.IDispatcherService? DispatcherService { get; set; }
+
+        internal Func<WatchlistItemViewModel, MetadataTagEdit, Task>? UserTagEdit { get; set; }
+        private long _tagEditRevision;
+        private long _symbolGeneration;
+        internal readonly record struct TagEditTarget(WatchlistItemViewModel? Row, long Generation)
+        {
+            internal Task SubmitAsync(object? current, MetadataTagEdit edit) =>
+                Row is { } row && ReferenceEquals(current, row) && Generation == Volatile.Read(ref row._symbolGeneration)
+                    ? row.EditTagAsync(edit) : Task.CompletedTask;
+        }
+        internal TagEditTarget CaptureTagEditTarget() => new(this, Volatile.Read(ref _symbolGeneration));
+        internal long IssueTagEdit() => Interlocked.Increment(ref _tagEditRevision);
+        internal bool IsCurrentTagEdit(long ticket, string symbol) => UserTagEdit is not null &&
+            ticket == Volatile.Read(ref _tagEditRevision) && string.Equals(Symbol, symbol, StringComparison.Ordinal);
+        internal Task EditTagAsync(MetadataTagEdit edit) => UserTagEdit?.Invoke(this, edit) ?? Task.CompletedTask;
 
         private bool _isUpdatingTagsList;
         private bool _hasExplicitTagEdit;

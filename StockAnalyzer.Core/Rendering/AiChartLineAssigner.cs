@@ -63,6 +63,25 @@ public static class AiChartLineAssigner
         return lines;
     }
 
+    /// <summary>The lines drawn together inside the volume panel, assigned as a single ordered group.</summary>
+    public static IReadOnlyList<AiChartStyledLine> AssignVolumeLines(IReadOnlyList<AiChartOscillator> volumeLines)
+    {
+        ArgumentNullException.ThrowIfNull(volumeLines);
+        if (volumeLines.Count == 0)
+        {
+            return Array.Empty<AiChartStyledLine>();
+        }
+
+        var lines = new List<AiChartStyledLine>(volumeLines.Count);
+        int auxiliary = 0;
+        for (int i = 0; i < volumeLines.Count; i++)
+        {
+            Append(lines, volumeLines[i].Id, volumeLines[i].Series, null, ref auxiliary);
+        }
+
+        return lines;
+    }
+
     /// <summary>
     /// Adds the lines of one indicator. <paramref name="firstColor"/> colours its first line (a moving average of rank 0..2); every other line takes the next auxiliary colour.
     /// A line's pattern is its number in the panel mod 3, counted over <paramref name="lines"/>.

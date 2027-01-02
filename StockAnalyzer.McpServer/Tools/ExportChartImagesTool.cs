@@ -167,6 +167,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
                 .String(ThemeModeArgument, "UserSettings theme.", allowedValues: new[] { ThemeModeCurrent, ThemeModeDark, ThemeModeLight })
                 .Boolean(IncludeHeaderArgument, "Draw header (UserSettings default true).")
                 .Boolean(IncludeVolumeArgument, "Draw volume.")
+                .Boolean(ChartImageToolSupport.OverlayVolumeMAArgument, "Overlay VolumeMA lines in volume panel. Default false.")
                 .Boolean(IncludeHistogramArgument, "Draw histogram.")
                 .Boolean(IncludeSavedDrawingsArgument, "Draw saved drawings.")
                 .String(PresetArgument, "Layout preset (Sparkline; UserSettings).", allowedValues: ChartImageToolSupport.AllowedPresetValues)
@@ -460,6 +461,7 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
         bool completeBarsOnly = ToolArgs.Boolean(arguments, CompleteBarsOnlyArgument) ?? false;
         bool allowUnregistered = ToolArgs.Boolean(arguments, SymbolResolver.AllowUnregisteredArgument) ?? false;
         bool? explicitIncludeVolume = ToolArgs.Boolean(arguments, IncludeVolumeArgument);
+        bool overlayVolumeMA = ChartImageToolSupport.ParseOverlayVolumeMA(arguments);
         bool includeHistogram = ToolArgs.Boolean(arguments, IncludeHistogramArgument) ?? false;
         bool includeSavedDrawings = ToolArgs.Boolean(arguments, IncludeSavedDrawingsArgument) ?? false;
         bool overwrite = ToolArgs.Boolean(arguments, OverwriteArgument) ?? false;
@@ -725,7 +727,10 @@ internal sealed class ExportChartImagesTool : IChartExportWriteTool
             ExportIndicatorsSeparately: exportIndicatorsSeparately,
             FileNameSuffix: fileNameSuffix,
             ExplicitBackgroundSpec: explicitBackgroundSpec,
-            ComparisonSeries: comparisonSeries, SavedDrawingsTargetSymbol: savedTarget, HorizontalLines: horizontalLines);
+            ComparisonSeries: comparisonSeries, SavedDrawingsTargetSymbol: savedTarget, HorizontalLines: horizontalLines)
+        {
+            OverlayVolumeMA = overlayVolumeMA,
+        };
     }
 
     private static List<TimeFrame> ParseTimeFrames(JsonElement arguments)
@@ -825,7 +830,10 @@ internal sealed record ChartExportBatchRequest(
     ChartBackgroundSpec? ExplicitBackgroundSpec = null,
     IReadOnlyList<ChartImageToolSupport.ComparisonSeriesRawItem>? ComparisonSeries = null,
     IReadOnlyList<AiChartHorizontalLine>? HorizontalLines = null,
-    string? SavedDrawingsTargetSymbol = null);
+    string? SavedDrawingsTargetSymbol = null)
+{
+    public bool OverlayVolumeMA { get; init; }
+}
 
 internal sealed record ChartExportFailureSample(
     string Symbol,
@@ -966,11 +974,13 @@ internal sealed class ChartExportBatchEngine
         }
 
         var indicatorsByTimeFrame = new Dictionary<TimeFrame, IReadOnlyList<ChartBatchIndicatorInput>>(request.TimeFrames.Count);
+        List<RequestedIndicator>? firstTfRequests = null;
         for (int t = 0; t < request.TimeFrames.Count; t++)
         {
             TimeFrame tf = request.TimeFrames[t];
             List<RequestedIndicator> tfRequests = _binder.Bind(bindItems, tf);
             _chain.Apply(tfRequests);
+            firstTfRequests ??= tfRequests;
             var inputs = new List<ChartBatchIndicatorInput>(tfRequests.Count);
             for (int i = 0; i < tfRequests.Count; i++)
             {
@@ -988,7 +998,10 @@ internal sealed class ChartExportBatchEngine
                     DynamicId: tfRequests[i].DynamicId,
                     Path: tfRequests[i].Path,
                     StyleHashParameters: styleHashParams[i],
-                    TargetSymbol: ChartImageToolSupport.ComparisonTarget(bindItems[i].Item, "targetSymbol", bindItems[i].Path + ".targetSymbol", request.ComparisonSeries is not null)));
+                    TargetSymbol: ChartImageToolSupport.ComparisonTarget(bindItems[i].Item, "targetSymbol", bindItems[i].Path + ".targetSymbol", request.ComparisonSeries is not null))
+                {
+                    HasDisallowedVolumeInputOverrides = ChartImageToolSupport.HasDisallowedVolumeMAOverride(bindItems[i].Item),
+                });
             }
 
             indicatorsByTimeFrame[tf] = inputs;
@@ -1010,6 +1023,18 @@ internal sealed class ChartExportBatchEngine
             CompactVerticalPaddingPercent: null,
             ExplicitBackground: request.ExplicitBackground ?? (request.LightGrayBackground ? AiChartBackground.LightGray : null),
             ExplicitBackgroundSpec: request.ExplicitBackgroundSpec ?? (request.LightGrayBackground ? ChartBackgroundSpec.LightGray : (request.ExplicitBackground == AiChartBackground.Transparent ? ChartBackgroundSpec.Transparent : null)));
+
+        if (request.OverlayVolumeMA)
+        {
+            ChartImageToolSupport.ValidateOverlayVolumeMA(
+                request.IncludeVolume,
+                request.ComparisonSeries is { Count: > 0 },
+                ext,
+                request.ExportIndicatorsSeparately,
+                request.OverlayItems.Count,
+                request.OscillatorItems,
+                firstTfRequests!);
+        }
 
         var coreExt = new ChartBatchExtensionOptions(
             Preset: ext.Preset,
@@ -1078,6 +1103,7 @@ internal sealed class ChartExportBatchEngine
             IndicatorsByTimeFrame = indicatorsByTimeFrame,
             ComparisonSeries = comparisonSeries,
             HorizontalLines = request.HorizontalLines,
+            OverlayVolumeMA = request.OverlayVolumeMA,
             Limits = coreLimits,
             TypedRowSerializer = SerializeTypedRow,
         };

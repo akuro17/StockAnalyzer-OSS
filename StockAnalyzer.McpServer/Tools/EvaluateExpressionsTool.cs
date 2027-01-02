@@ -27,6 +27,11 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
     private const string DependencyFailedCode = "DEPENDENCY_FAILED";
 
     // Disclosure reads the same owners as evaluation; it does not select profile-expanded limits.
+    internal const string MaxExpressionsPerCallKey = "maxExpressionsPerCall";
+    internal const string MaxCombinedInputVariablesKey = "maxCombinedInputVariables";
+    internal const string MaxInputElementsPerArrayKey = "maxInputElementsPerArray";
+    internal const string MaxTotalInputArrayElementsKey = "maxTotalInputArrayElements";
+    internal const string MaxExpressionCharsKey = "maxExpressionChars";
     internal static int TotalInputArrayElementsLimit => MaxInputArrayElements;
     internal static string ArithmeticContract => $"{ArithmeticName}; {TranscendentalArithmeticName}";
 
@@ -125,7 +130,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
         {
             throw new ToolException(
                 ToolErrorCodes.LimitExceeded,
-                $"At most {_limits.MaxCalculatorExpressions} expressions per call.",
+                InputLimitMessage($"At most {_limits.MaxCalculatorExpressions} expressions per call.", MaxExpressionsPerCallKey, _limits.MaxCalculatorExpressions),
                 ExpressionsArgument,
                 $"Send {_limits.MaxCalculatorExpressions} or fewer, or split the call.");
         }
@@ -151,7 +156,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"At most {_limits.MaxCalculatorVariables} variables per call.",
+                    InputLimitMessage($"At most {_limits.MaxCalculatorVariables} variables per call.", MaxCombinedInputVariablesKey, _limits.MaxCalculatorVariables),
                     VariablesArgument,
                     $"Send {_limits.MaxCalculatorVariables} or fewer, or split the call.");
             }
@@ -178,7 +183,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"At most {_limits.MaxCalculatorVariables} combined scalar and array variables per call.",
+                    InputLimitMessage($"At most {_limits.MaxCalculatorVariables} combined scalar and array variables per call.", MaxCombinedInputVariablesKey, _limits.MaxCalculatorVariables),
                     ArrayVariablesArgument,
                     $"Send {_limits.MaxCalculatorVariables} or fewer total variables, or split the call.");
             }
@@ -270,7 +275,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
                 {
                     throw new ToolException(
                         ToolErrorCodes.LimitExceeded,
-                        $"Array variable '{prop.Name}' exceeds {DslArrayArena.MaxArrayLength} elements.",
+                        InputLimitMessage($"Array variable '{prop.Name}' exceeds {DslArrayArena.MaxArrayLength} elements.", MaxInputElementsPerArrayKey, DslArrayArena.MaxArrayLength),
                         arrPath,
                         $"Keep each array within {DslArrayArena.MaxArrayLength} elements.");
                 }
@@ -280,7 +285,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
                 {
                     throw new ToolException(
                         ToolErrorCodes.LimitExceeded,
-                        $"Total array variable elements exceed {MaxInputArrayElements}.",
+                        InputLimitMessage($"Total array variable elements exceed {MaxInputArrayElements}.", MaxTotalInputArrayElementsKey, MaxInputArrayElements),
                         ArrayVariablesArgument,
                         $"Keep combined input array elements within {MaxInputArrayElements}.");
                 }
@@ -332,7 +337,7 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
             {
                 throw new ToolException(
                     ToolErrorCodes.LimitExceeded,
-                    $"Expression '{itemNames[index]}' exceeds {maxExprChars} characters.",
+                    InputLimitMessage($"Expression '{itemNames[index]}' exceeds {maxExprChars} characters.", MaxExpressionCharsKey, maxExprChars),
                     exprPath,
                     $"Keep each expression within {maxExprChars} characters.");
             }
@@ -343,6 +348,9 @@ internal sealed class EvaluateExpressionsTool : IMcpTool
 
         return Task.FromResult(EvaluateAndSerialize(variables, arrayVariables, expressions, decimalPlaces, cancellationToken));
     }
+
+    private string InputLimitMessage(string prefix, string key, int bound)
+        => $"{prefix} [MCP {Name} {nameof(DslExpansionMode.StandardContract)} input {key}={bound.ToString(CultureInfo.InvariantCulture)}]";
 
     internal static decimal NormalizeDecimal(decimal value)
         => value == 0m ? 0m : value / DecimalScaleStripDivisor;

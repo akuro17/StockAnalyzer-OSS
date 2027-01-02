@@ -41,6 +41,7 @@ The result has an image block and, as text and `structuredContent`, the mapping 
 | `themeMode` | `string` | No | enum: `["Current","Dark","Light"]` | Theme for `UserSettings` (exclusive with `White`/`LightGray` `background`; allowed with `Transparent` and `#RRGGBB`; invalid on `AiRecognitionV1`). Default `Current`. |
 | `includeHeader` | `boolean` | No | - | Draw header band (`UserSettings` default `true`, `Sparkline` default `false`; `true` is invalid on `AiRecognitionV1`). |
 | `includeVolume` | `boolean` | No | - | Draw the volume panel under the price panel. Default `true` (`false` for `Sparkline` or `seriesType: "None"`). |
+| `overlayVolumeMA` | `boolean` | No | default: `false` | When `true`, routes `VolumeMA` oscillator items into the volume panel (keeping `[0, max visible volume]` scale and clipping out-of-range lines with a note) instead of creating separate panels. Requires `includeVolume: true`, Candlestick without comparison/`Sparkline`/`chartType`, and plain raw-volume `VolumeMA` inputs. |
 | `includeHistogram` | `boolean` | No | default: `false` | Also draw the histogram series of each oscillator (for example the MACD histogram) as bars from zero behind its lines. |
 | `includeSavedDrawings` | `boolean` | No | default: `false` | Also draw the user's saved horizontal lines, vertical lines, trend lines, rays and parallel channels on the price panel. |
 | `includeBarCoordinates` | `boolean` | No | default: `true` (`false` under `--compact-defaults`) | Include per-bar pixel coordinate entries in `bars` array; `false` saves tokens. |

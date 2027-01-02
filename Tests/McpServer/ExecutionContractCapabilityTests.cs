@@ -229,48 +229,114 @@ public sealed class ExecutionContractCapabilityTests
     }
 
     [Theory]
-    [InlineData("expressions")]
-    [InlineData("variables")]
-    [InlineData("perArray")]
-    [InlineData("totalArrays")]
-    [InlineData("characters")]
-    public async Task DisclosedInputBoundsAcceptExactAndRejectOneOverBeforeEvaluation(string boundary)
+    [InlineData("expressions", "maxExpressionsPerCall")]
+    [InlineData("scalars", "maxCombinedInputVariables")]
+    [InlineData("combined", "maxCombinedInputVariables")]
+    [InlineData("perArray", "maxInputElementsPerArray")]
+    [InlineData("totalArrays", "maxTotalInputArrayElements")]
+    [InlineData("perArrayBeforeTotal", "maxInputElementsPerArray")]
+    [InlineData("characters", "maxExpressionChars")]
+    public async Task DisclosedInputBoundsAcceptExactAndRejectOneOverBeforeEvaluation(string boundary, string key)
     {
-        var limits = new McpLimits { MaxCalculatorExpressions = 3, MaxCalculatorVariables = 5 };
-        var evaluator = new EvaluateExpressionsTool(limits);
-        foreach (bool over in new[] { false, true })
+        foreach (var limits in new[] { new McpLimits(), new McpLimits { MaxCalculatorExpressions = 3, MaxCalculatorVariables = 5 } })
         {
-            var expressions = new[] { new { name = "resultValue", expression = "1" } };
-            var vars = new Dictionary<string, decimal>();
-            var arrays = new Dictionary<string, decimal[]>();
-            int extra = over ? 1 : 0;
-            switch (boundary)
+            var evaluator = new EvaluateExpressionsTool(limits);
+            var host = new ReadOnlyPerformanceProfileService(new ObservedProfile(true), limits.HostMemoryShareRatio);
+            using var coordinator = new ResourceBudgetCoordinator(host, explicitCeilingBytes: 1234567);
+            var discovery = Tool(() => new McpExecutionContractSnapshot(limits, host, coordinator));
+            using var legacy = JsonDocument.Parse(await Invoke(discovery, """{"includeIndicators":false,"includeExecutionContracts":true}"""));
+            using var typed = JsonDocument.Parse(await Invoke(discovery, TypedCall));
+            var v1 = legacy.RootElement.GetProperty("executionContracts");
+            var v2 = typed.RootElement.GetProperty("executionContractsV2");
+            var bound = v1.GetProperty("dsl").GetProperty("limits").GetProperty(key).GetInt32();
+            foreach (var snapshot in new[] { v1, v2 })
             {
-                case "expressions": expressions = Enumerable.Range(0, limits.MaxCalculatorExpressions + extra).Select(i => new { name = "e" + i, expression = over ? "unknownName" : "1" }).ToArray(); break;
-                case "variables":
-                    vars = Enumerable.Range(0, limits.MaxCalculatorVariables - 1 + extra).ToDictionary(i => "v" + i, _ => 1m);
-                    arrays["a"] = [];
-                    break;
-                case "perArray": arrays["a"] = new decimal[DslArrayArena.MaxArrayLength + extra]; break;
-                case "totalArrays":
-                    for (int i = 0; i < EvaluateExpressionsTool.TotalInputArrayElementsLimit / DslArrayArena.MaxArrayLength; i++) arrays["a" + i] = new decimal[DslArrayArena.MaxArrayLength];
-                    arrays["tail"] = new decimal[extra];
-                    break;
-                case "characters": expressions = [new { name = "resultValue", expression = "1" + new string(' ', CalculatorLimits.Default.MaxExpressionChars - 1 + extra) }]; break;
+                var dsl = snapshot.GetProperty("dsl");
+                Assert.Equal("StandardContract", dsl.GetProperty("mode").GetString());
+                Assert.False(dsl.GetProperty("profileSettingsApplied").GetBoolean());
+                var disclosed = dsl.GetProperty("limits");
+                Assert.Equal(bound, disclosed.GetProperty(key).GetInt32());
+                Assert.Equal(512, disclosed.GetProperty("maxArrayLength").GetInt32());
+                Assert.Equal(10000, disclosed.GetProperty("maxExecutionOps").GetInt32());
+                Assert.Equal("profileAwareReadOnlyCoreOperationsExcludingMcpExpressionEvaluator",
+                    snapshot.GetProperty("readOnlyHost").GetProperty("appliesTo").GetString());
             }
-            using var request = JsonDocument.Parse(JsonSerializer.Serialize(new { expressions, variables = vars, arrayVariables = arrays }));
-            if (over)
+
+            foreach (int extra in new[] { 0, 1 })
             {
-                ToolException error = await Assert.ThrowsAsync<ToolException>(() => evaluator.InvokeAsync(request.RootElement, CancellationToken.None));
-                Assert.Equal(ToolErrorCodes.LimitExceeded, error.Code);
-            }
-            else
-            {
-                using var result = JsonDocument.Parse(await evaluator.InvokeAsync(request.RootElement, CancellationToken.None));
-                Assert.Equal(expressions.Length, result.RootElement.GetProperty("okCount").GetInt32());
-                Assert.Equal(0, result.RootElement.GetProperty("errorCount").GetInt32());
+                var expressions = new[] { new { name = "resultValue", expression = "1" } };
+                var vars = new Dictionary<string, decimal>();
+                var arrays = new Dictionary<string, decimal[]>();
+                string parameter, prefix, hint;
+                switch (boundary)
+                {
+                    case "expressions":
+                        Assert.Equal(limits.MaxCalculatorExpressions, bound);
+                        expressions = Enumerable.Range(0, bound + extra).Select(i => new { name = "e" + i, expression = "1" }).ToArray();
+                        (parameter, prefix, hint) = ("expressions", $"At most {bound} expressions per call.", $"Send {bound} or fewer, or split the call.");
+                        break;
+                    case "scalars":
+                    case "combined":
+                        Assert.Equal(limits.MaxCalculatorVariables, bound);
+                        bool combined = boundary == "combined";
+                        vars = Enumerable.Range(0, bound + extra - (combined ? 1 : 0)).ToDictionary(i => "v" + i, _ => 1m);
+                        if (combined) arrays["a"] = [1m];
+                        (parameter, prefix, hint) = combined
+                            ? ("arrayVariables", $"At most {bound} combined scalar and array variables per call.", $"Send {bound} or fewer total variables, or split the call.")
+                            : ("variables", $"At most {bound} variables per call.", $"Send {bound} or fewer, or split the call.");
+                        break;
+                    case "perArray":
+                    case "perArrayBeforeTotal":
+                        Assert.Equal(512, bound);
+                        if (boundary == "perArrayBeforeTotal")
+                            for (int i = 0; i < 3; i++) arrays["full" + i] = new decimal[512];
+                        arrays["a"] = new decimal[bound + extra];
+                        (parameter, prefix, hint) = ("arrayVariables.a", $"Array variable 'a' exceeds {bound} elements.", $"Keep each array within {bound} elements.");
+                        break;
+                    case "totalArrays":
+                        Assert.Equal(2048, bound);
+                        for (int i = 0; i < 4; i++) arrays["full" + i] = new decimal[512];
+                        arrays["tail"] = new decimal[extra];
+                        (parameter, prefix, hint) = ("arrayVariables", $"Total array variable elements exceed {bound}.", $"Keep combined input array elements within {bound}.");
+                        break;
+                    case "characters":
+                        Assert.Equal(CalculatorLimits.Default.MaxExpressionChars, bound);
+                        expressions = [new { name = "resultValue", expression = "1" + new string(' ', bound - 1 + extra) }];
+                        (parameter, prefix, hint) = ("expressions[0].expression", $"Expression 'resultValue' exceeds {bound} characters.", $"Keep each expression within {bound} characters.");
+                        break;
+                    default: throw new ArgumentOutOfRangeException(nameof(boundary));
+                }
+                var request = JsonSerializer.SerializeToElement(new { expressions, variables = vars, arrayVariables = arrays });
+                if (extra == 1)
+                {
+                    var error = await Assert.ThrowsAsync<ToolException>(() => evaluator.InvokeAsync(request, CancellationToken.None));
+                    Assert.Equal(ToolErrorCodes.LimitExceeded, error.Code);
+                    Assert.Equal(parameter, error.Parameter);
+                    Assert.Equal(hint, error.Hint);
+                    Assert.Equal(FormattableString.Invariant($"{prefix} [MCP sa_evaluate_expressions StandardContract input {key}={bound}]"), error.Message);
+                }
+                else
+                {
+                    using var result = JsonDocument.Parse(await evaluator.InvokeAsync(request, CancellationToken.None));
+                    Assert.Equal(expressions.Length, result.RootElement.GetProperty("okCount").GetInt32());
+                    Assert.Equal(0, result.RootElement.GetProperty("errorCount").GetInt32());
+                }
             }
         }
+    }
+
+    [Fact]
+    public void EvaluatorDocumentLinksToAuthoritativeInputLimitNamesAndExcludesHost()
+    {
+        string docs = Path.Combine(StockAnalyzer.TestSupport.TestRepositoryRoot.Find(), "docs", "MCP", "tools");
+        string reference = File.ReadAllText(Path.Combine(docs, "sa_evaluate_expressions.md"));
+        string disclosure = File.ReadAllText(Path.Combine(docs, "sa_get_capabilities.md"));
+        Assert.Contains("sa_get_capabilities.md#execution-contract-disclosure", reference, StringComparison.Ordinal);
+        Assert.Contains("explicitly excluding this evaluator", reference, StringComparison.Ordinal);
+        Assert.Contains("Input LIMIT_EXCEEDED messages append [MCP sa_evaluate_expressions StandardContract input KEY=VALUE] using the disclosed limit name and effective value.", reference, StringComparison.Ordinal);
+        foreach (string term in new[] { "maxExpressionsPerCall", "maxCombinedInputVariables", "maxInputElementsPerArray", "maxTotalInputArrayElements", "maxExpressionChars",
+                     "StandardContract", "profileAwareReadOnlyCoreOperationsExcludingMcpExpressionEvaluator" })
+            Assert.Contains(term, disclosure, StringComparison.Ordinal);
     }
 
     [Theory]

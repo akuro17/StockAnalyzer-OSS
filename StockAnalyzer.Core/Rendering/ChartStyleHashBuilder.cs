@@ -58,7 +58,10 @@ public sealed record ChartStyleHashSnapshot(
     int? LookbackBars = null,
     string? TypedChartKey = null,
     string? ComparisonSeriesKey = null,
-    string? HorizontalLinesKey = null);
+    string? HorizontalLinesKey = null)
+{
+    public bool OverlayVolumeMA { get; init; }
+}
 
 /// <summary>
 /// Builds canonical <c>key=value\n</c> text from resolved logical chart settings and hashes it with <see cref="ContentHash.OfText"/>.
@@ -166,7 +169,8 @@ public static class ChartStyleHashBuilder
         ChartBackgroundSpec? effectiveBackgroundSpec = null,
         ChartImageSeriesMetadata? typedSeries = null,
         string? comparisonSeriesKey = null,
-        string? horizontalLinesKey = null)
+        string? horizontalLinesKey = null,
+        bool overlayVolumeMA = false)
     {
         bool isAiRecognitionV1 = string.Equals(styleName, AiChartImageStyle.Name, StringComparison.Ordinal);
         if (snapshot is null && !isAiRecognitionV1)
@@ -271,7 +275,10 @@ public static class ChartStyleHashBuilder
             LookbackBars: sparseLookbackBars,
             TypedChartKey: typedSeries?.EffectiveParameters.StyleKey,
             ComparisonSeriesKey: comparisonSeriesKey,
-            HorizontalLinesKey: horizontalLinesKey));
+            HorizontalLinesKey: horizontalLinesKey)
+        {
+            OverlayVolumeMA = overlayVolumeMA,
+        });
     }
 
     /// <summary>Builds the canonical LF-delimited, invariant-culture key-value text (excluding physical font family).</summary>
@@ -440,6 +447,11 @@ public static class ChartStyleHashBuilder
         if (!string.IsNullOrEmpty(snapshot.HorizontalLinesKey))
         {
             AppendLine(sb, "horizontalLines", snapshot.HorizontalLinesKey);
+        }
+
+        if (snapshot.OverlayVolumeMA)
+        {
+            AppendBoolLine(sb, "overlayVolumeMA", true);
         }
 
         return sb.ToString();

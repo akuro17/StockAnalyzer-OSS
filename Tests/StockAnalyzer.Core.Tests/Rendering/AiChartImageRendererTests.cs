@@ -4,9 +4,12 @@ using System.Linq;
 using System.Threading;
 using SkiaSharp;
 using StockAnalyzer.Core.Models;
+using StockAnalyzer.Core.Models.Indicators;
+using StockAnalyzer.Core.Models.Parameters;
 using StockAnalyzer.Core.Models.Settings;
 using StockAnalyzer.Core.ReadOnly;
 using StockAnalyzer.Core.Rendering;
+using StockAnalyzer.Core.Services;
 using StockAnalyzer.Core.Theme;
 using Xunit;
 
@@ -443,5 +446,260 @@ public sealed class AiChartImageRendererTests
 
         Assert.Equal(100, result.Bars.Count);
         Assert.NotEmpty(result.Png);
+    }
+
+    [Fact]
+    public void VolumeLines_120BarsWithPriceSmasAndVolumeMAs_RendersTwoPanelsAndDistinctPixels()
+    {
+        var candles = new List<CandleData>(120);
+        for (int k = 1; k <= 120; k++)
+        {
+            decimal p = 1000m + k;
+            candles.Add(new CandleData(new DateTime(2026, 1, 1).AddDays(k - 1), p, p + 4m, p - 4m, p + 1m, k));
+        }
+
+        IReadOnlyList<decimal?> ComputeSmaClose(int period)
+        {
+            var ind = IndicatorFactory.Default.Create(IndicatorType.SMA)!;
+            ind.Configure(new CoreSmaParameter { Period = period });
+            var core = candles.Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+            return ind.Calculate(core).GetSeries(IndicatorResult.MainSeriesName);
+        }
+
+        IReadOnlyList<decimal?> ComputeVolMa(int period)
+        {
+            var ind = IndicatorFactory.Default.Create(IndicatorType.VolumeMA)!;
+            ind.Configure(new CoreSmaParameter { Period = period });
+            var core = candles.Select(c => new CoreCandleData(c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
+            return ind.Calculate(core).GetSeries(IndicatorResult.MainSeriesName);
+        }
+
+        IReadOnlyList<decimal?> v5Values = ComputeVolMa(5);
+        IReadOnlyList<decimal?> v25Values = ComputeVolMa(25);
+        Assert.Equal(3m, v5Values[4]);
+        Assert.Equal(13m, v25Values[24]);
+        Assert.Equal(118m, v5Values[119]);
+        Assert.Equal(108m, v25Values[119]);
+
+        var overlays = new[]
+        {
+            new AiChartOverlay("s5", IndicatorType.SMA, 5, new[] { new AiChartLineSeries("Main", ComputeSmaClose(5)) }),
+            new AiChartOverlay("s25", IndicatorType.SMA, 25, new[] { new AiChartLineSeries("Main", ComputeSmaClose(25)) }),
+            new AiChartOverlay("s75", IndicatorType.SMA, 75, new[] { new AiChartLineSeries("Main", ComputeSmaClose(75)) }),
+        };
+        var vol5 = new AiChartOscillator("v5", new[] { new AiChartLineSeries("Main", v5Values) }, null, null, false, Type: IndicatorType.VolumeMA);
+        var vol25 = new AiChartOscillator("v25", new[] { new AiChartLineSeries("Main", v25Values) }, null, null, false, Type: IndicatorType.VolumeMA);
+
+        AiChartImageResult control = AiChartImageRenderer.Render(Request(candles, 1280, 960) with { Overlays = overlays });
+        AiChartImageResult onlyV5 = AiChartImageRenderer.Render(Request(candles, 1280, 960) with { Overlays = overlays, VolumeLines = new[] { vol5 } });
+        AiChartImageResult both = AiChartImageRenderer.Render(Request(candles, 1280, 960) with { Overlays = overlays, VolumeLines = new[] { vol5, vol25 } });
+
+        Assert.Equal(new[] { "price", "volume" }, both.Panels.Select(p => p.Id));
+        Assert.Equal(0m, both.Panels[1].ValueMin);
+        Assert.Equal(120m, both.Panels[1].ValueMax);
+        Assert.Equal(new[] { "s5", "s25", "s75", "v5", "v25" }, both.Legend.Select(l => l.Label));
+        Assert.Equal(AiChartImageStyle.AuxiliaryHex[0], both.Legend[3].ColorHex);
+        Assert.Equal(AiChartLineStyle.Solid, both.Legend[3].LineStyle);
+        Assert.Equal(AiChartImageStyle.AuxiliaryWidthPx, both.Legend[3].LineWidthPx);
+        Assert.Equal(AiChartImageStyle.AuxiliaryHex[1], both.Legend[4].ColorHex);
+        Assert.Equal(AiChartLineStyle.Dash, both.Legend[4].LineStyle);
+        Assert.Equal(AiChartImageStyle.AuxiliaryWidthPx, both.Legend[4].LineWidthPx);
+
+        using SKBitmap bmpControl = Decode(control);
+        using SKBitmap bmpOnlyV5 = Decode(onlyV5);
+        using SKBitmap bmpBoth = Decode(both);
+
+        AiChartPanelInfo pricePanel = both.Panels[0];
+        AiChartPanelInfo volPanel = both.Panels[1];
+        int plotLeft = (int)both.Axes.PricePlotLeftPx;
+        int plotRight = (int)both.Axes.PricePlotRightPx;
+
+        // No changed pixels inside price panel interior (excluding legend box at top-right).
+        int pricePlotChanged = 0;
+        for (int y = (int)pricePanel.TopPx + 1; y < (int)pricePanel.BottomPx - 1; y++)
+        {
+            for (int x = plotLeft + 1; x < plotRight - 1; x++)
+            {
+                if (x >= plotRight - 200 && y <= (int)pricePanel.TopPx + 120)
+                {
+                    continue;
+                }
+
+                if (bmpControl.GetPixel(x, y) != bmpBoth.GetPixel(x, y))
+                {
+                    pricePlotChanged++;
+                }
+            }
+        }
+        Assert.Equal(0, pricePlotChanged);
+
+        // Changed pixels inside volume panel for v5 (compare control vs onlyV5) and v25 (compare onlyV5 vs both).
+        int v5VolumeChanged = CountDiffPixels(bmpControl, bmpOnlyV5, plotLeft + 1, plotRight - 1, (int)volPanel.TopPx + 1, (int)volPanel.BottomPx - 1);
+        int v25VolumeChanged = CountDiffPixels(bmpOnlyV5, bmpBoth, plotLeft + 1, plotRight - 1, (int)volPanel.TopPx + 1, (int)volPanel.BottomPx - 1);
+        Assert.True(v5VolumeChanged > 0);
+        Assert.True(v25VolumeChanged > 0);
+    }
+
+    [Fact]
+    public void VolumeLines_FullyClippedAboveVolumeMax_TouchesZeroPixelsInsideVolumePlotIncludingTopRow()
+    {
+        var candles = new List<CandleData>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            candles.Add(new CandleData(new DateTime(2026, 2, 1).AddDays(i), 100m, 105m, 95m, 102m, 0L));
+        }
+
+        // U = 1 when all visible volumes are zero; VolumeMA values of 40 and 1.04 are strictly above U.
+        decimal?[] above40 = Enumerable.Repeat((decimal?)40m, 10).ToArray();
+        decimal?[] above104 = Enumerable.Repeat((decimal?)1.04m, 10).ToArray();
+        var vol40 = new AiChartOscillator("v40", new[] { new AiChartLineSeries("Main", above40) }, null, null, false, Type: IndicatorType.VolumeMA);
+        var vol104 = new AiChartOscillator("v104", new[] { new AiChartLineSeries("Main", above104) }, null, null, false, Type: IndicatorType.VolumeMA);
+
+        AiChartImageResult control = AiChartImageRenderer.Render(Request(candles, 640, 400));
+        AiChartImageResult clipped = AiChartImageRenderer.Render(Request(candles, 640, 400) with { VolumeLines = new[] { vol40, vol104 } });
+
+        Assert.Equal(new[] { "v40", "v104" }, clipped.Legend.Select(l => l.Label));
+        Assert.Equal(1m, clipped.Panels[1].ValueMax);
+
+        using SKBitmap bmpControl = Decode(control);
+        using SKBitmap bmpClipped = Decode(clipped);
+        AiChartPanelInfo volPanel = clipped.Panels[1];
+        int diffInsideIncludingTopRow = CountDiffPixels(
+            bmpControl,
+            bmpClipped,
+            (int)clipped.Axes.PricePlotLeftPx,
+            (int)clipped.Axes.PricePlotRightPx,
+            (int)volPanel.TopPx,
+            (int)volPanel.BottomPx);
+        Assert.Equal(0, diffInsideIncludingTopRow);
+    }
+
+    [Fact]
+    public void VolumeLines_PartialCrossingAndNullGapsAndSingleton_DrawsInteriorOnlyWithoutBorderPinning()
+    {
+        var candles = new List<CandleData>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            candles.Add(new CandleData(new DateTime(2026, 3, 1).AddDays(i), 100m, 105m, 95m, 102m, i == 4 ? 0L : 100L));
+        }
+
+        // Means: [140, 160, 180, 200, 80, 100, 100, 100, 100, 100] with U = 100; bar 4 crosses to strictly interior 80.
+        decimal?[] values = { 140m, 160m, 180m, 200m, 80m, 100m, 100m, 100m, 100m, 100m };
+        var vol5 = new AiChartOscillator("v5", new[] { new AiChartLineSeries("Main", values) }, null, null, false, Type: IndicatorType.VolumeMA);
+
+        AiChartImageResult control = AiChartImageRenderer.Render(Request(candles, 640, 400));
+        AiChartImageResult crossed = AiChartImageRenderer.Render(Request(candles, 640, 400) with { VolumeLines = new[] { vol5 } });
+
+        using SKBitmap bmpControl = Decode(control);
+        using SKBitmap bmpCrossed = Decode(crossed);
+        AiChartPanelInfo volPanel = crossed.Panels[1];
+
+        // Bars 0..2 are strictly above U=100; verify no border pinning on the top row around bars 0..2.
+        int xBar1 = (int)Math.Floor(crossed.Bars[1].XPx);
+        Assert.Equal(bmpControl.GetPixel(xBar1, (int)volPanel.TopPx), bmpCrossed.GetPixel(xBar1, (int)volPanel.TopPx));
+        Assert.Equal(bmpControl.GetPixel(xBar1, (int)volPanel.TopPx + 1), bmpCrossed.GetPixel(xBar1, (int)volPanel.TopPx + 1));
+
+        // Interior bar 4 (value 80 < 100) must have changed pixels in the lower part of the volume plot.
+        int xBar4 = (int)Math.Floor(crossed.Bars[4].XPx);
+        int bar4Diff = CountDiffPixels(bmpControl, bmpCrossed, xBar4 - 2, xBar4 + 3, (int)volPanel.TopPx + 2, (int)volPanel.BottomPx - 1);
+        Assert.True(bar4Diff > 0);
+
+        // Null gaps & N=1 singleton check.
+        var singleCandle = new[] { candles[0] };
+        var singleLine = new AiChartOscillator("v1", new[] { new AiChartLineSeries("Main", new decimal?[] { 50m }) }, null, null, false, Type: IndicatorType.VolumeMA);
+        AiChartImageResult singleCtrl = AiChartImageRenderer.Render(Request(singleCandle, 640, 400));
+        AiChartImageResult singleRes = AiChartImageRenderer.Render(Request(singleCandle, 640, 400) with { VolumeLines = new[] { singleLine } });
+        using SKBitmap bmpSingleCtrl = Decode(singleCtrl);
+        using SKBitmap bmpSingleRes = Decode(singleRes);
+        Assert.True(CountDiffPixels(bmpSingleCtrl, bmpSingleRes, (int)singleRes.Axes.PricePlotLeftPx, (int)singleRes.Axes.PricePlotRightPx, (int)singleRes.Panels[1].TopPx, (int)singleRes.Panels[1].BottomPx) > 0);
+    }
+
+    [Fact]
+    public void VolumeLines_MalformedInputs_ThrowArgumentExceptionInBothRenderPaths()
+    {
+        IReadOnlyList<CandleData> candles = Candles(10);
+        decimal?[] valid = Enumerable.Repeat((decimal?)500m, 10).ToArray();
+        AiChartOscillator ValidLine(string id = "v5") => new(id, new[] { new AiChartLineSeries("Main", valid) }, null, null, false, Type: IndicatorType.VolumeMA);
+
+        var snapshot = new ChartAppearanceSnapshot(new GlobalChartSettings(), AppThemeMode.Light, ThemeColors.Light, new Dictionary<IndicatorType, CoreIndicatorSettings>(), Array.Empty<string>());
+        using ChartRenderProfile userProfile = ChartRenderProfile.CreateUserSettings(snapshot, includeHeader: false);
+        var extOpts = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.Candlestick, IncludeHeader: false);
+
+        void AssertBothPathsThrow(AiChartImageRequest req)
+        {
+            Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(req));
+            Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(req with { LayoutOptions = extOpts }, userProfile));
+        }
+
+        AssertBothPathsThrow(Request(candles, volume: false) with { VolumeLines = new[] { ValidLine() } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { Type = null } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { Type = IndicatorType.RSI } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new AiChartOscillator[] { null! } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { Series = new[] { new AiChartLineSeries("Main", new decimal?[] { 1m }) } } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { Series = new[] { new AiChartLineSeries("Signal", valid) } } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { Series = new[] { new AiChartLineSeries("Main", valid), new AiChartLineSeries("Extra", valid) } } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { Series = new[] { new AiChartLineSeries("Main", new decimal?[] { -1m, 1m, 1m, 1m, 1m, 1m, 1m, 1m, 1m, 1m }) } } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { HistogramValues = valid } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { FixedMin = 0m, FixedMax = 100m } } });
+        AssertBothPathsThrow(Request(candles) with { VolumeLines = new[] { ValidLine() with { IncludeZeroBaseline = true } } });
+        AssertBothPathsThrow(Request(candles) with
+        {
+            Oscillators = new[] { new AiChartOscillator("rsi", new[] { new AiChartLineSeries("Main", valid) }, null, null, false, Type: IndicatorType.RSI) },
+            VolumeLines = new[] { ValidLine("v5"), ValidLine("v25") },
+        });
+    }
+
+    [Fact]
+    public void VolumeLines_IncompatibleModesAndTypedSeries_ThrowArgumentException()
+    {
+        List<CandleData> candles = Candles(20);
+        decimal?[] valid = Enumerable.Repeat((decimal?)500m, 20).ToArray();
+        var volLine = new AiChartOscillator("v5", new[] { new AiChartLineSeries("Main", valid) }, null, null, false, Type: IndicatorType.VolumeMA);
+        var snapshot = new ChartAppearanceSnapshot(new GlobalChartSettings(), AppThemeMode.Light, ThemeColors.Light, new Dictionary<IndicatorType, CoreIndicatorSettings>(), Array.Empty<string>());
+        using ChartRenderProfile userProfile = ChartRenderProfile.CreateUserSettings(snapshot, includeHeader: false);
+
+        AiChartImageRequest baseReq = Request(candles, 640, 400) with { VolumeLines = new[] { volLine } };
+
+        Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(
+            baseReq with { LayoutOptions = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.None, IncludeHeader: false) },
+            userProfile));
+        Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(
+            baseReq with { LayoutOptions = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.CloseLine, IncludeHeader: false) },
+            userProfile));
+        Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(
+            baseReq with { LayoutOptions = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.CloseArea, IncludeHeader: false) },
+            userProfile));
+        Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(
+            baseReq with { LayoutOptions = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.Candlestick, Preset: AiChartPreset.Sparkline, IncludeHeader: false) },
+            userProfile));
+
+        using var budget = new ResourceBudgetCoordinator(explicitCeilingBytes: 100_000_000);
+        ResolvedChartRenderSpec haSpec = ChartTypeRenderContract.Resolve(ChartType.HeikinAshi, null, new GlobalChartSettings());
+        using ChartTypeSeries haSeries = ChartTypeSeriesBuilder.Build(haSpec, candles, 0, candles.Count, budget);
+        Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(
+            baseReq with { TypedSeries = haSeries, LayoutOptions = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.Candlestick, IncludeHeader: false) },
+            userProfile));
+
+        ResolvedChartRenderSpec lineSpec = ChartTypeRenderContract.Resolve(ChartType.Line, null, new GlobalChartSettings());
+        using ChartTypeSeries lineSeries = ChartTypeSeriesBuilder.Build(lineSpec, candles, 0, candles.Count, budget);
+        Assert.Throws<ArgumentException>(() => AiChartImageRenderer.Render(
+            baseReq with { TypedSeries = lineSeries, LayoutOptions = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.CloseLine, IncludeHeader: false) },
+            userProfile));
+    }
+
+    private static int CountDiffPixels(SKBitmap a, SKBitmap b, int left, int right, int top, int bottom)
+    {
+        int diff = 0;
+        for (int y = top; y < bottom; y++)
+        {
+            for (int x = left; x < right; x++)
+            {
+                if (a.GetPixel(x, y) != b.GetPixel(x, y))
+                {
+                    diff++;
+                }
+            }
+        }
+        return diff;
     }
 }

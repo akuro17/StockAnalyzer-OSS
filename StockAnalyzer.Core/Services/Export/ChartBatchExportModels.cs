@@ -187,6 +187,8 @@ public sealed record ChartBatchIndicatorInput(
 {
     public IReadOnlyList<KeyValuePair<string, string>> StyleHashParameters { get; init; } =
         StyleHashParameters ?? Array.Empty<KeyValuePair<string, string>>();
+
+    public bool HasDisallowedVolumeInputOverrides { get; init; }
 }
 
 /// <summary>Normalized comparison series member requested for same-axis batch export.</summary>
@@ -269,6 +271,7 @@ public sealed record ChartBatchExportRequest
     public ChartBatchExportLimits Limits { get; init; } = ChartBatchExportLimits.GuiDefaults;
     public Func<string, string, string, ChartImageSeriesMetadata, string>? TypedRowSerializer { get; init; }
     public IReadOnlyList<AiChartHorizontalLine>? HorizontalLines { get; init; }
+    public bool OverlayVolumeMA { get; init; }
 }
 
 /// <summary>Structured per-item failure sample included in a batch summary.</summary>

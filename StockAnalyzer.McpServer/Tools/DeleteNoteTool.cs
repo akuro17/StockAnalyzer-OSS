@@ -8,11 +8,13 @@ namespace StockAnalyzer.McpServer.Tools;
 internal sealed class DeleteNoteTool : INotesWriteTool
 {
     private readonly INoteExternalWriteService _writer;
+    private readonly INoteSinglePreviewService? _preview;
     private readonly ClientIdentity _identity;
 
-    public DeleteNoteTool(INoteExternalWriteService writer, ClientIdentity identity)
+    public DeleteNoteTool(INoteExternalWriteService writer, INoteSinglePreviewService? preview, ClientIdentity identity)
     {
         _writer = writer;
+        _preview = preview;
         _identity = identity;
     }
 
@@ -34,12 +36,19 @@ internal sealed class DeleteNoteTool : INotesWriteTool
     public string? ExampleArgumentsJson =>
         "{\"noteId\":\"3f2b8c1e-5d4a-4e7f-9b6c-1a2d3e4f5a6b\",\"expectedRevision\":\"2026-12-05T10:20:30.1234567+09:00\"}";
 
-    public string InputSchemaJson => NoteWriteToolSupport.AddNoteRevisionIdentity(ToolSchema.Object()).Build();
+    public string InputSchemaJson => NoteWriteToolSupport.AddNoteRevisionIdentity(ToolSchema.Object())
+        .Boolean(NoteWriteToolSupport.DryRunArgument, NoteWriteToolSupport.DryRunDescription).Build();
 
     public async Task<string> InvokeAsync(JsonElement arguments, CancellationToken cancellationToken)
     {
         Guid noteId = NoteWriteToolSupport.RequiredNoteId(arguments);
         string revision = NoteWriteToolSupport.RequiredRevision(arguments);
+        if (ToolArgs.Boolean(arguments, NoteWriteToolSupport.DryRunArgument) ?? false)
+        {
+            var preview = await NoteWriteToolSupport.RequirePreview(_preview).PreviewDeleteAsync(noteId, revision, cancellationToken).ConfigureAwait(false);
+            return NoteWriteToolSupport.PreviewAnswer(preview, "delete", noteId);
+        }
+
         return NoteWriteToolSupport.Answer(await _writer.SoftDeleteAsync(noteId, revision, _identity.Label, cancellationToken).ConfigureAwait(false));
     }
 }

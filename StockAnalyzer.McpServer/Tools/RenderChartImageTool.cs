@@ -157,6 +157,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 .String(ThemeModeArgument, "Theme for UserSettings. Default Current.", allowedValues: new[] { ThemeModeCurrent, ThemeModeDark, ThemeModeLight })
                 .Boolean(IncludeHeaderArgument, "Draw header band (UserSettings default true).")
                 .Boolean(IncludeVolumeArgument, "Draw volume panel. Default true (false for Sparkline/None).")
+                .Boolean(ChartImageToolSupport.OverlayVolumeMAArgument, "Overlay VolumeMA lines in volume panel. Default false.")
                 .Boolean(IncludeHistogramArgument, "Draw oscillator histogram bars. Default false.")
                 .Boolean(IncludeSavedDrawingsArgument, "Draw saved user chart drawings. Default false.")
                 .Boolean(IncludeBarCoordinatesArgument, $"Include bars coordinate array. Default {(_compactDefaults ? "false" : "true")}.")
@@ -206,6 +207,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         DateOnly? endDate = ToolArgs.Date(arguments, EndDateArgument);
         bool completeBarsOnly = ToolArgs.Boolean(arguments, CompleteBarsOnlyArgument) ?? false;
         bool? explicitIncludeVolume = ToolArgs.Boolean(arguments, IncludeVolumeArgument);
+        bool overlayVolumeMA = ChartImageToolSupport.ParseOverlayVolumeMA(arguments);
         bool includeHistogram = ToolArgs.Boolean(arguments, IncludeHistogramArgument) ?? false;
         bool includeSavedDrawings = ToolArgs.Boolean(arguments, IncludeSavedDrawingsArgument) ?? false;
         bool includeBarCoordinates = ToolArgs.Boolean(arguments, IncludeBarCoordinatesArgument) ?? !_compactDefaults;
@@ -373,26 +375,38 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             _limits,
             preflightBarCount,
             effectiveIncludeHeader);
-        if (preflightBarCount.HasValue)
-        {
-            CheckSize(width, height, preflightBarCount.Value, includeVolume, oscillatorItems.Count, headerHeightPx: 0, preflightLayout);
-        }
 
-        var bindItems = overlayItems.Select((item, i) => (item, $"{OverlaysArgument}[{i}]"))
-            .Concat(oscillatorItems.Select((item, i) => (item, $"{OscillatorsArgument}[{i}]")))
-            .ToList();
-        var colorOverrides = new List<(string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors)>(bindItems.Count);
-        for (int i = 0; i < bindItems.Count; i++)
-        {
-            _ = ChartImageToolSupport.ComparisonTarget(bindItems[i].item, "targetSymbol", bindItems[i].Item2 + ".targetSymbol", comparisonRaw is not null);
-            colorOverrides.Add(ChartImageToolSupport.ReadIndicatorColorOverrides(bindItems[i].item, bindItems[i].Item2));
-        }
+        List<(JsonElement item, string)> bindItems;
+        List<(string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors)> colorOverrides;
+        List<RequestedIndicator> requests;
+        int physicalOscillatorCount;
 
-        List<RequestedIndicator> requests = _binder.Bind(bindItems, timeFrame);
-        _chain.Apply(requests);
-        for (int i = 0; i < requests.Count; i++)
+        if (overlayVolumeMA)
         {
-            CheckDrawable(requests[i], requests, isOverlay: i < overlayItems.Count);
+            (bindItems, colorOverrides, requests) = BindIndicators(overlayItems, oscillatorItems, timeFrame, comparisonRaw is not null);
+            ChartImageToolSupport.ValidateOverlayVolumeMA(
+                includeVolume,
+                comparisonRaw is not null,
+                ext,
+                exportIndicatorsSeparately: false,
+                overlayItems.Count,
+                oscillatorItems,
+                requests);
+            physicalOscillatorCount = ChartImageToolSupport.CountPhysicalOscillators(requests, overlayItems.Count, overlayVolumeMA: true);
+            if (preflightBarCount.HasValue)
+            {
+                CheckSize(width, height, preflightBarCount.Value, includeVolume, physicalOscillatorCount, headerHeightPx: 0, preflightLayout);
+            }
+        }
+        else
+        {
+            physicalOscillatorCount = oscillatorItems.Count;
+            if (preflightBarCount.HasValue)
+            {
+                CheckSize(width, height, preflightBarCount.Value, includeVolume, physicalOscillatorCount, headerHeightPx: 0, preflightLayout);
+            }
+
+            (bindItems, colorOverrides, requests) = BindIndicators(overlayItems, oscillatorItems, timeFrame, comparisonRaw is not null);
         }
 
         ChartAppearanceSnapshot? appearanceSnapshot = null;
@@ -451,7 +465,7 @@ internal sealed class RenderChartImageTool : IMcpImageTool
             int headerHeightPx = userProfile?.HeaderHeightPx ?? 0;
             if (preflightBarCount.HasValue && headerHeightPx > 0)
             {
-                CheckSize(width, height, preflightBarCount.Value, includeVolume, oscillatorItems.Count, headerHeightPx, layoutOptions);
+                CheckSize(width, height, preflightBarCount.Value, includeVolume, physicalOscillatorCount, headerHeightPx, layoutOptions);
             }
 
             var warnings = new List<string>();
@@ -715,13 +729,14 @@ internal sealed class RenderChartImageTool : IMcpImageTool
 
             if (startDate.HasValue)
             {
-                CheckSize(width, height, drawn, includeVolume, oscillatorItems.Count, headerHeightPx, layoutOptions);
+                CheckSize(width, height, drawn, includeVolume, physicalOscillatorCount, headerHeightPx, layoutOptions);
             }
 
             List<CandleData> drawnCandles = loaded.GetRange(windowStart, drawn);
 
             var overlays = new List<AiChartOverlay>();
             var oscillators = new List<AiChartOscillator>();
+            var volumeLines = new List<AiChartOscillator>();
             var drawnIndicatorSpecs = new List<(string Id, string Type, string Panel, JsonElement Item, IReadOnlyList<string> SeriesNames)>();
             if (requests.Count > 0)
             {
@@ -731,6 +746,30 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     CandleData candle = loaded[cIdx];
                     core[cIdx] = new CoreCandleData(candle.Timestamp, candle.Open, candle.High, candle.Low, candle.Close, candle.Volume);
                 }
+
+                if (overlayVolumeMA)
+                {
+                    for (int i = overlayItems.Count; i < requests.Count; i++)
+                    {
+                        RequestedIndicator volRequest = requests[i];
+                        var volType = Enum.Parse<IndicatorType>(volRequest.Entry.Type);
+                        if (!AiChartVolumeLinePolicy.IsVolumeMovingAverage(volType))
+                        {
+                            continue;
+                        }
+
+                        int period = AiChartVolumeLinePolicy.ResolveVolumeMAPeriod(volRequest.Settings.ParameterObject);
+                        if (!AiChartVolumeLinePolicy.ValidateVolumeWindowForMA(core, period, cancellationToken, out string? safetyError))
+                        {
+                            throw new ToolException(
+                                ToolErrorCodes.InvalidIndicatorParameter,
+                                $"{volRequest.Entry.Type} could not be calculated: {safetyError}",
+                                volRequest.Path,
+                                CalculatorHint);
+                        }
+                    }
+                }
+
                 Dictionary<string, IIndicatorResult> results = await CalculateAsync(core, requests.Select(r => r.Settings).ToList(), timeFrame, endDate, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 for (int i = 0; i < requests.Count; i++)
@@ -747,11 +786,12 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     }
 
                     bool isOverlay = i < overlayItems.Count;
+                    bool isVolumeLine = !isOverlay && overlayVolumeMA && AiChartVolumeLinePolicy.IsVolumeMovingAverage(type);
                     bool ichimoku = type == IndicatorType.Ichimoku;
                     IReadOnlyList<AiChartSelectedSeries> selected = ichimoku
                         ? AiChartSeriesSelector.SelectNamed(result, ChartImageToolSupport.IchimokuDrawnSeries, windowStart, drawn)
                         : AiChartSeriesSelector.Select(type, result, windowStart, drawn, request.Settings.ParameterObject);
-                    IReadOnlyList<decimal?>? histogram = !isOverlay && includeHistogram
+                    IReadOnlyList<decimal?>? histogram = !isOverlay && !isVolumeLine && includeHistogram
                         ? AiChartSeriesSelector.SelectHistogram(type, result, windowStart, drawn, request.Settings.ParameterObject)
                         : null;
                     if (selected.Count == 0 && histogram is null)
@@ -789,6 +829,20 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                             AddOnce(notes, IchimokuOmissionNote);
                             AddOnce(notes, IchimokuFutureNote);
                         }
+                    }
+                    else if (isVolumeLine)
+                    {
+                        volumeLines.Add(new AiChartOscillator(
+                            request.Id,
+                            series,
+                            FixedMin: null,
+                            FixedMax: null,
+                            IncludeZeroBaseline: false,
+                            HistogramValues: null,
+                            Type: type,
+                            ColorHexOverride: colorHexOverride,
+                            SeriesColorHexOverrides: seriesColorOverrides));
+                        drawnIndicatorSpecs.Add((request.Id, request.Entry.Type, AiChartVolumeLinePolicy.VolumePanelId, bindItems[i].item, selected.Select(s => s.Name).ToArray()));
                     }
                     else
                     {
@@ -891,7 +945,10 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 headerMetadata,
                 layoutOptions,
                 typedSeries,
-                HorizontalLines: horizontalLines);
+                HorizontalLines: horizontalLines)
+            {
+                VolumeLines = volumeLines.Count > 0 ? volumeLines : null,
+            };
 
             async Task<ChartTypeSeries?> BuildTypedSeriesAsync()
             {
@@ -944,6 +1001,24 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                 }
             }
 
+            if (overlayVolumeMA && volumeLines.Count > 0)
+            {
+                AiChartPanelInfo? volumePanelInfo = null;
+                for (int p = 0; p < image.Panels.Count; p++)
+                {
+                    if (image.Panels[p].Kind == AiChartPanelKind.Volume)
+                    {
+                        volumePanelInfo = image.Panels[p];
+                        break;
+                    }
+                }
+
+                if (volumePanelInfo is not null && AiChartVolumeLinePolicy.HasClippedVolumeLine(volumeLines, volumePanelInfo.ValueMax))
+                {
+                    AddOnce(notes, AiChartVolumeLinePolicy.ClippingNote);
+                }
+            }
+
             string? standaloneIndicatorId = ext.SeriesType == AiChartPrimarySeriesType.None && drawnIndicatorSpecs.Count == 1
                 ? drawnIndicatorSpecs[0].Id
                 : null;
@@ -974,7 +1049,8 @@ internal sealed class RenderChartImageTool : IMcpImageTool
                     defaultLookbackBars: _limits.MaxCandlesPerRequest,
                     effectiveBackgroundSpec: effectiveBackgroundSpec,
                     typedSeries: image.TypedSeries,
-                    horizontalLinesKey: ChartStyleHashBuilder.FormatHorizontalLinesForHash(horizontalLines));
+                    horizontalLinesKey: ChartStyleHashBuilder.FormatHorizontalLinesForHash(horizontalLines),
+                    overlayVolumeMA: overlayVolumeMA);
                 string resolvedFontFamily = string.IsNullOrWhiteSpace(_limits.ChartImageFontFamily)
                     ? DefaultResolvedFontFamily
                     : _limits.ChartImageFontFamily.Trim();
@@ -1024,6 +1100,35 @@ internal sealed class RenderChartImageTool : IMcpImageTool
         {
             userProfile?.Dispose();
         }
+    }
+
+    private (
+        List<(JsonElement item, string)> BindItems,
+        List<(string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors)> ColorOverrides,
+        List<RequestedIndicator> Requests) BindIndicators(
+        List<JsonElement> overlayItems,
+        List<JsonElement> oscillatorItems,
+        TimeFrame timeFrame,
+        bool isComparison)
+    {
+        var bindItems = overlayItems.Select((item, i) => (item, $"{OverlaysArgument}[{i}]"))
+            .Concat(oscillatorItems.Select((item, i) => (item, $"{OscillatorsArgument}[{i}]")))
+            .ToList();
+        var colorOverrides = new List<(string? ColorHex, IReadOnlyDictionary<string, string>? SeriesColors)>(bindItems.Count);
+        for (int i = 0; i < bindItems.Count; i++)
+        {
+            _ = ChartImageToolSupport.ComparisonTarget(bindItems[i].item, "targetSymbol", bindItems[i].Item2 + ".targetSymbol", isComparison);
+            colorOverrides.Add(ChartImageToolSupport.ReadIndicatorColorOverrides(bindItems[i].item, bindItems[i].Item2));
+        }
+
+        List<RequestedIndicator> requests = _binder.Bind(bindItems, timeFrame);
+        _chain.Apply(requests);
+        for (int i = 0; i < requests.Count; i++)
+        {
+            CheckDrawable(requests[i], requests, isOverlay: i < overlayItems.Count);
+        }
+
+        return (bindItems, colorOverrides, requests);
     }
 
     private static void AddOnce(List<string> notes, string note)

@@ -41,6 +41,142 @@ namespace StockAnalyzer.Avalonia.ViewModels;
 
 public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IRecipient<TickerSelectedMessage>, IRecipient<TickerRowClickedMessage>, IRecipient<TickerDataRefreshedMessage>, IRecipient<ChartPeriodChangedMessage>, IRecipient<ChartTimeframeChangedMessage>, IRecipient<PredictionConfigurationChangedMessage>, IDisposable
 {
+    /// <summary>
+    /// Session-volatile unique identifier for this chart surface instance.
+    /// Changes on application restart or tab recreation; callers must re-query ListChartTargets.
+    /// </summary>
+    public Guid InstanceId { get; } = Guid.NewGuid();
+
+    internal bool IsDisposed => _isDisposed;
+    internal bool IsDrawingEditInProgress => _drawingEditCoordinator?.IsEditing == true;
+    internal long DrawingBaseRevision => _drawingsBaseRevision;
+    internal bool CheckDrawingsStale() => IsDrawingsStale();
+
+    /// <summary>
+    /// Isolated read-only storage for pending AI-owned drawings rendered as a live overlay.
+    /// Never stored inside <see cref="ObjectManager"/> and never mutates user drawings.
+    /// </summary>
+    public Drawing.AiDrawingOverlayStore AiOverlayStore { get; } = new();
+
+    internal Core.Interfaces.IAiDrawingWriteService? AiDrawingWriteService { get; set; }
+    private long _aiOverlayRefreshSequence;
+
+    private sealed class AiOverlayCaptureState
+    {
+        public AiOverlayCaptureState(ChartViewModel viewModel) => ViewModel = viewModel;
+        public ChartViewModel ViewModel { get; }
+        public bool ShouldProceed { get; set; }
+        public string Symbol { get; set; } = string.Empty;
+        public TimeframeType DrawingTimeFrame { get; set; }
+        public ChartDrawingContextType Context { get; set; }
+        public Core.Services.SymbolLookupSnapshot? LookupSnapshot { get; set; }
+        public Core.Interfaces.IAiDrawingWriteService? Service { get; set; }
+        public long Sequence { get; set; }
+    }
+
+    private AiOverlayCaptureState CaptureAiOverlayStateOnUiThread()
+    {
+        var state = new AiOverlayCaptureState(this);
+        if (Volatile.Read(ref _disposeClaimed) != 0)
+        {
+            return state;
+        }
+
+        state.Symbol = Symbol;
+        state.DrawingTimeFrame = SelectedTimeFrame;
+        if (string.IsNullOrWhiteSpace(state.Symbol)
+            || IsSymbolSynthetic(state.Symbol)
+            || !Core.Services.MonitoringTimeframes.IsSupported(state.DrawingTimeFrame))
+        {
+            AiOverlayStore.Clear();
+            _dispatcherService.Post(static vm => vm.RequestRender(RenderReason.OverlayChanged), this);
+            return state;
+        }
+
+        Core.Interfaces.IAiDrawingWriteService? service = AiDrawingWriteService
+            ?? App.Current?.Services?.GetService<Core.Interfaces.IAiDrawingWriteService>();
+        if (service is null)
+        {
+            return state;
+        }
+
+        state.Service = service;
+        state.Context = _currentContextType;
+        state.LookupSnapshot = _currentLookupSnapshot;
+        state.Sequence = Interlocked.Increment(ref _aiOverlayRefreshSequence);
+        state.ShouldProceed = true;
+        return state;
+    }
+
+    /// <summary>
+    /// Captures chart state strictly on the UI thread, reads the current symbol/timeframe AI drawing
+    /// document off the UI thread, publishes an immutable snapshot via <see cref="AiDrawingOverlayStore"/>
+    /// guarded by a monotonic sequence counter, and notifies the UI thread via a zero-allocation static lambda.
+    /// </summary>
+    public async Task RefreshAiOverlayAsync(CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _disposeClaimed) != 0)
+        {
+            return;
+        }
+
+        AiOverlayCaptureState capture;
+        if (_dispatcherService.CheckAccess())
+        {
+            capture = CaptureAiOverlayStateOnUiThread();
+        }
+        else
+        {
+            var box = new AiOverlayCaptureState(this);
+            await _dispatcherService.PostAsync(static s =>
+            {
+                AiOverlayCaptureState captured = s.ViewModel.CaptureAiOverlayStateOnUiThread();
+                s.ShouldProceed = captured.ShouldProceed;
+                s.Symbol = captured.Symbol;
+                s.DrawingTimeFrame = captured.DrawingTimeFrame;
+                s.Context = captured.Context;
+                s.LookupSnapshot = captured.LookupSnapshot;
+                s.Service = captured.Service;
+                s.Sequence = captured.Sequence;
+                return Task.CompletedTask;
+            }, box).ConfigureAwait(false);
+            capture = box;
+        }
+
+        if (!capture.ShouldProceed || capture.Service is null)
+        {
+            return;
+        }
+
+        TimeFrame coreTf = capture.DrawingTimeFrame.ToCoreTimeFrame();
+        DrawingDocumentKey key = new(capture.Symbol, capture.DrawingTimeFrame);
+
+        AiDrawingDocumentState? doc;
+        try
+        {
+            (doc, _) = await Task.Run(
+                () => capture.Service.ReadSnapshotAsync(capture.Symbol, coreTf, auditLimit: 0, capture.LookupSnapshot, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to refresh AI drawing overlay for {Symbol} ({TimeFrame}).", capture.Symbol, coreTf);
+            return;
+        }
+
+        if (Volatile.Read(ref _disposeClaimed) != 0 || capture.Sequence != Volatile.Read(ref _aiOverlayRefreshSequence))
+        {
+            return;
+        }
+
+        AiOverlayStore.PublishFromDocument(key, capture.Context, doc);
+        _dispatcherService.Post(static vm => vm.RequestRender(RenderReason.OverlayChanged), this);
+    }
+
     private static int _dtwRequestIdCounter = 0;
     private CancellationTokenSource? _dtwSearchCts;
     private long _relLineRequestIdCounter;
@@ -734,7 +870,7 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         return syncService.SyncSingleTickerAsync(symbol, () => LoadDataAsync());
     }
 
-    private void ApplyIndicators(IEnumerable<CoreIndicatorSettings> newIndicators)
+    internal void ApplyIndicators(IEnumerable<CoreIndicatorSettings> newIndicators)
     {
         if (!_dispatcherService.CheckAccess())
         {
@@ -943,6 +1079,8 @@ public partial class ChartViewModel : ViewModelBase, IChartRenderSettings, IReci
         if (Interlocked.Exchange(ref _disposeClaimed, 1) != 0) return;
 
         _isDisposed = true;
+        Interlocked.Increment(ref _aiOverlayRefreshSequence);
+        AiOverlayStore.Clear();
         _predictionRequestId++;
         _attentionHeatmap?.Dispose();
 

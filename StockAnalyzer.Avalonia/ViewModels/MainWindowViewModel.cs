@@ -2226,6 +2226,7 @@ public partial class MainWindowViewModel : ViewModelBase,
     public void PrepareExit()
     {
         _isExiting = true;
+        TickerListViewModel.StopTagEdits();
 
         // Cancel any pending debounced saves to ensure the final Flush is atomic
         _layoutSaveScheduler.Cancel();

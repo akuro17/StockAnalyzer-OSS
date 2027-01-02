@@ -10,6 +10,8 @@ namespace StockAnalyzer.McpServer.Tools;
 internal static class NoteWriteToolSupport
 {
     public const string NoteIdArgument = "noteId";
+    public const string DryRunArgument = "dryRun";
+    public const string DryRunDescription = "True previews without writing; omitted/null/false applies.";
     public const string BodyArgument = "body";
     public const string RelatedTickerArgument = NoteClearFields.RelatedTicker;
     public const string CatalystDateArgument = NoteClearFields.CatalystDate;
@@ -174,6 +176,30 @@ internal static class NoteWriteToolSupport
             writer.WriteString("updatedAt", ToolJson.FormatDateTime(note.UpdatedAt));
             writer.WriteNumber("hashtagCount", note.Hashtags.Length);
             writer.WriteNumber("linkUrlCount", note.LinkUrls.Length);
+            writer.WriteEndObject();
+        });
+    }
+
+    internal static INoteSinglePreviewService RequirePreview(INoteSinglePreviewService? preview)
+        => preview ?? throw Failure(NoteWriteStatus.Unavailable, null, null);
+
+    internal static string PreviewAnswer(NoteWritePreview result, string operation, Guid? id, string? conflictMessage = null, string? conflictHint = null)
+    {
+        if (result.Status is not (NoteWriteStatus.Created or NoteWriteStatus.AlreadyExists or NoteWriteStatus.Updated
+            or NoteWriteStatus.Unchanged or NoteWriteStatus.Deleted or NoteWriteStatus.AlreadyDeleted))
+            throw Failure(result.Status, conflictMessage, conflictHint);
+        return ToolJson.Build(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteBoolean(DryRunArgument, true);
+            writer.WriteBoolean("committed", false);
+            writer.WriteString("operation", operation);
+            writer.WriteString("status", result.Status.ToString());
+            writer.WriteString(NoteIdArgument, id?.ToString("D"));
+            writer.WriteBoolean("serverAssignedOnCommit", id is null);
+            writer.WriteStartArray("changedFields");
+            foreach (string field in result.ChangedFields) writer.WriteStringValue(field);
+            writer.WriteEndArray();
             writer.WriteEndObject();
         });
     }

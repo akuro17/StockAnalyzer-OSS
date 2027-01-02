@@ -14,8 +14,23 @@ using StockAnalyzer.TestSupport;
 namespace StockAnalyzer.Tests.McpServer;
 
 /// <summary>MPD01 catalog-only contract matrix. Real handlers/registry; no market calculation substitutes.</summary>
-public sealed class McpCatalogContractTests
+public sealed class McpCatalogContractTests(Xunit.Abstractions.ITestOutputHelper measurements)
 {
+    private static string ProjectSingleNotePreviewCatalog(string wire)
+    {
+        var copy = JsonNode.Parse(wire)!;
+        foreach (var tool in copy["result"]!["tools"]!.AsArray().Where(t =>
+            t!["name"]!.GetValue<string>() is "sa_create_note" or "sa_update_note" or "sa_delete_note"))
+        {
+            var schema = tool!["inputSchema"]!;
+            var props = schema["properties"]!.AsObject();
+            Assert.Equal("""{"type":"boolean","description":"True previews without writing; omitted/null/false applies."}""", props["dryRun"]!.ToJsonString());
+            Assert.DoesNotContain("dryRun", schema["required"]!.AsArray().Select(k => k!.GetValue<string>()));
+            Assert.True(props.Remove("dryRun")); // This copy is for the historical digest and budgets only.
+        }
+        return copy.ToJsonString();
+    }
+
     // Original MPD01 projection plus approved CMT03-CMT05 and CMT19 comparisonSeries changes.
     // SyncMcpNotes v1.0.2 adds the existing Portfolio input and approved SMN03/SMN06 schemas.
     // The search snapshot adds only the approved Notes-enabled index order.
@@ -66,7 +81,7 @@ public sealed class McpCatalogContractTests
             string f = (await full.Dispatcher.DispatchAsync(ListRequest, CancellationToken.None))!;
             string l = (await lean.Dispatcher.DispatchAsync(ListRequest, CancellationToken.None))!;
             bool expectRender = c.Profile.Split(',').Any(profile => profile is "all" or "technical");
-            string legacyWire = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(ProjectAnalysisCatalog(f, c.Format == McpResponseFormat.Dual))), expectRender, expectExport: (c.Mask & 16) != 0);
+            string legacyWire = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(ProjectAnalysisCatalog(ProjectSingleNotePreviewCatalog(f), c.Format == McpResponseFormat.Dual))), expectRender, expectExport: (c.Mask & 16) != 0);
             using JsonDocument rawDirect = JsonDocument.Parse(f);
             var fd = JsonNode.Parse(f)!; var ld = JsonNode.Parse(l)!;
             JsonArray ft = fd["result"]!["tools"]!.AsArray(); JsonArray lt = ld["result"]!["tools"]!.AsArray();
@@ -74,7 +89,9 @@ public sealed class McpCatalogContractTests
             Assert.Equal(full.Tools.CallableTools.Any(t => !t.Tool.IsReadOnly) ? 3 : 2, lt.Count);
             int fullBytes = Encoding.UTF8.GetByteCount(f);
             int leanBytes = Encoding.UTF8.GetByteCount(l);
+            McpTestSupport.AssertDirectCatalogWithinBudget(f, rawDirect.RootElement.GetProperty("result").GetProperty("tools"), key);
             Assert.True(leanBytes < McpTestSupport.ProgressiveToolsListByteBudget, $"{key}: leanBytes {leanBytes} >= {McpTestSupport.ProgressiveToolsListByteBudget}");
+            measurements.WriteLine($"Top7D profile={key} N={ft.Count} direct={fullBytes} progressive={leanBytes} desc={ft.Sum(t => Encoding.UTF8.GetByteCount(t!["description"]!.GetValue<string>()))} maxTool={ft.Max(t => Encoding.UTF8.GetByteCount(t!.ToJsonString()))} maxDesc={ft.Max(t => Encoding.UTF8.GetByteCount(t!["description"]!.GetValue<string>()))}");
             string groupKey = $"{c.Mask}:{c.Format}:{c.Compact}:{c.Custom}:{c.Protocol}";
             if (c.Profile == "all")
             {
@@ -330,16 +347,22 @@ public sealed class McpCatalogContractTests
             var tools = doc.RootElement.GetProperty("result").GetProperty("tools");
             int bytes = Encoding.UTF8.GetByteCount(response);
             int descriptions = tools.EnumerateArray().Sum(t => Encoding.UTF8.GetByteCount(t.GetProperty("description").GetString()!));
+            measurements.WriteLine($"Top7D mask={mask} progressive={leanMode} N={tools.GetArrayLength()} bytes={bytes} desc={descriptions} maxTool={tools.EnumerateArray().Max(t => Encoding.UTF8.GetByteCount(t.GetRawText()))} maxDesc={tools.EnumerateArray().Max(t => Encoding.UTF8.GetByteCount(t.GetProperty("description").GetString()!))}");
             if (leanMode)
             {
                 Assert.Equal(mask == 0 ? 2 : 3, tools.GetArrayLength());
                 Assert.True(bytes * 10 <= fullBytes, $"mask {mask}: lean {bytes} * 10 > full {fullBytes}");
                 Assert.True(bytes < McpTestSupport.ProgressiveToolsListByteBudget, $"mask {mask}: lean {bytes} >= {McpTestSupport.ProgressiveToolsListByteBudget}");
+                if (Environment.GetEnvironmentVariable("MPD_MATRIX_OUTPUT") is { Length: > 0 } output)
+                {
+                    await AtomicFileWriter.WriteAllBytesAsync(Path.Combine(output, $"mask-{mask:D2}-lean-counts.json"),
+                        JsonSerializer.SerializeToUtf8Bytes(new { mask, count = tools.GetArrayLength(), bytes, descriptions }));
+                }
             }
             else
             {
                 Assert.Equal(count, tools.GetArrayLength());
-                string legacy = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(ProjectAnalysisCatalog(response, expectOutput: true))), expectRender: true, expectExport: (mask & 16) != 0);
+                string legacy = ProjectLegacyChartCatalog(ProjectLegacyRebalanceCatalog(ProjectComparisonCatalog(ProjectAnalysisCatalog(ProjectSingleNotePreviewCatalog(response), expectOutput: true))), expectRender: true, expectExport: (mask & 16) != 0);
                 int legacyBytes = Encoding.UTF8.GetByteCount(legacy);
                 using JsonDocument legacyDocument = JsonDocument.Parse(legacy);
                 JsonElement legacyTools = legacyDocument.RootElement.GetProperty("result").GetProperty("tools");

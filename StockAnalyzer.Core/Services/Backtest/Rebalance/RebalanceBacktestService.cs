@@ -342,9 +342,8 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
                 {
                     // [U-20]: liquidate ONLY if last stored bar <= endDate is strictly older than E - 10 days.
                     DateOnly? lastStored = loaded.LastBarDateUpToEnd[sym];
-                    if (lastStored is not { } lastDate || lastDate < recentCutoffExclusive)
+                    if (ResolveDelistingClose(sym, evalDate, recentCutoffExclusive, lastStored, bars) is { } closePrice)
                     {
-                        decimal closePrice = lastStored is { } ld ? GetCloseOnOrBefore(bars, ld) : 0m;
                         decimal gross = checked(heldQty * closePrice);
                         decimal commission = checked(request.Account.CommissionFlat + heldQty * request.Account.CommissionPerUnit);
                         decimal cashDelta = checked(gross - commission);
@@ -1038,10 +1037,24 @@ public sealed class RebalanceBacktestService : IRebalanceBacktestService
         return points.MoveToImmutable();
     }
 
-    private static decimal GetCloseOnOrBefore(IReadOnlyList<CandleData> bars, DateOnly date)
+    // Only for held sells without an execution bar. Null is a deferral, never a price.
+    internal static decimal? ResolveDelistingClose(string symbol, DateOnly evaluationDate, DateOnly cutoff,
+        DateOnly? lastStored, IReadOnlyList<CandleData>? bars)
     {
-        int idx = RebalanceCalendar.FindLastBarIndexOnOrBefore(bars, date);
-        return idx >= 0 ? bars[idx].Close : 0m;
+        if (lastStored is not { } last)
+            throw new RebalanceDelistingDataException(RebalanceDelistingDataException.Missing, symbol, evaluationDate, null);
+        if (last >= cutoff) return null;
+
+        int index = bars is null ? -1 : RebalanceCalendar.FindLastBarIndexOnOrBefore(bars, last);
+        if (index < 0)
+            throw new RebalanceDelistingDataException(RebalanceDelistingDataException.Missing, symbol, evaluationDate, last);
+        CandleData bar = bars![index];
+        if (DateOnly.FromDateTime(bar.Timestamp) != last)
+            throw new RebalanceDelistingDataException(RebalanceDelistingDataException.Missing, symbol, evaluationDate, last);
+        decimal close = bar.Close;
+        if (close <= 0m)
+            throw new RebalanceDelistingDataException(RebalanceDelistingDataException.Invalid, symbol, evaluationDate, last);
+        return close;
     }
 
     private static void SetHolding(Dictionary<string, decimal> holdings, string symbol, decimal newQty)

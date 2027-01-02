@@ -50,6 +50,122 @@ public class TickerListViewModelTests
     }
 
     [Fact]
+    public async Task ExplicitCellEdit_PersistsOnce_ReflectsClear_ReloadsFailureAndIgnoresReboundRow()
+    {
+        var provider = new Mock<IMarketDataProvider>();
+        var writer = provider.As<IMetadataTagWriter>();
+        provider.Setup(p => p.GetMetadataAsync(It.IsAny<string>())).ReturnsAsync(TickerMetadata.Unknown);
+        string? physical = "last";
+        writer.Setup(w => w.ReadStoredTagAsync("AAPL")).ReturnsAsync(() => physical);
+        writer.Setup(w => w.EditTagAsync("AAPL", It.IsAny<MetadataTagEdit>()))
+            .Returns((string _, MetadataTagEdit edit) => Task.FromResult(physical = edit.Apply(physical)));
+        using var vm = CreateViewModel(provider.Object);
+        var folder = new TickerListFolderSettings { Name = "Tag proof", ChildTickers = new() { "AAPL" } };
+        var category = new TickerParentCategorySettings { Name = "Test", Folders = new() { folder } };
+        vm.ImportCustomTickerCategories(new[] { category });
+        vm.SelectedNode = (TickerListFolderNode)vm.Groups.First(n => n.Id == category.Id).Children!.First();
+        var row = Assert.Single(vm.DisplayItems);
+        row.Tag = "last";
+        row.NotifyTagLayoutChanged();
+        writer.Verify(w => w.EditTagAsync(It.IsAny<string>(), It.IsAny<MetadataTagEdit>()), Times.Never);
+        var editor = row.CaptureTagEditTarget();
+        await editor.SubmitAsync(null, MetadataTagEdit.Replace("detached"));
+        row.Symbol = "MSFT";
+        await editor.SubmitAsync(row, MetadataTagEdit.Replace("rebound"));
+        row.Symbol = "AAPL";
+        await editor.SubmitAsync(row, MetadataTagEdit.Replace("ABA"));
+        writer.Verify(w => w.EditTagAsync(It.IsAny<string>(), It.IsAny<MetadataTagEdit>()), Times.Never);
+        editor = row.CaptureTagEditTarget();
+        await editor.SubmitAsync(row, MetadataTagEdit.Remove(["LAST"], compact: true));
+        Assert.Null(physical);
+        Assert.Null(row.Tag);
+        Assert.Empty(row.TagsList);
+        writer.Verify(w => w.EditTagAsync("AAPL", It.IsAny<MetadataTagEdit>()), Times.Once);
+        await row.EditTagAsync(MetadataTagEdit.Add(["one", "two"], compact: true));
+        Assert.Equal("one,two", row.Tag);
+        row.Tag = "uncommitted display";
+        writer.Setup(w => w.EditTagAsync("AAPL", It.IsAny<MetadataTagEdit>())).ThrowsAsync(new System.IO.IOException());
+        await row.EditTagAsync(MetadataTagEdit.Replace("fails"));
+        Assert.Equal("one,two", row.Tag);
+        writer.Verify(w => w.ReadStoredTagAsync("AAPL"), Times.Once);
+        var late = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        writer.Setup(w => w.EditTagAsync("AAPL", It.IsAny<MetadataTagEdit>())).Returns(late.Task);
+        var request = row.EditTagAsync(MetadataTagEdit.Replace("late"));
+        row.Symbol = "MSFT";
+        row.Tag = "other row";
+        late.SetResult("late");
+        await request;
+        Assert.Equal("other row", row.Tag);
+        var closingEditor = row.CaptureTagEditTarget();
+        vm.StopTagEdits(); // PrepareExit runs before focus loss and before disposal.
+        await closingEditor.SubmitAsync(row, MetadataTagEdit.Add(["pending on blur"]));
+        writer.Verify(w => w.EditTagAsync("MSFT", It.IsAny<MetadataTagEdit>()), Times.Never);
+        vm.Dispose();
+        await row.EditTagAsync(MetadataTagEdit.Replace("disposed"));
+        writer.Verify(w => w.EditTagAsync(It.IsAny<string>(), It.IsAny<MetadataTagEdit>()), Times.Exactly(4));
+        provider.Verify(p => p.SaveMetadataAsync(It.IsAny<string>(), It.IsAny<TickerMetadata>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task BulkTagEdit_IssuesEveryOriginalSymbolBeforeASecondEditOrRebind()
+    {
+        var provider = new Mock<IMarketDataProvider>();
+        var writer = provider.As<IMetadataTagWriter>();
+        provider.Setup(p => p.GetMetadataAsync(It.IsAny<string>())).ReturnsAsync(TickerMetadata.Unknown);
+        var first = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var issued = new List<string>();
+        writer.Setup(w => w.EditTagAsync(It.IsAny<string>(), It.IsAny<MetadataTagEdit>()))
+            .Returns((string symbol, MetadataTagEdit edit) =>
+            {
+                string? next = edit.Apply(null);
+                issued.Add(symbol + ":" + next);
+                return symbol == "AAPL" ? first.Task : Task.FromResult(next);
+            });
+        using var vm = CreateViewModel(provider.Object);
+        var folder = new TickerListFolderSettings { Name = "Two", ChildTickers = new() { "AAPL", "MSFT" } };
+        var category = new TickerParentCategorySettings { Name = "Test", Folders = new() { folder } };
+        vm.ImportCustomTickerCategories(new[] { category });
+        vm.SelectedNode = (TickerListFolderNode)vm.Groups.First(n => n.Id == category.Id).Children!.First();
+        var a = vm.DisplayItems.Single(row => row.Symbol == "AAPL");
+        var b = vm.DisplayItems.Single(row => row.Symbol == "MSFT");
+        var pending = vm.ApplyBulkTagEditAsync(new[] { a, b }, MetadataTagEdit.Add(["bulk"]));
+        try
+        {
+            Assert.False(pending.IsCompleted);
+            var later = b.EditTagAsync(MetadataTagEdit.Replace("later"));
+            b.Symbol = "NVDA";
+            b.Tag = "rebound";
+            await later;
+        }
+        finally { first.TrySetResult("bulk"); }
+        await pending;
+        Assert.Equal(new[] { "AAPL:bulk", "MSFT:bulk", "MSFT:later" }, issued);
+        Assert.Equal("rebound", b.Tag);
+    }
+
+    [Fact]
+    public void DisplayedTag_HydrationAndLayoutNeverPersist()
+    {
+        var provider = new Mock<IMarketDataProvider>();
+        var writer = provider.As<IMetadataTagWriter>();
+        provider.Setup(p => p.GetMetadataAsync("AAPL")).ReturnsAsync(TickerMetadata.Unknown);
+        using var vm = CreateViewModel(provider.Object);
+        var folder = new TickerListFolderSettings { Name = "Tag proof", ChildTickers = new() { "AAPL" } };
+        var category = new TickerParentCategorySettings { Name = "Test", Folders = new() { folder } };
+        vm.ImportCustomTickerCategories(new[] { category });
+        vm.SelectedNode = (TickerListFolderNode)vm.Groups.First(n => n.Id == category.Id).Children!.First();
+        var row = Assert.Single(vm.DisplayItems);
+        row.NotifyTagLayoutChanged();
+        row.ApplyStoredMetadata(TickerMetadata.Unknown with { Tag = "stored" });
+        row.NotifyTagLayoutChanged();
+        row.Tag = null; // Display reflection, not an edit.
+        vm.Dispose();
+        row.NotifyTagLayoutChanged();
+        writer.Verify(w => w.EditTagAsync(It.IsAny<string>(), It.IsAny<MetadataTagEdit>()), Times.Never);
+        provider.Verify(p => p.SaveMetadataAsync(It.IsAny<string>(), It.IsAny<TickerMetadata>()), Times.Never);
+    }
+
+    [Fact]
     public void Receive_TickerDataRefreshedMessage_ForSymbolInWatchlist_RefreshesRowFromProvider()
     {
         // Arrange: the provider now returns fresher/truncated data than the row currently shows

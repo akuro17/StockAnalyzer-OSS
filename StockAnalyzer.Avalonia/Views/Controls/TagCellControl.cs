@@ -8,6 +8,7 @@ using Avalonia.Media;
 using StockAnalyzer.Avalonia.Services;
 using StockAnalyzer.Avalonia.ViewModels.Watchlist;
 using StockAnalyzer.Avalonia.Common;
+using StockAnalyzer.Core.Services;
 
 namespace StockAnalyzer.Avalonia.Views.Controls
 {
@@ -26,6 +27,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
         private readonly DockPanel _container;
         private readonly StackPanel _chipsPanel;
         private readonly Button _addBtn;
+        private WatchlistItemViewModel.TagEditTarget _editTarget;
         private System.Collections.Specialized.INotifyCollectionChanged? _activeCollection;
         private readonly System.Collections.Specialized.NotifyCollectionChangedEventHandler? _collectionChangedHandler;
         private readonly StockAnalyzer.Avalonia.Services.IFontSettingsManager? _fontSettingsManager;
@@ -117,7 +119,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                 Orientation = Orientation.Horizontal
             });
 
-            editItemsControl.ItemTemplate = new FuncDataTemplate<string>((tag, _) =>
+            editItemsControl.ItemTemplate = new FuncDataTemplate<string>((tag, scope) =>
             {
                 var border = new Border
                 {
@@ -159,10 +161,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
 
                 deleteBtn.Click += (s, e) =>
                 {
-                    if (DataContext is WatchlistItemViewModel vm)
-                    {
-                        vm.TagsList.Remove(tag);
-                    }
+                    _ = _editTarget.SubmitAsync(DataContext, MetadataTagEdit.Remove(new[] { tag }, compact: true));
                 };
 
                 stack.Children.Add(text);
@@ -179,9 +178,15 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                 Watermark = global::StockAnalyzer.Avalonia.Services.LocalizationManager.Instance["Settings_Tag_Watermark"]
             };
 
+            flyout.Opened += (_, _) =>
+            {
+                inputTb.Text = string.Empty;
+                _editTarget = (DataContext as WatchlistItemViewModel)?.CaptureTagEditTarget() ?? default;
+            };
+
             inputTb.KeyDown += (sender, args) =>
             {
-                if (sender is TextBox textBox && DataContext is WatchlistItemViewModel vm)
+                if (sender is TextBox textBox)
                 {
                     if (args.Key == global::Avalonia.Input.Key.Enter || args.Key == global::Avalonia.Input.Key.OemComma)
                     {
@@ -189,9 +194,9 @@ namespace StockAnalyzer.Avalonia.Views.Controls
                         if (!string.IsNullOrEmpty(newTag))
                         {
                             newTag = newTag.Replace(",", "");
-                            if (!string.IsNullOrEmpty(newTag) && !vm.TagsList.Contains(newTag))
+                            if (!string.IsNullOrEmpty(newTag))
                             {
-                                vm.TagsList.Add(newTag);
+                                _ = _editTarget.SubmitAsync(DataContext, MetadataTagEdit.Add(new[] { newTag }, compact: true));
                             }
                         }
                         textBox.Text = string.Empty;
@@ -207,20 +212,13 @@ namespace StockAnalyzer.Avalonia.Views.Controls
 
             inputTb.LostFocus += (sender, args) =>
             {
-                if (sender is TextBox textBox && DataContext is WatchlistItemViewModel vm)
+                if (sender is TextBox textBox)
                 {
                     var newTag = textBox.Text?.Trim();
                     if (!string.IsNullOrEmpty(newTag))
                     {
-                        var parts = newTag.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-                        foreach (var part in parts)
-                        {
-                            var trimmed = part.Trim();
-                            if (!string.IsNullOrEmpty(trimmed) && !vm.TagsList.Contains(trimmed))
-                            {
-                                vm.TagsList.Add(trimmed);
-                            }
-                        }
+                        var parts = newTag.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length != 0) _ = _editTarget.SubmitAsync(DataContext, MetadataTagEdit.Add(parts, compact: true));
                     }
                     textBox.Text = string.Empty;
                 }
@@ -272,6 +270,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
 
         protected override void OnDataContextChanged(EventArgs e)
         {
+            _editTarget = default;
             base.OnDataContextChanged(e);
 
             if (_activeCollection != null && _collectionChangedHandler != null)
@@ -294,6 +293,7 @@ namespace StockAnalyzer.Avalonia.Views.Controls
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
+            _editTarget = default;
             base.OnDetachedFromVisualTree(e);
             if (_activeCollection != null && _collectionChangedHandler != null)
             {

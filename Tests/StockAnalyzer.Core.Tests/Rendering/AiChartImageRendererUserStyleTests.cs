@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SkiaSharp;
 using StockAnalyzer.Core.Drawing;
 using StockAnalyzer.Core.Models;
@@ -304,5 +305,47 @@ public sealed class AiChartImageRendererUserStyleTests
         var nonMonotonicDuplicateBracket = new[] { t0, t1, t3, t1, t4 };
         double guardedPos = AiChartTimeAxis.BarPosition(nonMonotonicDuplicateBracket, t2);
         Assert.True(double.IsFinite(guardedPos));
+    }
+
+    [Fact]
+    public void Render_UserSettings_VolumeLinesGroupResolvesDistinctColorsPatternsOverridesAndEqualPeriods()
+    {
+        List<CandleData> candles = CreateSampleCandles(25);
+        decimal?[] values = candles.Select(c => (decimal?)c.Volume).ToArray();
+        ChartAppearanceSnapshot snapshot = CreateSnapshot(AppThemeMode.Dark);
+        using ChartRenderProfile profile = ChartRenderProfile.CreateUserSettings(snapshot, includeHeader: false);
+
+        var line1 = new AiChartOscillator("v5a", new[] { new AiChartLineSeries("Main", values) }, null, null, false, Type: IndicatorType.VolumeMA);
+        var line2 = new AiChartOscillator("v5b", new[] { new AiChartLineSeries("Main", values) }, null, null, false, Type: IndicatorType.VolumeMA);
+
+        var layoutOpts = new AiChartLayoutOptions(SeriesType: AiChartPrimarySeriesType.Candlestick, IncludeHeader: false);
+        AiChartImageResult grouped = AiChartImageRenderer.Render(
+            new AiChartImageRequest(candles, 800, 500, AiChartBackground.White, IncludeVolume: true, LayoutOptions: layoutOpts)
+            {
+                VolumeLines = new[] { line1, line2 },
+            },
+            profile);
+
+        Assert.Equal(new[] { "price", "volume" }, grouped.Panels.Select(p => p.Id));
+        Assert.Equal(2, grouped.Legend.Count);
+        Assert.Equal(new[] { "v5a", "v5b" }, grouped.Legend.Select(l => l.Label));
+        Assert.NotEqual(grouped.Legend[0].ColorHex, grouped.Legend[1].ColorHex);
+        Assert.Equal(AiChartLineStyle.Solid, grouped.Legend[0].LineStyle);
+        Assert.Equal(AiChartLineStyle.Dash, grouped.Legend[1].LineStyle);
+
+        var overridden = AiChartImageRenderer.Render(
+            new AiChartImageRequest(candles, 800, 500, AiChartBackground.White, IncludeVolume: true, LayoutOptions: layoutOpts)
+            {
+                VolumeLines = new[]
+                {
+                    line1 with { ColorHexOverride = "#11AA22" },
+                    line2 with { ColorHexOverride = "#DD3344" },
+                },
+            },
+            profile);
+        Assert.Equal("#11AA22", overridden.Legend[0].ColorHex);
+        Assert.Equal("#DD3344", overridden.Legend[1].ColorHex);
+        Assert.Equal(AiChartLineStyle.Solid, overridden.Legend[0].LineStyle);
+        Assert.Equal(AiChartLineStyle.Dash, overridden.Legend[1].LineStyle);
     }
 }

@@ -40,6 +40,7 @@ Renders and writes a batch of PNG chart images and a JSON manifest under the can
 | `themeMode` | `string` | No | enum: `["Current","Dark","Light"]`, default: `Current` | Theme for `UserSettings` (exclusive with `White`/`LightGray` `background`; allowed with `Transparent` and `#RRGGBB`; invalid on `AiRecognitionV1`). |
 | `includeHeader` | `boolean` | No | - | Draw header band (`UserSettings` default `true`, `Sparkline` default `false`; `true` is invalid on `AiRecognitionV1`). |
 | `includeVolume` | `boolean` | No | default: `true` (`false` for `Sparkline`/`None`) | Draw the volume panel under the price panel. |
+| `overlayVolumeMA` | `boolean` | No | default: `false` | When `true`, routes `VolumeMA` oscillator items into the volume panel instead of creating separate panels (requires `includeVolume: true`, Candlestick without comparison/`Sparkline`/`chartType`/`exportIndicatorsSeparately`, and plain raw-volume `VolumeMA` inputs). |
 | `includeHistogram` | `boolean` | No | default: `false` | Also draw oscillator histogram series as bars from zero behind lines. |
 | `includeSavedDrawings` | `boolean` | No | default: `false` | Also draw saved drawings on the price panel. |
 | `preset` | `string` | No | enum: `["Sparkline"]` | Compact layout preset (`UserSettings` only). |

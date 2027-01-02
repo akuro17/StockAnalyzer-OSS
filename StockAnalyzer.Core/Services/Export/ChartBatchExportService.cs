@@ -110,10 +110,11 @@ public sealed class ChartBatchExportService
             : (request.RequestedBarCount ?? request.BarCount);
 
         var indicatorsByTimeFrame = BuildValidatedIndicatorsByTimeFrame(request);
+        ValidateOverlayVolumeMARequest(request, ext, indicatorsByTimeFrame);
         IReadOnlyList<ChartBatchIndicatorInput> firstTfIndicators = indicatorsByTimeFrame[request.TimeFrames[0]];
         int oscCountForPrecheck = request.ExportIndicatorsSeparately
             ? 0
-            : Math.Max(0, firstTfIndicators.Count - request.OverlayCount);
+            : AiChartVolumeLinePolicy.CountPhysicalOscillators(firstTfIndicators, request.OverlayCount, request.OverlayVolumeMA);
 
         AiChartLayoutOptions? precheckLayoutOptions = BuildLayoutOptions(
             ext, request.IsUserSettings, request.IsCompact, snapshot: null, limits, effectiveRequestedBarCount, request.IncludeHeader);
@@ -1602,6 +1603,7 @@ public sealed class ChartBatchExportService
 
         (Dictionary<int, AiChartOverlay> allOverlays,
          Dictionary<int, AiChartOscillator> allOscillators,
+         Dictionary<int, AiChartOscillator> allVolumeLines,
          Dictionary<int, DrawnIndicatorSpec> allIndicatorSpecs) = await CalculateSymbolIndicatorsAsync(
             loaded, windowStart, drawn, timeFrame, request, indicatorRequests, cancellationToken).ConfigureAwait(false);
 
@@ -1625,7 +1627,7 @@ public sealed class ChartBatchExportService
                     symbol, timeFrame, request, ext, targets[t], window, drawnCandles,
                     effectiveBackground, effectiveRequestedBarCount, appearanceSnapshot, workerProfile,
                     batchEstimate, limits, existingManifestEntries, styleName, typedReplyBudget,
-                    tickerMetadata, allOverlays, allOscillators, allIndicatorSpecs, savedDrawings,
+                    tickerMetadata, allOverlays, allOscillators, allVolumeLines, allIndicatorSpecs, savedDrawings,
                     baseWarnings, overwrite, skipUnchanged, latestDailyStr, cancellationToken).ConfigureAwait(false);
 
             outcomes.Add(outcome);
@@ -1717,6 +1719,7 @@ public sealed class ChartBatchExportService
                     string? precheckHorizontalLinesKey = ChartStyleHashBuilder.FormatHorizontalLinesForHash(precheckHorizontalLines);
                     if (!ext.ChartType.HasValue && !string.IsNullOrEmpty(prev.StyleHash)
                         && target.IndicatorIndices.Count == 0
+                        && !request.OverlayVolumeMA
                         && !target.IncludeSavedDrawings)
                     {
                         AiChartLayoutOptions? targetLayout = BuildLayoutOptions(
@@ -1733,7 +1736,8 @@ public sealed class ChartBatchExportService
                             lookbackBars: request.LookbackBars, defaultLookbackBars: limits.MaxCandlesPerRequest,
                             effectiveBackgroundSpec: ext.ExplicitBackgroundSpec ?? ResolveEffectiveBackgroundSpec(request.IsUserSettings, null, appearanceSnapshot),
                             typedSeries: null,
-                            horizontalLinesKey: precheckHorizontalLinesKey);
+                            horizontalLinesKey: precheckHorizontalLinesKey,
+                            overlayVolumeMA: request.OverlayVolumeMA);
 
                         canShortCircuitStyleHash = string.Equals(prev.StyleHash, expectedHash, StringComparison.Ordinal);
                     }
@@ -1761,6 +1765,7 @@ public sealed class ChartBatchExportService
     private async Task<(
         Dictionary<int, AiChartOverlay> Overlays,
         Dictionary<int, AiChartOscillator> Oscillators,
+        Dictionary<int, AiChartOscillator> VolumeLines,
         Dictionary<int, DrawnIndicatorSpec> Specs)> CalculateSymbolIndicatorsAsync(
         List<CandleData> loaded,
         int windowStart,
@@ -1772,13 +1777,42 @@ public sealed class ChartBatchExportService
     {
         var allOverlays = new Dictionary<int, AiChartOverlay>();
         var allOscillators = new Dictionary<int, AiChartOscillator>();
+        var allVolumeLines = new Dictionary<int, AiChartOscillator>();
         var allIndicatorSpecs = new Dictionary<int, DrawnIndicatorSpec>();
         if (indicatorRequests.Count == 0)
         {
-            return (allOverlays, allOscillators, allIndicatorSpecs);
+            return (allOverlays, allOscillators, allVolumeLines, allIndicatorSpecs);
         }
 
         var coreCandles = ToCoreCandles(loaded);
+        if (request.OverlayVolumeMA)
+        {
+            for (int i = 0; i < indicatorRequests.Count; i++)
+            {
+                ChartBatchIndicatorInput indReq = indicatorRequests[i];
+                if (indReq.IsOverlay || i < request.OverlayCount)
+                {
+                    continue;
+                }
+
+                var indType = Enum.Parse<IndicatorType>(indReq.IndicatorTypeName);
+                if (!AiChartVolumeLinePolicy.IsVolumeMovingAverage(indType))
+                {
+                    continue;
+                }
+
+                int period = AiChartVolumeLinePolicy.ResolveVolumeMAPeriod(indReq.Settings.ParameterObject);
+                if (!AiChartVolumeLinePolicy.ValidateVolumeWindowForMA(coreCandles, period, cancellationToken, out string? safetyError))
+                {
+                    throw new ChartBatchExportException(
+                        ChartBatchErrorCode.InvalidIndicatorParameter,
+                        $"{indReq.IndicatorTypeName} could not be calculated: {safetyError}",
+                        indReq.Path,
+                        CalculatorHint);
+                }
+            }
+        }
+
         Dictionary<string, IIndicatorResult> results = await CalculateAsync(
             coreCandles,
             indicatorRequests.Select(r => r.Settings).ToList(),
@@ -1800,11 +1834,12 @@ public sealed class ChartBatchExportService
                     CalculatorHint);
             }
 
+            bool isVolumeLine = !indReq.IsOverlay && i >= request.OverlayCount && request.OverlayVolumeMA && AiChartVolumeLinePolicy.IsVolumeMovingAverage(type);
             bool ichimoku = type == IndicatorType.Ichimoku;
             IReadOnlyList<AiChartSelectedSeries> selected = ichimoku
                 ? AiChartSeriesSelector.SelectNamed(result, AiChartSeriesSelector.IchimokuDrawnSeries, windowStart, drawn)
                 : AiChartSeriesSelector.Select(type, result, windowStart, drawn, indReq.Settings.ParameterObject);
-            IReadOnlyList<decimal?>? histogram = !indReq.IsOverlay && request.IncludeHistogram
+            IReadOnlyList<decimal?>? histogram = !indReq.IsOverlay && !isVolumeLine && request.IncludeHistogram
                 ? AiChartSeriesSelector.SelectHistogram(type, result, windowStart, drawn, indReq.Settings.ParameterObject)
                 : null;
             if (selected.Count == 0 && histogram is null)
@@ -1825,6 +1860,13 @@ public sealed class ChartBatchExportService
                     series, shape, cloud, colorHexOverride, seriesColorOverrides);
                 allIndicatorSpecs[i] = new DrawnIndicatorSpec(indReq.Id, indReq.IndicatorTypeName, "price", indReq.StyleHashParameters, selected.Select(s => s.Name).ToArray());
             }
+            else if (isVolumeLine)
+            {
+                allVolumeLines[i] = new AiChartOscillator(
+                    indReq.Id, series, FixedMin: null, FixedMax: null, IncludeZeroBaseline: false,
+                    HistogramValues: null, Type: type, ColorHexOverride: colorHexOverride, SeriesColorHexOverrides: seriesColorOverrides);
+                allIndicatorSpecs[i] = new DrawnIndicatorSpec(indReq.Id, indReq.IndicatorTypeName, AiChartVolumeLinePolicy.VolumePanelId, indReq.StyleHashParameters, selected.Select(s => s.Name).ToArray());
+            }
             else
             {
                 allOscillators[i] = new AiChartOscillator(
@@ -1834,7 +1876,7 @@ public sealed class ChartBatchExportService
             }
         }
 
-        return (allOverlays, allOscillators, allIndicatorSpecs);
+        return (allOverlays, allOscillators, allVolumeLines, allIndicatorSpecs);
     }
 
     private async Task<TickerMetadata?> TryLoadHeaderMetadataAsync(
@@ -1878,6 +1920,7 @@ public sealed class ChartBatchExportService
         TickerMetadata? tickerMetadata,
         IReadOnlyDictionary<int, AiChartOverlay> allOverlays,
         IReadOnlyDictionary<int, AiChartOscillator> allOscillators,
+        IReadOnlyDictionary<int, AiChartOscillator> allVolumeLines,
         IReadOnlyDictionary<int, DrawnIndicatorSpec> allIndicatorSpecs,
         IReadOnlyList<AiChartDrawing> savedDrawings,
         List<string> baseWarnings,
@@ -1889,6 +1932,7 @@ public sealed class ChartBatchExportService
         var itemWarnings = new List<string>(baseWarnings);
         var targetOverlays = new List<AiChartOverlay>();
         var targetOscillators = new List<AiChartOscillator>();
+        var targetVolumeLines = new List<AiChartOscillator>();
         var targetSpecs = new List<DrawnIndicatorSpec>();
 
         for (int k = 0; k < target.IndicatorIndices.Count; k++)
@@ -1896,6 +1940,7 @@ public sealed class ChartBatchExportService
             int indIdx = target.IndicatorIndices[k];
             if (allOverlays.TryGetValue(indIdx, out AiChartOverlay? ov)) targetOverlays.Add(ov);
             if (allOscillators.TryGetValue(indIdx, out AiChartOscillator? osc)) targetOscillators.Add(osc);
+            if (allVolumeLines.TryGetValue(indIdx, out AiChartOscillator? vol)) targetVolumeLines.Add(vol);
             if (allIndicatorSpecs.TryGetValue(indIdx, out var spec)) targetSpecs.Add(spec);
         }
 
@@ -1965,7 +2010,10 @@ public sealed class ChartBatchExportService
             targetOverlays, targetOscillators, Array.Empty<AiChartMarker>(),
             target.IncludeSavedDrawings ? savedDrawings : null, PriceScaleType.Linear,
             headerMetadata, layoutOptions, typedSeries,
-            HorizontalLines: targetHorizontalLines);
+            HorizontalLines: targetHorizontalLines)
+        {
+            VolumeLines = targetVolumeLines.Count > 0 ? targetVolumeLines : null,
+        };
 
         AiChartImageResult image;
         byte[] pngBytes;
@@ -2050,7 +2098,8 @@ public sealed class ChartBatchExportService
             styleName: styleName, lookbackBars: request.LookbackBars, defaultLookbackBars: limits.MaxCandlesPerRequest,
             effectiveBackgroundSpec: ext.ExplicitBackgroundSpec ?? ResolveEffectiveBackgroundSpec(request.IsUserSettings, null, appearanceSnapshot),
             typedSeries: image.TypedSeries,
-            horizontalLinesKey: targetHorizontalLinesKey);
+            horizontalLinesKey: targetHorizontalLinesKey,
+            overlayVolumeMA: request.OverlayVolumeMA);
 
         if (skipUnchanged && !target.IncludeSavedDrawings && existingManifestEntries is not null && latestDailyStr is not null)
         {
@@ -2666,7 +2715,8 @@ public sealed class ChartBatchExportService
         ChartBackgroundSpec? effectiveBackgroundSpec,
         ChartImageSeriesMetadata? typedSeries,
         string? comparisonSeriesKey = null,
-        string? horizontalLinesKey = null)
+        string? horizontalLinesKey = null,
+        bool overlayVolumeMA = false)
     {
         var specs = new (string Id, string Type, string Panel, IReadOnlyList<KeyValuePair<string, string>> Parameters, IReadOnlyList<string> SeriesNames)[drawnIndicators.Count];
         for (int i = 0; i < drawnIndicators.Count; i++)
@@ -2700,7 +2750,46 @@ public sealed class ChartBatchExportService
             effectiveBackgroundSpec,
             typedSeries,
             comparisonSeriesKey,
-            horizontalLinesKey);
+            horizontalLinesKey,
+            overlayVolumeMA);
+    }
+
+    private static void ValidateOverlayVolumeMARequest(
+        ChartBatchExportRequest request,
+        ChartBatchExtensionOptions ext,
+        Dictionary<TimeFrame, IReadOnlyList<ChartBatchIndicatorInput>> indicatorsByTimeFrame)
+    {
+        if (!request.OverlayVolumeMA)
+        {
+            return;
+        }
+
+        const string param = "overlayVolumeMA";
+        if (!AiChartVolumeLinePolicy.TryValidateOverlayCompatibility(
+                request.IncludeVolume,
+                request.ComparisonSeries is { Count: > 0 },
+                ext.Preset,
+                request.ExportIndicatorsSeparately,
+                ext.ChartType,
+                ext.SeriesType,
+                out string? compatibilityError))
+        {
+            throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, compatibilityError!, param);
+        }
+
+        foreach (TimeFrame tf in request.TimeFrames)
+        {
+            IReadOnlyList<ChartBatchIndicatorInput> tfIndicators = indicatorsByTimeFrame[tf];
+            if (!AiChartVolumeLinePolicy.TryValidateOverlayOscillators(
+                    request.OverlayCount,
+                    tfIndicators.Count,
+                    i => !tfIndicators[i].IsOverlay && AiChartVolumeLinePolicy.IsVolumeMovingAverage(tfIndicators[i].IndicatorTypeName),
+                    i => AiChartVolumeLinePolicy.HasDisallowedVolumeInputOverrides(tfIndicators[i]),
+                    out string? oscillatorError))
+            {
+                throw new ChartBatchExportException(ChartBatchErrorCode.InvalidArgument, oscillatorError!, param);
+            }
+        }
     }
 
     private static void ValidateHorizontalLinesRequest(

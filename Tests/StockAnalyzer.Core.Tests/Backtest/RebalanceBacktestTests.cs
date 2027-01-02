@@ -703,6 +703,85 @@ public sealed class RebalanceBacktestTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>service.RunAsync(req,cancellationToken:cancel.Token));
     }
 
+    private static Task<RebalanceBacktestResult> RunHeldSellAsync(int age, decimal lastClose, DateTime? execution = null)
+    {
+        var held = new List<CandleData> { Bar(new(2024, 6, 28), 200m, 200m), Bar(new(2024, 7, 1), 100m, 100m),
+            Bar(new DateTime(2024, 7, 31).AddDays(-age), lastClose, lastClose) };
+        if (execution is { } date) held.Add(Bar(date, 130m, 130m));
+        var win = new[] { Bar(new(2024, 6, 28), 50m, 50m), Bar(new(2024, 7, 1), 300m, 300m),
+            Bar(new(2024, 7, 31), 300m, 300m), Bar(new(2024, 8, 1), 300m, 300m) };
+        return CreateService(new StubDataService(new Dictionary<string, IReadOnlyList<CandleData>>
+            { ["HELD"] = held, ["WIN"] = win })).RunAsync(new RebalanceBacktestRequest(
+            ["held", "win"], null, [new RebalanceRankKey(ColumnSide("Close"), RebalanceSortDirection.Descending)],
+            1, RebalanceFrequency.Monthly, 7, new(2024, 6, 1), new(2024, 8, 1),
+            new(1000m, CommissionFlat: 1m, CommissionPerUnit: 0.1m, SlippageRatio: 0.01m),
+            RebalanceEquityCurveGranularity.Monthly) { IncludePolicyDetails = true });
+    }
+
+    [Theory]
+    [InlineData(9, false)]
+    [InlineData(10, false)]
+    [InlineData(11, false)]
+    [InlineData(11, true)]
+    public async Task U20_HeldSell_CutoffAndOrdinaryFillPreserveFinancialResults(int age, bool ordinary)
+    {
+        var r = await RunHeldSellAsync(age, 110m, ordinary ? new DateTime(2024, 8, 1) : null);
+        var purchase = Assert.Single(r.Rebalances[0].PolicyDetails!.Executions, x => x.Symbol == "HELD");
+        Assert.Equal(4m, purchase.FilledQuantity);
+        var row = r.Rebalances[1];
+        var sale = Assert.Single(row.PolicyDetails!.Executions, x => x.Symbol == "HELD");
+        bool stale = !ordinary && age > 10;
+        Assert.Equal(ordinary ? RebalanceExecutionStatus.Filled : stale ? RebalanceExecutionStatus.StaleLiquidation :
+            RebalanceExecutionStatus.DeferredNoBar, sale.Status);
+        Assert.Equal((ordinary || stale) ? 4m : 0m, sale.FilledQuantity);
+        Assert.Equal(ordinary ? 128.70m : stale ? 110m : (decimal?)null, sale.FillPrice);
+        Assert.Equal(ordinary ? 513.40m : stale ? 438.60m : 0m, sale.CashDelta);
+        Assert.Equal(stale ? 1 : 0, row.DroppedCounts.DelistedLiquidatedCount);
+        Assert.Equal(stale, r.Warnings.Contains(RebalanceBacktestWarnings.DelistedOrStale));
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { r.FinalEquity, r.EquityCurve, r.Rebalances, r.Warnings });
+        _output.WriteLine($"age={age}; ordinary={ordinary}; status={sale.Status}; filled={sale.FilledQuantity}; price={sale.FillPrice}; cashDelta={sale.CashDelta}; financialBytes={bytes.Length}; SHA256={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))}");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task U20_HeldSell_InvalidTerminalPriceDoesNotUseEarlierPositiveBar(int close)
+    {
+        var error = await Assert.ThrowsAsync<RebalanceDelistingDataException>(() => RunHeldSellAsync(11, close));
+        Assert.Equal("INVALID_DELISTING_CLOSE", error.Reason);
+        Assert.Equal("HELD", error.Symbol);
+        Assert.Equal(new DateOnly(2024, 7, 31), error.EvaluationDate);
+        Assert.Equal(new DateOnly(2024, 7, 20), error.LastStoredDate);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(20, null)]
+    [InlineData(20, 0)]
+    [InlineData(20, 19)]
+    [InlineData(20, 21)]
+    public void U20_MissingTerminalHistoryIsNotAnEarlierPrice(int? lastDay, int? barDay)
+    {
+        DateOnly eval = new(2024, 7, 31);
+        DateOnly? last = lastDay is int day ? new(2024, 7, day) : null;
+        CandleData[]? bars = barDay is null ? null : barDay == 0 ? [] : [Bar(new(2024, 7, barDay.Value), 110m, 110m)];
+        var e = Assert.Throws<RebalanceDelistingDataException>(() =>
+            RebalanceBacktestService.ResolveDelistingClose("HELD", eval, eval.AddDays(-10), last, bars));
+        Assert.Equal(("MISSING_DELISTING_CLOSE", "HELD", eval, last), (e.Reason, e.Symbol, e.EvaluationDate, e.LastStoredDate));
+    }
+
+    [Fact]
+    public async Task U20_StrictlyPositiveMinimumIsNotRoundedToZero_OverflowNotRemapped()
+    {
+        const decimal smallest = 0.0000000000000000000000000001m;
+        var result = await RunHeldSellAsync(11, smallest);
+        var sale = Assert.Single(result.Rebalances[1].PolicyDetails!.Executions, x => x.Symbol == "HELD");
+        Assert.Equal(RebalanceExecutionStatus.StaleLiquidation, sale.Status);
+        Assert.Equal(smallest, sale.FillPrice);
+        Assert.Equal(4m * smallest - 1.4m, sale.CashDelta);
+        await Assert.ThrowsAsync<OverflowException>(() => RunHeldSellAsync(11, decimal.MaxValue));
+    }
+
     private static RebalanceBacktestService CreateService(
         IDataService data,
         IReadOnlyMarketDataSource? metadata = null,

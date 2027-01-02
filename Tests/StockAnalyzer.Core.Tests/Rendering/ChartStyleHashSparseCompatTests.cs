@@ -164,4 +164,19 @@ public sealed class ChartStyleHashSparseCompatTests
         Assert.Contains("indicatorId=ind\\=1\\\\a\\nb\n", text, StringComparison.Ordinal);
         Assert.Equal(ChartStyleHashBuilder.ComputeHash(escaped), ChartStyleHashBuilder.ComputeHash(escaped));
     }
+
+    [Fact]
+    public void OverlayVolumeMA_FalseMatchesLegacy_TrueAddsCanonicalFieldAndChangesHash()
+    {
+        ChartStyleHashSnapshot baseline = CreateLegacyBaselineSnapshot();
+        ChartStyleHashSnapshot explicitFalse = baseline with { OverlayVolumeMA = false };
+        ChartStyleHashSnapshot enabled = baseline with { OverlayVolumeMA = true };
+
+        Assert.Equal(ChartStyleHashBuilder.BuildCanonicalText(baseline), ChartStyleHashBuilder.BuildCanonicalText(explicitFalse));
+        Assert.Equal(ChartStyleHashBuilder.ComputeHash(baseline), ChartStyleHashBuilder.ComputeHash(explicitFalse));
+
+        string enabledText = ChartStyleHashBuilder.BuildCanonicalText(enabled);
+        Assert.Contains("overlayVolumeMA=true\n", enabledText, StringComparison.Ordinal);
+        Assert.NotEqual(ChartStyleHashBuilder.ComputeHash(baseline), ChartStyleHashBuilder.ComputeHash(enabled));
+    }
 }

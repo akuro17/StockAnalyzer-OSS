@@ -27,6 +27,7 @@ internal static class McpToolsetCatalog
     public const string ChartExportProfile = "chart-export";
     public const string WatchlistWriteProfile = "watchlist-write";
     public const string DrawingsWriteProfile = "drawings-write";
+    public const string LiveChartControlProfile = "live-chart-control";
 
     private static readonly IReadOnlySet<string> ExecutionToolNames = Set(
         "sa_start_training",
@@ -73,6 +74,10 @@ internal static class McpToolsetCatalog
         GetAiDrawingsTool.ToolName,
         MutateAiDrawingsTool.ToolName);
 
+    private static readonly IReadOnlySet<string> LiveChartControlToolNames = Set(
+        GetLiveChartStateTool.ToolName,
+        ControlLiveChartTool.ToolName);
+
     private static readonly IReadOnlyDictionary<string, (string CliFlag, IReadOnlySet<string> ToolNames)> OptInToolFamiliesByMode =
         new Dictionary<string, (string CliFlag, IReadOnlySet<string> ToolNames)>(StringComparer.Ordinal)
         {
@@ -84,6 +89,7 @@ internal static class McpToolsetCatalog
             [WatchlistWriteProfile] = (McpCommandLine.EnableWatchlistWriteToken,
                 Set(WatchlistWriteTool.Create, WatchlistWriteTool.Add, WatchlistWriteTool.Remove)),
             [DrawingsWriteProfile] = (McpCommandLine.EnableDrawingsWriteToken, DrawingsWriteToolNames),
+            [LiveChartControlProfile] = (McpCommandLine.EnableLiveChartControlToken, LiveChartControlToolNames),
         };
 
     public static IReadOnlyDictionary<string, (string CliFlag, IReadOnlySet<string> ToolNames)> OptInFamilies => OptInToolFamiliesByMode;
@@ -227,6 +233,11 @@ internal static class McpToolsetCatalog
             return TechnicalProfile;
         }
 
+        if (tool is ILiveChartControlTool)
+        {
+            return LiveChartControlProfile;
+        }
+
         // Not in the table of profiles: the table partitions the read-only tools that --toolset selects, and these follow their own flag.
         if (tool is IUserDataWriteTool)
         {
@@ -336,6 +347,7 @@ internal sealed record McpCatalogRuntimeStatus(
     bool DrawingsWriteEnabled = false)
 {
     public bool WatchlistWriteEnabled { get; init; }
+    public bool LiveChartControlEnabled { get; init; }
 
     public static McpCatalogRuntimeStatus FromConfiguration(
         IReadOnlyList<string>? toolsets,
@@ -346,7 +358,8 @@ internal sealed record McpCatalogRuntimeStatus(
         bool portfolioWriteEnabled,
         bool chartExportEnabled,
         bool drawingsWriteEnabled = false,
-        bool watchlistWriteEnabled = false)
+        bool watchlistWriteEnabled = false,
+        bool liveChartControlEnabled = false)
     {
         bool isAll = toolsets is null || toolsets.Contains(McpToolsetProfiles.All, StringComparer.Ordinal);
         IReadOnlyList<string> active = isAll
@@ -366,6 +379,6 @@ internal sealed record McpCatalogRuntimeStatus(
             notesWriteEnabled,
             portfolioWriteEnabled,
             chartExportEnabled,
-            drawingsWriteEnabled) { WatchlistWriteEnabled = watchlistWriteEnabled };
+            drawingsWriteEnabled) { WatchlistWriteEnabled = watchlistWriteEnabled, LiveChartControlEnabled = liveChartControlEnabled };
     }
 }

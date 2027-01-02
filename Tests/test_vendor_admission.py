@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "StockAnalyzer.Python"))
 import update_daily as daily
 import sync_outcome as outcome
+import top7_vendor_audit as audit
 from test_update_daily_ohlc_check import _provider_frame, _storage_frame
 from test_split_resync import _provider_rows, OLD, SPLIT_DAY, FULL_NEW_SCALE, ScriptedProvider
 
@@ -659,3 +660,257 @@ def test_v2_daily_projects_final_same_worker_lifetime_only_for_confirmed_rate_ro
     assert [row["status"] for row in doc["results"]] == [outcome.INCOMPLETE] * 3
     lifetime = {"kind": "workerLifetime", "notBeforeUtc": None}
     assert [row["rateLimit"] for row in doc["results"]] == [lifetime, lifetime, None]
+
+
+# Top7 B isolated developer audit. These are mapped synthetic rows, never vendor HTTP receipts.
+
+
+def mapped(rows, **columns):
+    m = pd.DataFrame(rows, columns=list(audit.BASE_COLUMNS))
+    for k,v in columns.items():
+        m[k] = v
+    return audit.encode_frame(m)
+
+
+def top7_doc():
+    frame = mapped([GOOD, (GOOD[0], None, 12, 8, 11, 0)])
+    return {"schema":"top7.vendor.mapped/1","kind":"synthetic","captureId":"fixture-B1",
+            "source":"file-adapter","sourceVersion":"1","runtime":"fixture-runtime",
+            "timezone":"Asia/Tokyo","start":"2026-01-01","end":"2026-01-31","interval":"1d",
+            "acquiredAt":"2026-02-01T00:00:00+09:00","basis":"unadjusted-ohlcv","autoAdjust":False,
+            "requested":["AAA","aaa","CL=F","NONE","TIMEOUT","GAP"],"registered":["AAA","CL=F"],
+            "required":["AAA"],"storedQuarantine":["AAA","PREV"],"previousAdditionalRejected":[],
+            "attempts":[{"symbol":"AAA","status":"nonempty","candidateStage":"incremental","frame":frame},
+                        {"symbol":"CL=F","status":"nonempty","candidateStage":"incremental","frame":mapped([(GOOD[0],-2,-1,-3,-2,0)])},
+                        {"symbol":"NONE","status":"empty","cleanTransport":True,"frame":mapped([])},
+                        {"symbol":"TIMEOUT","status":"failure","reason":"Timeout"}]}
+
+
+def inspect(frame, symbol="AAA"):
+    return audit.compare_candidate(symbol,frame,lambda:None)
+
+
+def test_top7_same_raw_capture_members_and_fail_wins():
+    result=audit.audit(top7_doc(),"fixture-B1",8,lambda:None)
+    assert result["coverage"]=={"nonempty":["AAA","CL=F"],"empty":["NONE"],"failure":["TIMEOUT"],"unknown":["GAP"]}
+    assert (result["requestCount"],result["receiptCount"],result["comparableCount"])==(6,4,3)
+    assert result["additionalRejected"]==result["overlap"]==result["blockedRequired"]==["AAA"]
+    r=result["details"]["AAA"]
+    assert (r["old"],r["new"],r["badRows"],r["samples"][0]["ordinal"])==("accepted","rejected",1,1)
+    assert result["details"]["CL=F"]["old"]==result["details"]["CL=F"]["new"]=="accepted"
+    assert result["comparisonVerdict"]=="FAIL" and result["activation"]=="HOLD"
+
+
+def test_top7_suffix_is_diagnostic_only():
+    blank=(GOOD[0],)+(float("nan"),)*5
+    a=inspect(mapped([GOOD,blank]))
+    assert (a["old"],a["new"],a["trailingBlank"],a["bothAcceptIgnoringSuffix"])==("accepted","rejected",1,True)
+    b=inspect(mapped([blank,blank]))
+    assert (b["old"],b["new"],b["trailingBlank"],b["bothAcceptIgnoringSuffix"])==("incomplete","rejected",2,False)
+    c=inspect(mapped([blank,GOOD,blank]))
+    assert (c["categories"]["interiorBlank"],c["trailingBlank"],c["bothAcceptIgnoringSuffix"])==(1,1,False)
+
+
+def test_top7_all_reason_counts_date_order_and_structural_event():
+    rows=[("bad",10,12,8,11,0)]+[(GOOD[0],10,7,8,11,-1)]*6
+    a=inspect(mapped(rows))
+    assert a["badRows"]==7 and a["reasons"]==["HighBelowLow","HighBelowOpen","HighBelowClose","NegativeVolume","NormalizationFailed"]
+    assert [x["ordinal"] for x in a["samples"]]==[1,2,3,4,5]
+    assert a["reasonCounts"]["NegativeVolume"]==6 and a["categories"]["dateOnly"]==1
+    assert a["firstBadDate"]==a["lastBadDate"]==GOOD[0].isoformat()
+    a=inspect(audit.encode_frame(pd.DataFrame()))
+    assert (a["badRows"],a["structuralEvents"],a["oldIpcInvalidCount"],a["newIpcInvalidCount"])==(0,1,1,1)
+
+
+@pytest.mark.parametrize("symbol,nums,decision",[
+    ("ZERO",(10,10,10,10,0),"accepted"),("CL=F",(-2,-1,-3,-2,0),"accepted"),
+    ("CL=F",(-2,-3,-3,-2,0),"rejected"),("QQQ",(10,12,8,11,-0.2),"rejected"),
+    ("QQQ",(10,float("inf"),8,11,0),"rejected"),("EURUSD=X",(0,0,0,0,0),"rejected")])
+def test_top7_raw_invariants(symbol,nums,decision):
+    assert inspect(mapped([(GOOD[0],*nums)]),symbol)["new"]==decision
+
+
+def test_top7_preserves_mapped_types_and_split_prices(root):
+    import hashlib
+    seed(root)
+    before={k:hashlib.sha256(v).hexdigest() for k,v in snapshot(root.parent).items()}
+    source=pd.DataFrame({"Open":[10.,float("nan")],"High":[12.,12.],"Low":[8.,8.],
+                         "Close":[11.,11.],"Volume":[0.,0.],"Stock Splits":[2.,2.],"Adj Close":[1000.,1000.]},
+                        index=pd.DatetimeIndex(["2026-01-01","2026-01-01"],tz="Asia/Tokyo",name="Date"))
+    m=daily.StockDataProvider.map_daily_columns(source.copy())
+    encoded=audit.encode_frame(m)
+    thaw=audit.decode_frame(encoded)
+    pd.testing.assert_frame_equal(m,thaw,check_index_type="equiv")
+    r=inspect(encoded)
+    assert (r["old"],r["new"],r["badRows"])==("accepted","rejected",1)
+    assert before=={k:hashlib.sha256(v).hexdigest() for k,v in snapshot(root.parent).items()}
+
+
+def test_top7_no_comparison_for_missing_receipt():
+    doc=top7_doc()
+    doc["required"]=[]
+    assert audit.audit(doc,"fixture-B1",7,lambda:None)["comparisonVerdict"]=="UNKNOWN"
+    doc["attempts"].append(doc["attempts"][0])
+    with pytest.raises(audit.InputError,match="duplicate"):
+        audit.audit(doc,"fixture-B1",8,lambda:None)
+
+
+def test_top7_freeze_cli_and_stale_corrupt_no_overwrite(tmp_path,capsys):
+    import hashlib
+    original=tmp_path/"input.json"; frozen=tmp_path/"frozen.json"; dest=tmp_path/"result.json"
+    b=json.dumps(top7_doc()).encode()
+    original.write_bytes(b); digest=hashlib.sha256(b).hexdigest()
+    common=["--capture-id","fixture-B1","--sha256",digest,"--max-bytes","15000","--max-requests","6","--max-seconds","30"]
+    assert audit.main(["freeze","--input",str(original),"--output",str(frozen),*common])==0
+    assert frozen.read_bytes()==b
+    assert audit.main(["freeze","--input",str(original),"--output",str(frozen),*common])==2
+    assert audit.main(["compare","--input",str(frozen),"--output",str(dest),*common])==0
+    assert json.loads(dest.read_bytes())["sha256"]==digest
+    assert audit.main(["compare","--input",str(frozen),*common,"--capture-id","stale"])==2
+    frozen.write_bytes(b+b" ")
+    assert audit.main(["compare","--input",str(frozen),*common])==2
+    assert "fingerprint mismatch" in capsys.readouterr().out
+
+
+def test_top7_unknown_empty_does_not_hide_known_required_failure():
+    doc = top7_doc()
+    doc["attempts"][2]["cleanTransport"] = False
+    measured = audit.audit(doc, "fixture-B1", 6, lambda: None)
+    assert measured["coverage"]["unknown"] == ["GAP", "NONE"]
+    assert measured["comparableCount"] == 2 and measured["comparisonVerdict"] == "FAIL"
+    assert measured["transportReasons"]["TIMEOUT"] == "Timeout"
+    assert measured["onlyQuarantined"] == ["PREV"]
+
+
+def test_top7_jp_alias_normalizes_before_exact_set_reconciliation():
+    doc = top7_doc()
+    doc.update(requested=["7203", "7203.T"], required=[], registered=["7203-T"],
+               attempts=[{"symbol":"7203.T", "status":"nonempty", "candidateStage":"incremental", "frame":mapped([GOOD])}])
+    measured = audit.audit(doc, "fixture-B1", 2, lambda: None)
+    assert (measured["requested"],measured["receiptCount"],measured["comparisonVerdict"]) == (["7203-T"],1,"PASS")
+
+def test_top7_split_admission_before_cut_and_dedup(root):
+    seed(root)
+    before = snapshot(root.parent)
+    oldest = D(2026, 1, 1)
+    rows = [(D(2025,12,31),10,7,8,11,0), (oldest,10,7,8,11,0),
+            (oldest,10,12,8,11,0), (D(2026,1,2),10,12,8,11,0)]
+    captured = mapped(rows, stock_splits=[2.,2.,2.,2.])
+    # Run the same pure candidate admission that the real full-history replacement calls.
+    frame = audit.decode_frame(captured)
+    cleaned = daily.StockDataProvider.clean_mapped_daily("AAA", frame, vendor_write=True).frame
+    real = daily.admit_split_resync_candidate("AAA", cleaned, oldest)
+    assert real["date"].to_list() == [oldest, D(2026,1,2)]
+    assert real["high"].to_list() == [12.,12.]
+    doc = top7_doc()
+    doc.update(requested=["AAA"], registered=["AAA"], required=["AAA"],
+               attempts=[{"symbol":"AAA","status":"nonempty","candidateStage":"split-replacement",
+                          "storedOldestDate":oldest.isoformat(),"frame":captured}])
+    r = audit.audit(doc, "fixture-B1", 1, lambda: None)
+    assert r["additionalRejected"] == ["AAA"]
+    assert r["details"]["AAA"]["badRows"] == 2 and r["details"]["AAA"]["candidateStage"] == "split-replacement"
+    assert r["details"]["AAA"]["oldIpcInvalidCount"] == 0
+    assert r["details"]["AAA"]["newIpcInvalidCount"] == 2
+    assert audit.compare_candidate("AAA", captured, lambda:None)["old"] == "rejected"
+    assert snapshot(root.parent) == before
+
+
+def test_top7_missing_stage_and_coercion_not_lossless():
+    doc = top7_doc()
+    del doc["attempts"][0]["candidateStage"]
+    with pytest.raises(audit.InputError, match="missing candidate stage"):
+        audit.audit(doc, "fixture-B1", 6, lambda: None)
+    encoded = mapped([GOOD])
+    col = encoded["columns"].index("volume")
+    encoded["rows"][0][col] = False
+    assert encoded["types"][col] == "int64"
+    with pytest.raises(audit.InputError, match="lossy typed frame"):
+        audit.decode_frame(encoded)
+
+
+def test_top7_counts_observed_violations_with_missing_volume():
+    result = inspect(mapped([(GOOD[0],10,7,8,11,None)]))
+    assert result["badRows"] == 1
+    assert result["reasons"] == ["NonFiniteOrMissing","HighBelowLow","HighBelowOpen","HighBelowClose"]
+    assert result["reasonCounts"] == dict.fromkeys(result["reasons"],1)
+    assert result["newIpcInvalidCount"] == 1
+
+
+def test_top7_nonpositive_future_exception_does_not_hide_known_structure():
+    result = inspect(mapped([(GOOD[0],-2,-4,-3,-2,None)]), "CL=F")
+    assert result["reasons"] == ["NonFiniteOrMissing","HighBelowLow","HighBelowOpen","HighBelowClose"]
+
+
+def test_top7_supervisor_kills_only_child_and_cleans_partial_stage(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import subprocess
+    from time import monotonic
+    source = tmp_path/"data.json"; output = tmp_path/"frozen.json"; neighbor = tmp_path/"neighbor"
+    data = json.dumps(top7_doc()).encode()
+    source.write_bytes(data); neighbor.write_bytes(b"immutable")
+    original_run = subprocess.run
+    seen = []
+    def slow_child(command, **kw):
+        # The actual wait/kill path is exercised with a child that writes its owned stage
+        # then does not yield within the budget. No sleeps are added to application code.
+        handle = json.loads(kw["input"])["stageHandle"]
+        seen.append(handle)
+        code = """import os,sys,time
+fd=int(sys.argv[1])
+if os.name == 'nt':
+    import msvcrt
+    fd=msvcrt.open_osfhandle(fd,os.O_BINARY|os.O_WRONLY)
+os.write(fd,b'partial')
+print("partial-written",flush=True)
+time.sleep(10)
+"""
+        try:
+            return original_run([sys.executable,"-B","-c",code,str(handle)],**kw)
+        except subprocess.TimeoutExpired as exc:
+            assert b"partial-written" in exc.output
+            raise
+    monkeypatch.setattr(audit.subprocess, "run", slow_child)
+    start = monotonic()
+    assert audit.main(["freeze","--input",str(source),"--output",str(output),
+          "--capture-id","fixture-B1","--sha256",hashlib.sha256(data).hexdigest(),
+          "--max-bytes","15000","--max-requests","6","--max-seconds","1"]) == 2
+    assert monotonic()-start < 6  # Far ahead of the child's deliberate 10 second stall.
+    assert seen and not list(tmp_path.glob(".frozen.json.*.tmp"))
+    assert not output.exists() and neighbor.read_bytes() == b"immutable"
+    assert "elapsed budget exceeded" in capsys.readouterr().out
+
+
+def test_top7_expired_publication_and_existing_destination(tmp_path):
+    stage = tmp_path/"own.tmp"; destination = tmp_path/"result"
+    stage.write_bytes(b"complete")
+    steps = iter([False, True])
+    def tick():
+        if next(steps):
+            raise audit.InputError("elapsed budget exceeded")
+    with pytest.raises(audit.InputError, match="elapsed budget exceeded"):
+        audit.publish_new(stage, destination, tick)
+    assert not destination.exists()
+    if not stage.exists():
+        stage.write_bytes(b"complete")
+    destination.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        audit.publish_new(stage, destination, lambda:None)
+    assert destination.read_bytes() == b"existing"
+
+def test_top7_no_private_cli_mode_can_open_preexisting_empty_file(tmp_path):
+    import hashlib
+    import os
+    import subprocess
+    original=tmp_path/"capture.json"; victim=tmp_path/"not-owned.tmp"
+    content=json.dumps(top7_doc()).encode()
+    original.write_bytes(content)
+    victim.write_bytes(b"")
+    st=victim.stat()
+    proc=subprocess.run([sys.executable, "-B", audit.__file__, "freeze", "--input", str(original),
+                        "--capture-id","fixture-B1","--sha256",hashlib.sha256(content).hexdigest(),
+                        "--max-bytes","15000","--max-requests","6","--max-seconds","30",
+                        "--worker","--worker-stage",str(victim),"--worker-identity",f"{st.st_dev}:{st.st_ino}"],
+                       capture_output=True, timeout=30)
+    assert proc.returncode == 2 and b"unrecognized arguments" in proc.stderr
+    assert victim.read_bytes() == b"" and original.read_bytes() == content
+    assert os.stat(victim).st_ino == st.st_ino

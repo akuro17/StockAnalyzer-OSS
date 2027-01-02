@@ -384,6 +384,57 @@ public sealed class ExportChartImagesIncrementalSkipTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task SkipUnchanged_OverlayVolumeMA_OffOnOnOff_ProducesWriteWriteSkipWrite()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        const string baseOff = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":30,"lookbackBars":60,"width":640,"height":420,"overlayVolumeMA":false,"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}}],"exportSubdir":"volma_skip","manifestMode":"Merge","skipUnchanged":true}""";
+        const string baseOn = """{"symbols":["MSFT"],"timeFrames":["D1"],"barCount":30,"lookbackBars":60,"width":640,"height":420,"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}}],"exportSubdir":"volma_skip","manifestMode":"Merge","skipUnchanged":true}""";
+
+        // 1. off -> write
+        string hashOff;
+        using (JsonDocument r1 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", baseOff))!)
+        {
+            Assert.False(McpTestSupport.IsError(r1), McpTestSupport.Structured(r1).ToString());
+            JsonElement res = McpTestSupport.Structured(r1);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+            hashOff = res.GetProperty("styleHash").GetString()!;
+        }
+
+        // 2. on -> write
+        string hashOn;
+        using (JsonDocument r2 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", baseOn))!)
+        {
+            Assert.False(McpTestSupport.IsError(r2), McpTestSupport.Structured(r2).ToString());
+            JsonElement res = McpTestSupport.Structured(r2);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+            hashOn = res.GetProperty("styleHash").GetString()!;
+            Assert.NotEqual(hashOff, hashOn);
+        }
+
+        // 3. on -> skip
+        using (JsonDocument r3 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", baseOn))!)
+        {
+            Assert.False(McpTestSupport.IsError(r3), McpTestSupport.Structured(r3).ToString());
+            JsonElement res = McpTestSupport.Structured(r3);
+            Assert.Equal(0, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(1, res.GetProperty("skipped").GetInt32());
+            Assert.Equal(hashOn, res.GetProperty("styleHash").GetString());
+        }
+
+        // 4. off -> write
+        using (JsonDocument r4 = (await McpTestSupport.CallAsync(dispatcher, "sa_export_chart_images", baseOff))!)
+        {
+            Assert.False(McpTestSupport.IsError(r4), McpTestSupport.Structured(r4).ToString());
+            JsonElement res = McpTestSupport.Structured(r4);
+            Assert.Equal(1, res.GetProperty("succeeded").GetInt32());
+            Assert.Equal(0, res.GetProperty("skipped").GetInt32());
+            Assert.Equal(hashOff, res.GetProperty("styleHash").GetString());
+        }
+    }
+
     private sealed class FixedAppearanceSource : IReadOnlyChartAppearanceSource
     {
         public Task<ChartAppearanceSnapshot> LoadSnapshotAsync(ChartAppearanceThemeRequest themeRequest = ChartAppearanceThemeRequest.Current, CancellationToken cancellationToken = default)

@@ -472,7 +472,9 @@ public static class ServiceCollectionExtensions
             sp.GetService<ILogger<Core.Services.OhlcQuarantineStore>>(),
             brokerOptions: sp.GetService<Microsoft.Extensions.Options.IOptions<Core.Models.HistoryCorrection.StorageBrokerOptions>>(),
             authorityDetector: sp.GetService<Core.Services.HistoryCorrection.StorageAuthorityDetector>()));
-        services.AddSingleton<Core.Services.IMarketDataProvider, Core.Services.ParquetMarketDataProvider>();
+        services.AddSingleton<Core.Services.ParquetMarketDataProvider>();
+        services.AddSingleton<Core.Services.IMarketDataProvider>(sp => sp.GetRequiredService<Core.Services.ParquetMarketDataProvider>());
+        services.AddSingleton<Core.Services.IMetadataTagWriter>(sp => sp.GetRequiredService<Core.Services.ParquetMarketDataProvider>());
         services.AddSingleton<Core.Interfaces.ITickerImportService, Core.Services.TickerImportService>();
         services.AddSingleton<Core.Services.Search.Indexing.KnowledgeImportService>();
 
@@ -589,6 +591,16 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Services.IBacktestSettingsCoordinator, Services.BacktestSettingsCoordinator>();
         services.AddSingleton<Services.IMcpServerSettingsManager, Services.McpServerSettingsManager>();
         services.AddSingleton<Services.IMcpServerProcessService, Services.McpServerProcessService>();
+        services.AddSingleton<Core.LiveChartIpc.ILiveChartCommandHandler>(sp =>
+            new Services.LiveChartIpc.LiveChartCommandHandler(
+                () => Services.LiveChartIpc.LiveChartCommandHandler.EnumerateFromMainWindow(
+                    sp.GetRequiredService<MainWindowViewModel>(),
+                    sp.GetRequiredService<Services.IDetachedTabManager>()),
+                sp.GetRequiredService<Services.IMcpServerSettingsManager>(),
+                sp.GetRequiredService<Core.Services.IDispatcherService>(),
+                sp.GetService<Core.Models.UI.LayoutStateStore>(),
+                sp.GetService<Core.Models.Indicators.IIndicatorFactory>()));
+        services.AddSingleton<Services.LiveChartIpc.LiveChartIpcHostService>();
         services.AddTransient<ViewModels.Backtest.BacktestIndicatorSelectionViewModel>();
         services.AddTransient<ViewModels.Backtest.BacktestResultsViewModel>();
         services.AddTransient<ViewModels.Backtest.BacktestWindowViewModel>();

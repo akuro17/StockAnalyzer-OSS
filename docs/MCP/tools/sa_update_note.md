@@ -14,10 +14,17 @@ A revision is an opaque 64-character lowercase hexadecimal string; pass it back 
 
 Output: `{"status": "updated" | "unchanged", "noteId": string, "revision": string, "updatedAt": "yyyy-MM-ddTHH:mm:ss", "hashtagCount": int, "linkUrlCount": int}`.
 
+### Read-only preview
+
+Only `dryRun: true` previews. Omitted, null or false runs the ordinary command and **can write**. The write flag and normal validation/permissions still apply. Preview reads one database snapshot, does not write or reserve anything, and grants no lease: the next write validates again.
+
+The preview returns `{dryRun:true, committed:false, operation:"update", status, noteId, serverAssignedOnCommit, changedFields}` without body, timestamps or revision. The ID, when supplied, is a lowercase D-format UUID. Changed field names use ordinal order. `Updated` reports editable fields whose merged values differ. An identical update reports `Unchanged` even for a stale revision.
+
 ## Arguments (`inputSchema`)
 
 | Argument | Type | Req | Constraints / Default | Description |
 |---|---|---|---|---|
+| `dryRun` | `boolean` | No | default false; null also applies | True previews without writes. |
 | `noteId` | `string` | Yes | UUID | Id of the note. |
 | `expectedRevision` | `string` | Yes | not empty; compared exactly | The revision you read. |
 | `body` | `string` | No | as in sa_create_note (at most 65,536 UTF-8 bytes), image tokens kept | New text. |

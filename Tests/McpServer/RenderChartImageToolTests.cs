@@ -1168,4 +1168,278 @@ public sealed class RenderChartImageToolTests : IDisposable
         Assert.DoesNotContain(McpTestSupport.Structured(enabledResp).GetProperty("notes").EnumerateArray(),
             n => n.GetString()!.Contains("--enable-chart-export", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task OverlayVolumeMA_120BarsWithSmasAndVolumeMAs_MatchesParityAndPreservesLegacyWhenFalseOrOmitted()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+        string bars120 = BuildInlineBarsJson(Enumerable.Range(1, 120).Select(k => (long)k).ToArray());
+
+        string common = $$$"""{"symbol":"7203-T","timeFrame":"D1","barCount":120,"lookbackBars":120,"width":1280,"height":960,"includeVolume":true,"overlays":[{"id":"s5","type":"SMA","parameters":{"Period":5}},{"id":"s25","type":"SMA","parameters":{"Period":25}},{"id":"s75","type":"SMA","parameters":{"Period":75}}],"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}],"bars":{{{bars120}}}""";
+
+        using JsonDocument omittedResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", common + "}"))!;
+        using JsonDocument falseResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", common + ",\"overlayVolumeMA\":false}"))!;
+        using JsonDocument trueResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", common + ",\"overlayVolumeMA\":true}"))!;
+
+        Assert.False(McpTestSupport.IsError(omittedResp), McpTestSupport.Structured(omittedResp).GetRawText());
+        Assert.False(McpTestSupport.IsError(falseResp), McpTestSupport.Structured(falseResp).GetRawText());
+        Assert.False(McpTestSupport.IsError(trueResp), McpTestSupport.Structured(trueResp).GetRawText());
+
+        // Omitted and false are byte-identical
+        Assert.Equal(McpTestSupport.Structured(omittedResp).GetRawText(), McpTestSupport.Structured(falseResp).GetRawText());
+        Assert.Equal(PngOf(omittedResp), PngOf(falseResp));
+
+        JsonElement legacyRoot = McpTestSupport.Structured(omittedResp);
+        Assert.Equal(new[] { "price", "volume", "v5", "v25" }, legacyRoot.GetProperty("panels").EnumerateArray().Select(p => p.GetProperty("id").GetString()));
+
+        JsonElement trueRoot = McpTestSupport.Structured(trueResp);
+        Assert.Equal(new[] { "price", "volume" }, trueRoot.GetProperty("panels").EnumerateArray().Select(p => p.GetProperty("id").GetString()));
+        JsonElement volPanel = trueRoot.GetProperty("panels")[1];
+        Assert.Equal(0m, volPanel.GetProperty("valueMin").GetDecimal());
+        Assert.Equal(120m, volPanel.GetProperty("valueMax").GetDecimal());
+        Assert.Equal(new[] { "s5", "s25", "s75", "v5", "v25" }, trueRoot.GetProperty("legend").EnumerateArray().Select(l => l.GetProperty("id").GetString()));
+        Assert.DoesNotContain(trueRoot.GetProperty("notes").EnumerateArray(), n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote);
+
+        // UserSettings styleHash differs between off and on, and mixed [VolumeMA, RSI] keeps 3 panels and histogram only on RSI.
+        string userCommon = $$$"""{"symbol":"7203-T","timeFrame":"D1","style":"UserSettings","barCount":120,"lookbackBars":120,"width":1280,"height":960,"includeVolume":true,"includeHistogram":true,"overlays":[{"id":"s5","type":"SMA","parameters":{"Period":5}}],"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"macd1","type":"MACD"}],"bars":{{{bars120}}}""";
+        using JsonDocument mixedResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", userCommon + ",\"overlayVolumeMA\":true}"))!;
+        Assert.False(McpTestSupport.IsError(mixedResp), McpTestSupport.Structured(mixedResp).GetRawText());
+        JsonElement mixedRoot = McpTestSupport.Structured(mixedResp);
+        Assert.Equal(new[] { "price", "volume", "macd1" }, mixedRoot.GetProperty("panels").EnumerateArray().Select(p => p.GetProperty("id").GetString()));
+        Assert.Equal(new[] { "s5", "v5", "macd1", "macd1.Signal" }, mixedRoot.GetProperty("legend").EnumerateArray().Select(l => l.GetProperty("id").GetString()));
+        Assert.Equal(new[] { "macd1" }, mixedRoot.GetProperty("histograms").EnumerateArray().Select(h => h.GetProperty("id").GetString()));
+    }
+
+    [Fact]
+    public async Task OverlayVolumeMA_ClippingFixturesAndEqualityAndInsufficientHistory_EnforceExactNotesAndPixels()
+    {
+        McpMessageDispatcher dispatcher = await StartAsync();
+
+        // 1. 24 prior 1,000,000 + 10 visible 100,000 -> U=100,000, means 964k..640k, 1 clipping note, zero diff inside volume plot incl top row.
+        long[] highPrior = Enumerable.Repeat(1_000_000L, 24).Concat(Enumerable.Repeat(100_000L, 10)).ToArray();
+        await AssertFullyClippedFixtureAsync(dispatcher, highPrior, expectedU: 100_000m, expectedNote: true);
+
+        // 2. 23 prior 0 + 1 prior 1000 + 10 visible 0 -> U=1, means 40, 1 clipping note, zero diff inside volume plot incl top row.
+        long[] zeroWith1000 = Enumerable.Repeat(0L, 23).Append(1000L).Concat(Enumerable.Repeat(0L, 10)).ToArray();
+        await AssertFullyClippedFixtureAsync(dispatcher, zeroWith1000, expectedU: 1m, expectedNote: true);
+
+        // 3. Zero-visible boundary: spike 25 (mean 1 == U, NO note), spike 26 (mean 1.04 > U, 1 note), spike 0 (mean 0, NO note).
+        await AssertFullyClippedFixtureAsync(dispatcher, Enumerable.Repeat(0L, 23).Append(25L).Concat(Enumerable.Repeat(0L, 10)).ToArray(), expectedU: 1m, expectedNote: false);
+        await AssertFullyClippedFixtureAsync(dispatcher, Enumerable.Repeat(0L, 23).Append(26L).Concat(Enumerable.Repeat(0L, 10)).ToArray(), expectedU: 1m, expectedNote: true);
+        await AssertFullyClippedFixtureAsync(dispatcher, Enumerable.Repeat(0L, 34).ToArray(), expectedU: 1m, expectedNote: false);
+
+        // 4. Partial case P=5: prior [0,0,0,600], visible 10 bars of 100 -> 1 clipping note; fifth bar 0 -> interior crossing at 80.
+        long[] partial = new long[] { 0, 0, 0, 600 }.Concat(Enumerable.Repeat(100L, 10)).ToArray();
+        string partialArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":14,"width":640,"height":400,"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}}],"bars":{{{BuildInlineBarsJson(partial)}}}}""";
+        using JsonDocument partialResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", partialArgs))!;
+        Assert.False(McpTestSupport.IsError(partialResp), McpTestSupport.Structured(partialResp).GetRawText());
+        Assert.Single(McpTestSupport.Structured(partialResp).GetProperty("notes").EnumerateArray(), n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote);
+
+        long[] partialInterior = new long[] { 0, 0, 0, 600, 100, 100, 100, 100, 0, 100, 100, 100, 100, 100 };
+        string partialIntArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":14,"width":640,"height":400,"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}}],"bars":{{{BuildInlineBarsJson(partialInterior)}}}}""";
+        using JsonDocument partialIntResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", partialIntArgs))!;
+        Assert.False(McpTestSupport.IsError(partialIntResp));
+        Assert.Single(McpTestSupport.Structured(partialIntResp).GetProperty("notes").EnumerateArray(), n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote);
+
+        // 5. Two exceeding VolumeMAs together -> deduplicated single clipping note.
+        string twoExceedArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":34,"width":640,"height":400,"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}],"bars":{{{BuildInlineBarsJson(highPrior)}}}}""";
+        using JsonDocument twoExceedResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", twoExceedArgs))!;
+        Assert.False(McpTestSupport.IsError(twoExceedResp));
+        Assert.Equal(1, McpTestSupport.Structured(twoExceedResp).GetProperty("notes").EnumerateArray().Count(n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote));
+
+        // 6. Insufficient history (10 bars, P=25) -> all null, no v25 legend, existing omission note, NO clipping note.
+        string shortArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":10,"width":640,"height":400,"overlayVolumeMA":true,"oscillators":[{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}],"bars":{{{BuildInlineBarsJson(Enumerable.Repeat(100L, 10).ToArray())}}}}""";
+        using JsonDocument shortResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", shortArgs))!;
+        Assert.False(McpTestSupport.IsError(shortResp));
+        JsonElement shortRoot = McpTestSupport.Structured(shortResp);
+        Assert.Equal(0, shortRoot.GetProperty("legend").GetArrayLength());
+        Assert.Contains(shortRoot.GetProperty("notes").EnumerateArray(), n => n.GetString()!.Contains("has no value to draw", StringComparison.Ordinal));
+        Assert.DoesNotContain(shortRoot.GetProperty("notes").EnumerateArray(), n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote);
+
+        // 7. overlayVolumeMA false/omitted on spike fixture -> NO clipping note.
+        string offSpikeArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":34,"width":640,"height":400,"overlayVolumeMA":false,"oscillators":[{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}],"bars":{{{BuildInlineBarsJson(highPrior)}}}}""";
+        using JsonDocument offSpikeResp = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", offSpikeArgs))!;
+        Assert.False(McpTestSupport.IsError(offSpikeResp));
+        Assert.DoesNotContain(McpTestSupport.Structured(offSpikeResp).GetProperty("notes").EnumerateArray(), n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote);
+    }
+
+    [Fact]
+    public async Task OverlayVolumeMA_ValidationSafetyBoundariesAndPreflightBeforeMarketAccess()
+    {
+        var trackingGateway = new VolumeTrackingGateway();
+        IConfiguration trackingConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(McpTestSupport.DataTreeConfiguration(_fixture))
+            .Build();
+        using McpServerRuntime trackingRuntime = McpServerComposition.Create(
+            trackingConfig,
+            new LogSink(new StringWriter(), quiet: true),
+            gatewayWrapper: _ => trackingGateway);
+        await trackingRuntime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        McpMessageDispatcher emptyConfigDispatcher = trackingRuntime.Dispatcher;
+
+        // Rejects before market access
+        foreach (string invalidArgs in new[]
+        {
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":null,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":"true","oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"includeVolume":false,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[{"id":"rsi","type":"RSI"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","style":"UserSettings","preset":"Sparkline","includeVolume":true,"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","style":"UserSettings","chartType":"Candlestick","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","style":"UserSettings","seriesType":"CloseLine","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","style":"UserSettings","comparisonSeries":[{"symbol":"MSFT"}],"overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","priceSource":"Close"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"overlays":[{"id":"s5","type":"SMA"}],"oscillators":[{"id":"v5","type":"VolumeMA","sourceIndicatorId":"s5"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","sourceOutputSeriesName":"Main"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA","dynamicPeriodOutputSeriesName":"Main"}]}""",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA"},{"id":"v5","type":"VolumeMA"}]}""",
+        })
+        {
+            using JsonDocument err = (await McpTestSupport.CallAsync(emptyConfigDispatcher, "sa_render_chart_image", invalidArgs))!;
+            Assert.True(McpTestSupport.IsError(err), $"Expected error for: {invalidArgs}");
+            Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(err));
+        }
+        Assert.Equal(0, trackingGateway.MarketReads);
+
+        // 3 oscillator entries still hit LIMIT_EXCEEDED even with overlayVolumeMA: true
+        using (JsonDocument limitErr = (await McpTestSupport.CallAsync(emptyConfigDispatcher, "sa_render_chart_image",
+            """{"symbol":"MSFT","timeFrame":"D1","overlayVolumeMA":true,"oscillators":[{"id":"v5","type":"VolumeMA"},{"id":"v25","type":"VolumeMA"},{"id":"rsi","type":"RSI"}]}"""))!)
+        {
+            Assert.Equal(ToolErrorCodes.LimitExceeded, McpTestSupport.ErrorCodeOf(limitErr));
+        }
+        Assert.Equal(0, trackingGateway.MarketReads);
+
+        // Height admitted for 2 panels (250px) when overlayVolumeMA:true, refused when false (4 panels need 278px).
+        McpMessageDispatcher dispatcher = await StartAsync();
+        string bars10 = BuildInlineBarsJson(Enumerable.Repeat(100L, 10).ToArray());
+        string heightBase = $$$"""{"symbol":"MSFT","timeFrame":"D1","barCount":10,"width":400,"height":250,"oscillators":[{"id":"v5","type":"VolumeMA","parameters":{"Period":5}},{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}],"bars":{{{bars10}}}""";
+        using JsonDocument heightRefused = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", heightBase + "}"))!;
+        Assert.True(McpTestSupport.IsError(heightRefused));
+        Assert.Equal(ToolErrorCodes.InvalidArgument, McpTestSupport.ErrorCodeOf(heightRefused));
+
+        using JsonDocument heightAdmitted = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", heightBase + ",\"overlayVolumeMA\":true}"))!;
+        Assert.False(McpTestSupport.IsError(heightAdmitted), McpTestSupport.Structured(heightAdmitted).GetRawText());
+
+        // Parameter boundaries 0/1/1000/1001/10000/10001 + omitted Period (20)
+        foreach (int badPeriod in new[] { 0, 10001 })
+        {
+            using JsonDocument badP = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"MSFT","timeFrame":"D1","barCount":10,"overlayVolumeMA":true,"oscillators":[{"id":"v","type":"VolumeMA","parameters":{"Period":{{{badPeriod}}}}}],"bars":{{{bars10}}}}"""))!;
+            Assert.True(McpTestSupport.IsError(badP));
+            Assert.Equal(ToolErrorCodes.InvalidIndicatorParameter, McpTestSupport.ErrorCodeOf(badP));
+        }
+
+        foreach (int goodPeriod in new[] { 1, 1000, 1001, 10000 })
+        {
+            using JsonDocument okP = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image",
+                $$$"""{"symbol":"MSFT","timeFrame":"D1","barCount":10,"overlayVolumeMA":true,"oscillators":[{"id":"v","type":"VolumeMA","parameters":{"Period":{{{goodPeriod}}}}}],"bars":{{{bars10}}}}"""))!;
+            Assert.False(McpTestSupport.IsError(okP), McpTestSupport.Structured(okP).GetRawText());
+        }
+
+        // long.MaxValue with P=1 passes; [long.MaxValue, 1] with P=2 fails overflow before CoreVolumeMAIndicator!
+        string maxVolBar = BuildInlineBarsJson(new[] { long.MaxValue });
+        using JsonDocument maxP1 = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image",
+            $$$"""{"symbol":"MSFT","timeFrame":"D1","barCount":1,"lookbackBars":1,"overlayVolumeMA":true,"oscillators":[{"id":"v1","type":"VolumeMA","parameters":{"Period":1}}],"bars":{{{maxVolBar}}}}"""))!;
+        Assert.False(McpTestSupport.IsError(maxP1), McpTestSupport.Structured(maxP1).GetRawText());
+
+        string overflowBars = BuildInlineBarsJson(new[] { long.MaxValue, 1L });
+        using JsonDocument overflowP2 = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image",
+            $$$"""{"symbol":"MSFT","timeFrame":"D1","barCount":2,"lookbackBars":2,"overlayVolumeMA":true,"oscillators":[{"id":"v2","type":"VolumeMA","parameters":{"Period":2}}],"bars":{{{overflowBars}}}}"""))!;
+        Assert.True(McpTestSupport.IsError(overflowP2));
+        Assert.Equal(ToolErrorCodes.InvalidIndicatorParameter, McpTestSupport.ErrorCodeOf(overflowP2));
+
+        // Negative volume in stored candle window -> InvalidIndicatorParameter before calculation
+        var negGateway = new VolumeTrackingGateway(new[]
+        {
+            new CandleData(new DateTime(2026, 1, 1), 100m, 105m, 95m, 102m, -5L),
+            new CandleData(new DateTime(2026, 1, 2), 100m, 105m, 95m, 102m, 10L),
+        });
+        using McpServerRuntime negRuntime = McpServerComposition.Create(
+            trackingConfig,
+            new LogSink(new StringWriter(), quiet: true),
+            gatewayWrapper: _ => negGateway);
+        await negRuntime.Dispatcher.DispatchAsync(McpTestSupport.InitializeMessage, CancellationToken.None);
+        const string negCallArgs = """{"symbol":"NEG","timeFrame":"D1","barCount":2,"allowUnregistered":true,"overlayVolumeMA":true,"oscillators":[{"id":"v1","type":"VolumeMA","parameters":{"Period":1}}]}""";
+        using JsonDocument negResp = (await McpTestSupport.CallAsync(negRuntime.Dispatcher, "sa_render_chart_image", negCallArgs))!;
+        Assert.True(McpTestSupport.IsError(negResp));
+        Assert.Equal(ToolErrorCodes.InvalidIndicatorParameter, McpTestSupport.ErrorCodeOf(negResp));
+
+        // Cancellation
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Null(await negRuntime.Dispatcher.DispatchAsync(
+            McpTestSupport.CallMessage(99, "sa_render_chart_image", negCallArgs), cts.Token));
+    }
+
+    private static async Task AssertFullyClippedFixtureAsync(McpMessageDispatcher dispatcher, long[] volumes, decimal expectedU, bool expectedNote)
+    {
+        string barsJson = BuildInlineBarsJson(volumes);
+        string ctrlArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":34,"width":640,"height":400,"bars":{{{barsJson}}}}""";
+        string testArgs = $$$"""{"symbol":"T","timeFrame":"D1","barCount":10,"lookbackBars":34,"width":640,"height":400,"overlayVolumeMA":true,"oscillators":[{"id":"v25","type":"VolumeMA","parameters":{"Period":25}}],"bars":{{{barsJson}}}}""";
+
+        using JsonDocument ctrlDoc = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", ctrlArgs))!;
+        using JsonDocument testDoc = (await McpTestSupport.CallAsync(dispatcher, "sa_render_chart_image", testArgs))!;
+        Assert.False(McpTestSupport.IsError(ctrlDoc));
+        Assert.False(McpTestSupport.IsError(testDoc), McpTestSupport.Structured(testDoc).GetRawText());
+
+        JsonElement root = McpTestSupport.Structured(testDoc);
+        Assert.Equal(expectedU, root.GetProperty("panels")[1].GetProperty("valueMax").GetDecimal());
+        Assert.Equal(new[] { "v25" }, root.GetProperty("legend").EnumerateArray().Select(l => l.GetProperty("id").GetString()));
+        int noteCount = root.GetProperty("notes").EnumerateArray().Count(n => n.GetString() == AiChartVolumeLinePolicy.ClippingNote);
+        Assert.Equal(expectedNote ? 1 : 0, noteCount);
+
+        if (expectedNote)
+        {
+            using SKBitmap bmpCtrl = SKBitmap.Decode(PngOf(ctrlDoc));
+            using SKBitmap bmpTest = SKBitmap.Decode(PngOf(testDoc));
+            JsonElement volPanel = root.GetProperty("panels")[1];
+            int left = (int)root.GetProperty("axes").GetProperty("pricePlotLeftPx").GetDouble();
+            int right = (int)root.GetProperty("axes").GetProperty("pricePlotRightPx").GetDouble();
+            int top = (int)volPanel.GetProperty("topPx").GetDouble();
+            int bottom = (int)volPanel.GetProperty("bottomPx").GetDouble();
+            for (int y = top; y < bottom; y++)
+            {
+                for (int x = left; x < right; x++)
+                {
+                    Assert.Equal(bmpCtrl.GetPixel(x, y), bmpTest.GetPixel(x, y));
+                }
+            }
+        }
+    }
+
+    private static string BuildInlineBarsJson(long[] volumes)
+        => "[" + string.Join(",", volumes.Select((v, idx) =>
+        {
+            DateOnly d = new DateOnly(2025, 1, 1).AddDays(idx);
+            decimal p = 100m + (idx % 10);
+            return $"{{\"date\":\"{d:yyyy-MM-dd}\",\"open\":{p},\"high\":{p + 2m},\"low\":{p - 1m},\"close\":{p + 1m},\"volume\":{v}}}";
+        })) + "]";
+
+    private sealed class VolumeTrackingGateway : EmptyReadOnlyStockAnalyzerGateway
+    {
+        private readonly IReadOnlyList<CandleData> _bars;
+        public int MarketReads { get; private set; }
+
+        public VolumeTrackingGateway(IReadOnlyList<CandleData>? bars = null)
+        {
+            _bars = bars ?? Array.Empty<CandleData>();
+        }
+
+        public override Task<IReadOnlyList<CandleData>> GetCandlesAsync(string symbol, TimeFrame timeFrame, int count, CancellationToken cancellationToken = default)
+        {
+            MarketReads++;
+            return Task.FromResult(_bars);
+        }
+
+        public override Task<IReadOnlyList<CandleData>> GetCandlesUpToAsync(string symbol, TimeFrame timeFrame, DateOnly endDate, int count, CancellationToken cancellationToken = default)
+        {
+            MarketReads++;
+            return Task.FromResult(_bars);
+        }
+
+        public override Task<SymbolCoverage> GetCoverageAsync(string symbol, CancellationToken cancellationToken = default)
+            => Task.FromResult(new SymbolCoverage(symbol, _bars.Count > 0, _bars.Count > 0, null, Array.Empty<TimeFrameCoverage>()));
+    }
 }

@@ -1206,7 +1206,8 @@ public partial class ChartBaseControl : Control, ICustomHitTest
                 _currentDrawingObject, // Pass Current Drawing Object (evaluated via property: Freehand/Highlighter or Controller)
                 _layeredScene, ViewModel.RlPresentation, (float)RlFontSize, _rlForeground,
                 _hoveredAxis,
-                _currentDrawingObject != null && _interactionController.IsCurrentDrawingEffectiveScreenSpace(ViewModel, _currentDrawingObject)
+                _currentDrawingObject != null && _interactionController.IsCurrentDrawingEffectiveScreenSpace(ViewModel, _currentDrawingObject),
+                ViewModel.AiOverlayStore.CurrentSnapshot
                 ));
         }
         finally

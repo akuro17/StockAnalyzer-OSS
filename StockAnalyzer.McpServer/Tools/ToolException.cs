@@ -1,3 +1,4 @@
+using StockAnalyzer.Core.Services.Backtest.Rebalance;
 using StockAnalyzer.Core.Services.Export;
 
 namespace StockAnalyzer.McpServer.Tools;
@@ -36,6 +37,8 @@ internal sealed class ToolException : Exception
     public string? MissingReason { get; }
 
     public PortfolioFailureDetail? PortfolioFailure { get; }
+
+    public RebalanceDelistingDataException? DelistingFailure { get; init; }
 
     /// <summary>Present only for a chart run that finished its workers but could not publish its manifest.</summary>
     public ChartExportBatchResult? ChartBatchEvidence { get; init; }

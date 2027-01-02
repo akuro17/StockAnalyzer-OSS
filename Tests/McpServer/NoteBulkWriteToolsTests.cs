@@ -113,6 +113,14 @@ public sealed class NoteBulkWriteToolsTests : IDisposable
         // Deliberately do NOT create notes.db: any attempt to reach SQLite fails with DATA_UNAVAILABLE instead of INVALID_ARGUMENT/LIMIT_EXCEEDED.
         McpServerRuntime runtime = await StartAsync(maxBulkItems: 2);
 
+        foreach (string mode in new[] { "atomic", "bestEffort" })
+        foreach (bool dryRun in new[] { false, true })
+        {
+            await FailAsync(runtime, "INVALID_ARGUMENT", "sa_upsert_notes_bulk", new { mode, dryRun, items = Array.Empty<object>() }, "items");
+            var oversized = Enumerable.Range(0,3).Select(_ => new { noteId = Guid.NewGuid(), body = "x" }).ToArray();
+            await FailAsync(runtime, "LIMIT_EXCEEDED", "sa_upsert_notes_bulk", new { mode, dryRun, items = oversized }, "items");
+        }
+
         await FailAsync(runtime, "INVALID_ARGUMENT", "sa_upsert_notes_bulk", new { });
         await FailAsync(runtime, "INVALID_ARGUMENT", "sa_upsert_notes_bulk", new { items = Array.Empty<object>() }, "items");
 

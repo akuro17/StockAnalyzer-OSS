@@ -167,12 +167,33 @@ public sealed class EvaluateExpressionsV14Tests
 
         string mainText = Encoding.ASCII.GetString(mainBytes);
         Assert.Contains("calculatorVersion: 15", mainText, StringComparison.Ordinal);
-        Assert.Contains("1136 total = 872 native + 264 ind_* bridge", mainText, StringComparison.Ordinal);
         Assert.Contains("calculatorVersion 12 added 29", mainText, StringComparison.Ordinal);
         Assert.Contains("sa_evaluate_expressions_excel_mapping.md", mainText, StringComparison.Ordinal);
 
         IReadOnlyList<CalculatorFunctionInfo> functions = ExpressionCalculator.Functions;
         Assert.Equal(1136, functions.Count);
+        int bridge = functions.Count(f => f.Name.StartsWith("ind_", StringComparison.Ordinal));
+        int native = functions.Count(f => !f.Name.StartsWith("ind_", StringComparison.Ordinal));
+        string summary = FormattableString.Invariant($"{functions.Count} total = {native} native + {bridge} ind_* bridge");
+        string callable = FormattableString.Invariant($"{functions.Count} total callable = {native} native + {bridge} `ind_*`");
+
+        static bool ContainsOnce(string text, string phrase)
+        {
+            int first = text.IndexOf(phrase, StringComparison.Ordinal);
+            return first >= 0 && (first == 0 || !char.IsAsciiDigit(text[first - 1]))
+                && first == text.LastIndexOf(phrase, StringComparison.Ordinal);
+        }
+
+        bool HasCatalogSummaries(string text) => ContainsOnce(text, summary) && ContainsOnce(text, callable);
+        Assert.True(HasCatalogSummaries(mainText), $"Expected exactly one '{summary}' and one '{callable}'.");
+        foreach (string phrase in new[] { summary, callable })
+        {
+            int digit = mainText.IndexOf(phrase, StringComparison.Ordinal);
+            string changed = mainText[..digit] + (mainText[digit] == '9' ? '8' : '9') + mainText[(digit + 1)..];
+            Assert.False(HasCatalogSummaries(changed));
+            Assert.False(HasCatalogSummaries(mainText + "\n" + phrase));
+        }
+
         for (int i = 1092; i < 1120; i++)
         {
             Assert.Contains(functions[i].Signature, mainText, StringComparison.Ordinal);

@@ -490,6 +490,8 @@ internal static class McpServerComposition
         string? aiDrawingsDirectory = null,
         bool enableWatchlistWrite = false,
         WatchlistWorkspaceStore? watchlistStore = null,
+        bool enableLiveChartControl = false,
+        string? liveChartPipeNameOverride = null,
         bool? enforceCompleteDataDirectories = null,
         bool allowUnisolatedExecution = false,
         INetworkIsolationProbe? networkIsolationProbe = null,
@@ -916,9 +918,10 @@ internal static class McpServerComposition
                 var writer = services.GetRequiredService<INoteExternalWriteService>();
                 var noteWriteSettings = services.GetRequiredService<NoteWriteSettings>();
                 tools.Add(new GetNoteTool(noteSourceForTools, writer));
-                tools.Add(new CreateNoteTool(writer, symbols, identity));
-                tools.Add(new UpdateNoteTool(writer, symbols, identity));
-                tools.Add(new DeleteNoteTool(writer, identity));
+                var preview = writer as INoteSinglePreviewService; // Never fall back to another store for an injected writer.
+                tools.Add(new CreateNoteTool(writer, preview, symbols, identity));
+                tools.Add(new UpdateNoteTool(writer, preview, symbols, identity));
+                tools.Add(new DeleteNoteTool(writer, preview, identity));
                 tools.Add(new GetNotesStatusTool(services.GetRequiredService<INoteStatusSource>(), noteWriteSettings));
                 tools.Add(new ListNoteChangesTool(services.GetRequiredService<INoteJournalSource>(), limits));
                 tools.Add(new ListTrashedNotesTool(services.GetRequiredService<INoteTrashSource>(), limits));
@@ -975,6 +978,17 @@ internal static class McpServerComposition
                 tools.Add(new MutateAiDrawingsTool(drawingsWriter, gateway, symbols, identity, limits));
             }
 
+            if (enableLiveChartControl)
+            {
+                string pipeName = !string.IsNullOrWhiteSpace(liveChartPipeNameOverride)
+                    ? liveChartPipeNameOverride
+                    : StockAnalyzer.Core.LiveChartIpc.LiveChartIpcPipeKey.BuildPipeName(
+                        Environment.UserName,
+                        StockAnalyzer.Core.Discussion.DiscussionSharingKey.ResolveDataFolder(marketData.DailyDataPath));
+                tools.Add(new GetLiveChartStateTool(pipeName));
+                tools.Add(new ControlLiveChartTool(pipeName));
+            }
+
             List<IMcpTool> activeTools = McpToolsetCatalog.Filter(tools, toolsets);
             McpToolRegistry registry;
             if (!progressiveDiscovery)
@@ -1007,7 +1021,7 @@ internal static class McpServerComposition
                 enableNotesWrite,
                 enablePortfolioWrite,
                 enableChartExport,
-                enableDrawingsWrite, enableWatchlistWrite);
+                enableDrawingsWrite, enableWatchlistWrite, enableLiveChartControl);
             var degradedShutdown = new CancellationTokenSource();
             ToolExecutor? executor = null;
             try

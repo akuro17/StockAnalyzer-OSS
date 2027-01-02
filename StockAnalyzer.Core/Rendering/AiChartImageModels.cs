@@ -122,7 +122,10 @@ public sealed record AiChartImageRequest(
     AiChartHeaderMetadata? HeaderMetadata = null,
     AiChartLayoutOptions? LayoutOptions = null,
     ChartTypeSeries? TypedSeries = null,
-    IReadOnlyList<AiChartHorizontalLine>? HorizontalLines = null);
+    IReadOnlyList<AiChartHorizontalLine>? HorizontalLines = null)
+{
+    public IReadOnlyList<AiChartOscillator>? VolumeLines { get; init; }
+}
 
 public enum AiChartHorizontalLineStyle
 {

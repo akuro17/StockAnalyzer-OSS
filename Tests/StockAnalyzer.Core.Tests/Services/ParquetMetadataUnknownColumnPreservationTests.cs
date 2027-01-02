@@ -46,7 +46,7 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
         try { Directory.Delete(_root, true); } catch { /* best-effort cleanup */ }
     }
 
-    private ParquetMarketDataProvider CreateProvider()
+    private ParquetMarketDataProvider CreateProvider(StockAnalyzer.Core.Common.IDataStorageState? dataStorageState = null)
     {
         var settings = Options.Create(new MarketDataSettings
         {
@@ -56,7 +56,7 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
             MetadataPath = _metadataDir,
             TickerListPath = Path.Combine(_root, "tickers.json"),
         });
-        return new ParquetMarketDataProvider(_db, new Mock<IPythonService>().Object, settings, NullLogger<ParquetMarketDataProvider>.Instance);
+        return new ParquetMarketDataProvider(_db, new Mock<IPythonService>().Object, settings, NullLogger<ParquetMarketDataProvider>.Instance, dataStorageState);
     }
 
     private static void ExecuteDuckDbCopy(string path, string selectSql, params object?[] parameters)
@@ -263,6 +263,191 @@ public sealed class ParquetMetadataUnknownColumnPreservationTests : IDisposable
         }
         Assert.Equal(noWrite, Snapshot(path).Equals(before));
         Assert.Equal((decimal?)requested, (await provider.GetMetadataAsync(symbol)).Long);
+        Assert.Equal(new[] { path }, Directory.GetFiles(_metadataDir));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("NULL::SMALLINT")]
+    [InlineData("1::INTEGER")]
+    [InlineData("2::BIGINT")]
+    [InlineData("7::SMALLINT")]
+    public async Task EditTag_ProjectsOnlyTag_AndClearEvictsPhysicalAndCachedTag(string version)
+    {
+        const string symbol = "TAG-01";
+        var alias = Path.Combine(_metadataDir, "TAG.01.meta.parquet");
+        var canonical = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        string[] ratios = ["return_on_equity", "return_on_assets", "gross_margins", "operating_margins", "profit_margins",
+            "short_percent_of_float", "held_percent_insiders", "held_percent_institutions", "revenue_growth",
+            "earnings_growth", "payout_ratio", "dividend_yield"];
+        ExecuteDuckDbCopy(alias, "SELECT 'stored'::VARCHAR AS tag, NULL::SMALLINT AS extra, 'n' AS notes, "
+            + string.Join(", ", ratios.Select((col, i) => (i == 4 ? "NULL" : (i-3).ToString(System.Globalization.CultureInfo.InvariantCulture))
+                + "::DECIMAL(16,6) AS " + col)) + (version.Length == 0 ? "" : ", " + version + " AS metadata_version"));
+        var provider = CreateProvider();
+        var original = Snapshot(alias);
+        var before = ReadParquetRowAndSchema(alias);
+        var types = DeclaredTypes(alias);
+        Assert.Equal("stored", (await provider.TryLoadStoredMetadataAsync(symbol)).Meta.Tag);
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.EditTagAsync(symbol, MetadataTagEdit.Add(["STORED"])));
+        Assert.Equal(original, Snapshot(alias));
+        Assert.False(File.Exists(canonical));
+        Assert.Equal("stored, NEXT", await provider.EditTagAsync("TAG.01", MetadataTagEdit.Add(["NEXT"])));
+        Assert.False(File.Exists(alias));
+        Assert.Null(await provider.EditTagAsync(symbol, MetadataTagEdit.Remove(["StOrEd", "next"])));
+        var after = ReadParquetRowAndSchema(canonical);
+        Assert.Equal(1, after.RowCount);
+        Assert.Equal(types, DeclaredTypes(canonical));
+        foreach (var col in before.Values)
+            Assert.Equal(col.Key == "tag" ? null : col.Value, after.Values[col.Key]);
+        Assert.Null((await provider.TryLoadStoredMetadataAsync(symbol)).Meta.Tag);
+        var steady = Snapshot(canonical);
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.EditTagAsync(symbol, MetadataTagEdit.Replace("")));
+        Assert.Equal(steady, Snapshot(canonical));
+    }
+
+    [Fact]
+    public async Task EditTag_NoFileAndConcurrentCanonicalAliases_PreserveIssueOrder()
+    {
+        var provider = CreateProvider();
+        const string symbol = "TAG-02";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        Assert.Throws<ArgumentNullException>(() => MetadataTagEdit.Add(null!));
+        await Assert.ThrowsAsync<ArgumentException>(() => provider.EditTagAsync("../bad", MetadataTagEdit.Replace("unsafe")));
+        await AssertNoFileEventsAsync(_metadataDir, () => provider.EditTagAsync(symbol, MetadataTagEdit.Replace(null)));
+        Assert.False(File.Exists(path));
+        var input = new[] { "first" };
+        var add = MetadataTagEdit.Add(input);
+        input[0] = "changed-after-issue";
+        Task<string?> one, two, three;
+        using (await StockAnalyzer.Core.Common.SerializedPathGate.AcquireAsync(path))
+        {
+            one = provider.EditTagAsync("TAG.02", add);
+            two = provider.EditTagAsync(symbol, MetadataTagEdit.Replace("second"));
+            three = provider.EditTagAsync("TAG.02", MetadataTagEdit.Add(["third"]));
+        }
+        Assert.Equal(new[] { "first", "second", "second, third" }, await Task.WhenAll(one, two, three));
+        Assert.Equal("second, third", await provider.ReadStoredTagAsync(symbol));
+        Assert.Equal(2L, ReadParquetRowAndSchema(path).Values["metadata_version"]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task EditTag_RejectsNonSingletonBeforeWriting(int rows)
+    {
+        var provider = CreateProvider();
+        const string symbol = "TAG03";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        ExecuteDuckDbCopy(path, $"SELECT 'x' AS tag FROM range({rows})");
+        var original = Snapshot(path);
+        await Assert.ThrowsAsync<InvalidDataException>(() => provider.EditTagAsync(symbol, MetadataTagEdit.Replace("next")));
+        Assert.Equal(original, Snapshot(path));
+        Assert.Equal(new[] { path }, Directory.GetFiles(_metadataDir));
+    }
+
+    [Fact]
+    public async Task EditTag_UsesPhysicalCellsEvenWithStaleNonemptyCache_AndRejectsCorruptSource()
+    {
+        const string symbol = "TGC";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        var provider = CreateProvider();
+        await provider.EditTagAsync(symbol, MetadataTagEdit.Replace("stale"));
+        File.Delete(path);
+        ExecuteDuckDbCopy(path, "SELECT 17::SMALLINT AS other");
+        var before = Snapshot(path);
+        await provider.EditTagAsync(symbol, MetadataTagEdit.Replace(null));
+        Assert.Equal(before, Snapshot(path));
+        Assert.Null((await provider.TryLoadStoredMetadataAsync(symbol)).Meta.Tag);
+        Assert.Equal("next", await provider.EditTagAsync(symbol, MetadataTagEdit.Add(["next"])));
+        Assert.Equal("VARCHAR", DeclaredTypes(path)["tag"]);
+        Assert.Equal((short)17, ReadParquetRowAndSchema(path).Values["other"]);
+        File.WriteAllText(path, "not parquet");
+        var corrupt = Snapshot(path);
+        await Assert.ThrowsAnyAsync<Exception>(() => provider.EditTagAsync(symbol, MetadataTagEdit.Replace("no")));
+        Assert.Equal(corrupt, Snapshot(path));
+    }
+
+    [Fact]
+    public async Task EditTag_ConcurrentDisplayMissCannotRepublishTagAfterClear()
+    {
+        const string symbol = "TGCACHE";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        ExecuteDuckDbCopy(path, "SELECT 'before' AS tag, 'tag fixture' AS shortName");
+        var provider = CreateProvider();
+        Task<TickerMetadata> display;
+        Task<string?> clear;
+        using (await StockAnalyzer.Core.Common.SerializedPathGate.AcquireAsync(path))
+        {
+            display = provider.GetMetadataAsync(symbol).AsTask();
+            clear = provider.EditTagAsync(symbol, MetadataTagEdit.Replace(null));
+            Assert.False(display.IsCompleted);
+            Assert.False(clear.IsCompleted);
+        }
+        await Task.WhenAll(display, clear);
+        Assert.Null(await provider.ReadStoredTagAsync(symbol));
+        Assert.True(string.IsNullOrEmpty((await provider.GetMetadataAsync(symbol)).Tag));
+        Assert.True(string.IsNullOrEmpty((await provider.TryLoadStoredMetadataAsync(symbol)).Meta.Tag));
+    }
+
+    [Fact]
+    public async Task EditTag_OrdinalDigitStringCannotBeSuppressedByNumericStorageType()
+    {
+        const string symbol = "TGNUM";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        ExecuteDuckDbCopy(path, "SELECT 1::SMALLINT AS tag, 9::SMALLINT AS extra");
+        var provider = CreateProvider();
+        Assert.Equal("01", await provider.EditTagAsync(symbol, MetadataTagEdit.Replace("01")));
+        Assert.Equal("01", await provider.ReadStoredTagAsync(symbol));
+        Assert.Equal("VARCHAR", DeclaredTypes(path)["tag"]);
+    }
+
+    [Theory]
+    [InlineData("TAG-03")]
+    [InlineData("TAG.03")]
+    public async Task EditTag_FirstSaveCannotOverwriteAppearingCanonicalOrAlias(string spelling)
+    {
+        var provider = CreateProvider();
+        var path = Path.Combine(_metadataDir, spelling + ".meta.parquet");
+        var canonical = Path.Combine(_metadataDir, "TAG-03.meta.parquet");
+        Task<string?> pending;
+        byte[] original;
+        using (await _db.AcquireLockAsync("Hold first tag publication"))
+        {
+            pending = provider.EditTagAsync("TAG-03", MetadataTagEdit.Add(["mine"]));
+            Assert.False(pending.IsCompleted);
+            ExecuteDuckDbCopy(path, "SELECT 'external' AS tag, 9::SMALLINT AS external_value");
+            original = File.ReadAllBytes(path);
+        }
+        await Assert.ThrowsAsync<IOException>(() => pending);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(path == canonical, File.Exists(canonical));
+        Assert.Equal("external", await provider.ReadStoredTagAsync("TAG-03"));
+    }
+
+    [Fact]
+    public async Task EditTag_ReadOnlyStateRejectsBeforeFileCreation()
+    {
+        var state = new StockAnalyzer.Core.Common.DataStorageState(new(false,
+            StockAnalyzer.Core.Common.DataStorageReadOnlyReason.DataRootNotWritable, _root, null));
+        var provider = CreateProvider(state);
+        await Assert.ThrowsAsync<StockAnalyzer.Core.Common.DataStorageReadOnlyException>(
+            () => provider.EditTagAsync("RO", MetadataTagEdit.Add(["new"])));
+        Assert.Empty(Directory.GetFiles(_metadataDir));
+    }
+
+    [Fact]
+    public async Task EditTag_FailedReplacementIsVisibleAndCannotRemoveSource()
+    {
+        if (!OperatingSystem.IsWindows()) return; // FileShare.Delete enforcement is platform-specific.
+        const string symbol = "TGL";
+        var path = Path.Combine(_metadataDir, symbol + ".meta.parquet");
+        ExecuteDuckDbCopy(path, "SELECT 'old' AS tag");
+        var provider = CreateProvider();
+        var before = Snapshot(path);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await Assert.ThrowsAnyAsync<IOException>(() => provider.EditTagAsync(symbol, MetadataTagEdit.Replace("new")));
+        Assert.Equal(before, Snapshot(path));
+        Assert.Equal("old", await provider.ReadStoredTagAsync(symbol));
         Assert.Equal(new[] { path }, Directory.GetFiles(_metadataDir));
     }
 

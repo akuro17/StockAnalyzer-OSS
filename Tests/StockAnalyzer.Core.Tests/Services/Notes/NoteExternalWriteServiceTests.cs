@@ -207,6 +207,158 @@ public sealed class NoteExternalWriteServiceTests : IDisposable
         Assert.Equal(before, await SnapshotAsync());
     }
 
+    [Fact]
+    public async Task SinglePreviews_UseReadOnlySqlAndLeaveEveryTableAndHighWaterUnchanged()
+    {
+        await InitializeAsync();
+        var writer = Writer();
+        var id = Guid.NewGuid();
+        var create = new NoteCreateRequest(id, "one #tag", "ABC", new DateTime(2024, 1, 2), new DateTime(2024, 1, 1), TimeFrame.D1);
+        var sql = new List<string>();
+        writer.ObserveReadOnlyConnection = connection =>
+            SQLitePCL.raw.sqlite3_trace(connection.Handle, (SQLitePCL.strdelegate_trace)((_, statement) => sql.Add(statement)), null);
+
+        async Task<List<string>> AllRows()
+        {
+            var rows = await SnapshotAsync();
+            foreach (string q in new[] { "SELECT * FROM Attachments ORDER BY Id;", "SELECT * FROM NoteHashtags ORDER BY 1,2;",
+                "SELECT id,hex(block) FROM NotesFts_data ORDER BY id;", "SELECT segid,hex(term),pgno FROM NotesFts_idx ORDER BY segid,term;",
+                "SELECT id,hex(sz) FROM NotesFts_docsize ORDER BY id;", "SELECT k,hex(v) FROM NotesFts_config ORDER BY k;",
+                "SELECT * FROM sqlite_sequence ORDER BY name;", "SELECT COALESCE(MAX(Seq),0) FROM NoteExternalChanges;",
+                "SELECT * FROM sqlite_schema ORDER BY type,name;" })
+                rows.AddRange(await QueryAsync(q));
+            return rows;
+        }
+        async Task Check(Func<Task<NoteWritePreview>> query, NoteWriteStatus status, params string[] fields)
+        {
+            var before = await AllRows();
+            sql.Clear();
+            var result = await query();
+            Assert.Equal(status, result.Status);
+            Assert.Equal(fields, result.ChangedFields);
+            Assert.NotEmpty(sql);
+            Assert.All(sql, statement =>
+            {
+                string command = statement.Trim().TrimEnd(';');
+                // FTS5 reads data_version on its first use. Accept only these exact read-only PRAGMAs (no assignments).
+                bool readPragma = command.Equals("PRAGMA user_version", StringComparison.OrdinalIgnoreCase)
+                    || command.Equals("PRAGMA 'main'.data_version", StringComparison.OrdinalIgnoreCase);
+                Assert.True(readPragma || new[] { "BEGIN", "SELECT", "ROLLBACK", "COMMIT" }
+                    .Any(prefix => command.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)), statement);
+            });
+            Assert.Equal(before, await AllRows());
+        }
+        string[] all = ["body", "catalystDate", "chartAnchorDate", "chartTimeFrame", "relatedTicker"];
+        await Check(() => writer.PreviewCreateAsync(create with { NoteId = null }), NoteWriteStatus.Created, all);
+        await Check(() => writer.PreviewCreateAsync(create), NoteWriteStatus.Created, all);
+        var made = await writer.CreateAsync(create, null);
+        Assert.Equal(NoteWriteStatus.Created, made.Status);
+        var note = made.Note!;
+        await Check(() => writer.PreviewCreateAsync(create), NoteWriteStatus.AlreadyExists);
+        await Check(() => writer.PreviewCreateAsync(create with { Body = "different" }), NoteWriteStatus.Conflict);
+        await Check(() => writer.PreviewUpdateAsync(Update(note, body: note.Body, revision: "stale")), NoteWriteStatus.Unchanged);
+        var update = Update(note, "two", null, NoteClearFields.RelatedTicker);
+        await Check(() => writer.PreviewUpdateAsync(update), NoteWriteStatus.Updated, "body", "relatedTicker");
+        // A different operation was admissible on this same snapshot. The real writer must not reuse that preview.
+        await Check(() => writer.PreviewDeleteAsync(id, NoteRevision.Of(note)), NoteWriteStatus.Deleted, "isDeleted");
+        var applied = await writer.UpdateAsync(update, null);
+        Assert.Equal(NoteWriteStatus.Updated, applied.Status);
+        await Check(() => writer.PreviewDeleteAsync(id, NoteRevision.Of(note)), NoteWriteStatus.Conflict);
+        Assert.Equal(NoteWriteStatus.Conflict, (await writer.SoftDeleteAsync(id, NoteRevision.Of(note), null)).Status);
+        await Check(() => writer.PreviewUpdateAsync(Update(note, "changed again")), NoteWriteStatus.Conflict);
+        Assert.Equal(NoteWriteStatus.Conflict, (await writer.UpdateAsync(Update(note, "changed again"), null)).Status);
+        string revision = NoteRevision.Of(applied.Note!);
+        await Check(() => writer.PreviewDeleteAsync(id, revision), NoteWriteStatus.Deleted, "isDeleted");
+        Assert.Equal(NoteWriteStatus.Deleted, (await writer.SoftDeleteAsync(id, revision, null)).Status);
+        await Check(() => writer.PreviewDeleteAsync(id, "stale"), NoteWriteStatus.AlreadyDeleted);
+        await Check(() => writer.PreviewUpdateAsync(update), NoteWriteStatus.InTrash);
+        await Check(() => writer.PreviewCreateAsync(create), NoteWriteStatus.Conflict);
+        await ExecuteAsync($"DELETE FROM Notes WHERE Id='{id:D}'");
+        await Check(() => writer.PreviewCreateAsync(create), NoteWriteStatus.Conflict);
+        await Check(() => writer.PreviewDeleteAsync(id, "stale"), NoteWriteStatus.NotFound);
+        var app = await AddAppNoteAsync("private");
+        await Check(() => writer.PreviewUpdateAsync(Update(app,"new","stale")), NoteWriteStatus.Forbidden);
+        await Check(() => writer.PreviewDeleteAsync(app.Id,"stale"), NoteWriteStatus.Forbidden);
+        await _repository.SoftDeleteAsync(app.Id);
+        await Check(() => writer.PreviewDeleteAsync(app.Id,"stale"), NoteWriteStatus.Forbidden);
+        await Check(() => writer.PreviewUpdateAsync(Update(app,"new","stale")), NoteWriteStatus.InTrash);
+    }
+
+    [Theory]
+    [InlineData("Notes")]
+    [InlineData("NoteExternalChanges")]
+    [InlineData("NoteHashtags")]
+    [InlineData("NotesFts")]
+    public async Task SinglePreview_ServerIdInDeficientV5StoreReturnsSameFailureAsCommitWithoutChanges(string missing)
+    {
+        await InitializeAsync();
+        await ExecuteAsync($"DROP TABLE {missing};");
+        var writer = Writer();
+        var request = Create("fixture #tag"); // Omitted noteId.
+        var state = await QueryAsync("SELECT name,sql FROM sqlite_schema ORDER BY name;");
+        string[] tables = ["Notes", "NoteExternalChanges", "Attachments", "NoteHashtags", "sqlite_sequence"];
+        async Task<string[]> Rows()
+        {
+            var all = new List<string>();
+            foreach (var table in tables.Where(t => t != missing)) all.AddRange(await QueryAsync($"SELECT * FROM {table} ORDER BY rowid;"));
+            return all.ToArray();
+        }
+        var before = await Rows();
+        var preview = await writer.PreviewCreateAsync(request);
+        Assert.Equal(NoteWriteStatus.Unavailable, preview.Status);
+        Assert.Empty(preview.ChangedFields);
+        Assert.Equal(before, await Rows());
+        Assert.Equal(NoteWriteStatus.Unavailable, (await writer.CreateAsync(request, null)).Status);
+        Assert.Equal(before, await Rows());
+        Assert.Equal(state, await QueryAsync("SELECT name,sql FROM sqlite_schema ORDER BY name;"));
+        Assert.Equal("5", Assert.Single(await QueryAsync("PRAGMA user_version;")));
+    }
+
+    [Theory]
+    [InlineData("NoteExternalChanges", false)]
+    [InlineData("NoteExternalChanges", true)]
+    [InlineData("NoteHashtags", false)]
+    [InlineData("NotesFts", false)]
+    public async Task SinglePreview_AllowedAppMutationStillChecksAffectedStorage(string missing, bool delete)
+    {
+        await InitializeAsync();
+        var writer = Writer(allowModifyAppNotes: true);
+        var app = await AddAppNoteAsync("baseline");
+        var trashed = await AddAppNoteAsync("gone");
+        await _repository.SoftDeleteAsync(trashed.Id);
+        await ExecuteAsync($"DROP TABLE {missing};");
+        string revision = NoteRevision.Of(app);
+        var before = await QueryAsync("SELECT * FROM Notes ORDER BY Id;");
+        var update = Update(app, "modified #tag");
+        var projected = delete ? await writer.PreviewDeleteAsync(app.Id, revision) : await writer.PreviewUpdateAsync(update);
+        Assert.Equal(NoteWriteStatus.Unavailable, projected.Status);
+        Assert.Equal(before, await QueryAsync("SELECT * FROM Notes ORDER BY Id;"));
+        var applied = delete ? await writer.SoftDeleteAsync(app.Id, revision, null) : await writer.UpdateAsync(update, null);
+        Assert.Equal(projected.Status, applied.Status);
+        Assert.Equal(before, await QueryAsync("SELECT * FROM Notes ORDER BY Id;"));
+        Assert.Equal(NoteWriteStatus.Unchanged, (await writer.PreviewUpdateAsync(Update(app, app.Body, "stale"))).Status);
+        Assert.Equal(NoteWriteStatus.AlreadyDeleted, (await writer.PreviewDeleteAsync(trashed.Id, "stale")).Status);
+        Assert.Equal(NoteWriteStatus.Conflict, (await writer.PreviewDeleteAsync(app.Id, "stale")).Status);
+        if (missing is "NoteHashtags" or "NotesFts") // Soft deletion does not update hashtags or NormalizedBody.
+        {
+            Assert.Equal(NoteWriteStatus.Deleted, (await writer.PreviewDeleteAsync(app.Id, revision)).Status);
+            Assert.Equal(NoteWriteStatus.Deleted, (await writer.SoftDeleteAsync(app.Id, revision, null)).Status);
+        }
+    }
+
+    [Fact]
+    public async Task SinglePreview_MissingDbNeverCreatesItAndVersionMismatchIsRefused()
+    {
+        string missing = Path.Combine(_directory, "single-preview-missing");
+        var absent = new NoteExternalWriteService(NotesDatabaseLocation.FromDirectory(missing),new());
+        Assert.Equal(NoteWriteStatus.SchemaNotReady, (await absent.PreviewCreateAsync(Create("example"))).Status);
+        Assert.False(Directory.Exists(missing));
+        await InitializeAsync();
+        await ExecuteAsync("PRAGMA user_version=4;");
+        Assert.Equal(NoteWriteStatus.SchemaNotReady, (await Writer().PreviewCreateAsync(Create("example"))).Status);
+        Assert.Equal("4",Assert.Single(await QueryAsync("PRAGMA user_version;")));
+    }
+
     // C-1
     [Fact]
     public async Task AVersion3Database_IsMigratedToVersion4_WithItsRowsIntact()
